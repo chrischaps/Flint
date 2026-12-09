@@ -594,7 +594,7 @@ impl RenderDebugPanel {
                 style_legend_ui(ui, &self.style_legend);
             }
             if self.debug_mode == DebugMode::StyleEdges {
-                edge_legend_ui(ui);
+                edge_legend_ui(ui, self.styles_editor.styles());
             }
         });
 
@@ -638,9 +638,14 @@ fn style_legend_ui(ui: &mut egui::Ui, rows: &[LegendEntry]) {
     ui.weak("Grey: unstyled. White: where ids meet.");
 }
 
-/// The Style Edges view's legend (#349): what each colour marks.
-fn edge_legend_ui(ui: &mut egui::Ui) {
-    for (i, ([r, g, b], name)) in flint_render::stylize::EDGE_VIEW_LEGEND.iter().enumerate() {
+/// The Style Edges view's legend (#349): what each colour marks, as the
+/// style that draws the view says (`StyleDescriptor::debug_view`, #1982).
+fn edge_legend_ui(ui: &mut egui::Ui, styles: &flint_render::stylize::StyleRegistry) {
+    let Some((style, view)) = styles.debug_view(DebugMode::StyleEdges) else {
+        ui.weak("No style this scene can see draws the edges view: the frame is the plain scene.");
+        return;
+    };
+    for (i, ([r, g, b], name)) in view.legend.iter().enumerate() {
         if i == 3 {
             ui.weak("Each glyph cell:");
         } else if i == 0 {
@@ -657,10 +662,11 @@ fn edge_legend_ui(ui: &mut egui::Ui) {
             ui.label(*name);
         });
     }
-    ui.weak(
+    ui.weak(format!(
         "A cell's foot bar is its edge length over edge_max, the tick edge_threshold. \
-         Tune them, edge_depth and edge_normal under Styles > ascii.",
-    );
+         Tune them, edge_depth and edge_normal under Styles > {}.",
+        style.name
+    ));
 }
 
 fn fov_label(fov_deg: f32) -> &'static str {
@@ -951,6 +957,18 @@ mod tests {
     /// #356: F4 offers the scene's looks and a pick reaches the host.
     #[test]
     fn the_look_picker_lists_looks_and_raises_a_flag() {
+        // Pencil's looks and ASCII's, their packages' since #1980 and
+        // #1982, handed to the look search as every host that lists the
+        // packages hands them
+        let pencil = flint_pencil::LOOKS
+            .iter()
+            .map(|l| (flint_pencil::PACKAGE_NAME, l));
+        let ascii = flint_ascii::LOOKS
+            .iter()
+            .map(|l| (flint_ascii::PACKAGE_NAME, l));
+        for (package, (name, text)) in pencil.chain(ascii) {
+            flint_render::look::add_package_look(package, name, text);
+        }
         let mut panel = RenderDebugPanel::new(true);
         let looks = flint_render::look::list("nowhere/a.scene.toml");
         panel.set_looks(&looks, Some("graphite"));

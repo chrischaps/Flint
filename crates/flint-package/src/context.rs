@@ -52,9 +52,11 @@ pub struct SceneCtx<'a> {
     pub script: &'a mut ScriptSystem,
     /// `None` in a headless test and a capture.
     pub renderer: Option<&'a mut SceneRenderer>,
-    /// The window's device and queue, for what a builder uploads to the
-    /// renderer at the scene's entry (the particles' textures, #1622);
-    /// `None` without a window: a headless test, a capture, a playtest.
+    /// The renderer's device and queue, for what a builder uploads to it
+    /// at the scene's entry (the particles' textures, #1622, a flipbook's
+    /// sheets, #1657): the window's, or a rendered playtest's offscreen
+    /// target's; `None` with no renderer: a headless test, a capture, a
+    /// playtest without `--render`.
     pub gpu: Option<(&'a wgpu::Device, &'a wgpu::Queue)>,
     /// The pads, when the host has them.
     pub pads: Option<Pads<'a>>,

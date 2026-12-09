@@ -168,3 +168,121 @@ fn a_bus_declared_in_flint_toml_is_made_played_on_and_turned_down_by_name() {
         assert_eq!(app.test_audio().engine.bus_volume(Bus::SFX), Some(1.0));
     });
 }
+
+/// #2078: a scene's own buses come with it and go with it. The harbour
+/// declares a tree and ducks the music; the next scene, with none, has only
+/// the project's. Each scene's script lists the buses in its `on_init`.
+#[test]
+fn a_scenes_buses_are_there_while_it_is_and_gone_in_the_next() {
+    const HARBOUR: &str = r#"[scene]
+name = "Harbour"
+
+[audio.buses.bells]
+parent = "world"
+[audio.buses.world]
+volume = 0.5
+[audio.buses.music]
+volume = 0.25
+duck = { under = "world", by_db = -12 }
+
+[entities.desk.script]
+source = "desk.rhai"
+"#;
+    const INLAND: &str = r#"[scene]
+name = "Inland"
+
+[entities.desk.script]
+source = "desk.rhai"
+"#;
+    const DESK: &str = r#"
+let first = true;
+fn on_init() {
+    let tree = "";
+    for b in audio_buses() { tree += `${b.name}<${b.parent} `; }
+    persist_set("tree", tree);
+}
+fn on_update() {
+    if first { play_sound("line", #{ bus: "bells", looping: true }); first = false; }
+}
+"#;
+    let mut files = MemorySource::new();
+    files.insert("game/flint.toml", MANIFEST);
+    files.insert("game/scenes/harbour.scene.toml", HARBOUR);
+    files.insert("game/scenes/inland.scene.toml", INLAND);
+    files.insert("game/scripts/desk.rhai", DESK);
+    vfs::scoped(Arc::new(files), || {
+        let path = "game/scenes/harbour.scene.toml";
+        let registry = flint_schema::SchemaRegistry::new();
+        let (world, file) = flint_scene::load_scene(path, &registry).expect("the scene loads");
+        let mut app = PlayerApp::new(world, path.into(), false, None, None);
+        app.apply_scene_settings(&file);
+        app.set_schemas(
+            registry,
+            SchemaDirs {
+                dirs: Vec::new(),
+                source: SchemaSource::Flags,
+                dropped: Vec::new(),
+                packages: None,
+            },
+        );
+        app.core.clock.frame_step = Some(1.0 / 30.0);
+        let mut engine = AudioEngine::silent();
+        engine
+            .load_sound_from_samples("line", 44_100, &[&[0.5; 4_410]])
+            .unwrap();
+        let link = Link::default();
+        engine.start_remote(link.clone());
+        app.test_audio().engine = engine;
+
+        let names = |app: &mut PlayerApp| -> Vec<String> {
+            let buses = app.test_audio().engine.buses();
+            buses.names().map(str::to_string).collect()
+        };
+        let told = |app: &PlayerApp| format!("{:?}", app.core.store.get("tree"));
+        let project = ["sfx", "music", "ui", "voice"];
+        let project_tree = "sfx<master music<master ui<sfx voice<master ";
+
+        app.enter_scene(SceneEntry::Start)
+            .expect("the scene starts");
+        assert_eq!(names(&mut app)[..4], project);
+        assert_eq!(names(&mut app)[4..], ["world", "bells"]);
+        let harbour = format!("{project_tree}world<master bells<world ");
+        assert!(told(&app).contains(&harbour), "{}", told(&app));
+        app.tick();
+        let sent: Vec<Command> = Reader::new(&link.take().batch).collect();
+        assert!(
+            sent.iter().any(|c| matches!(
+                c,
+                Command::Play {
+                    target: protocol::Target::Bus(5),
+                    ..
+                }
+            )),
+            "{sent:?}"
+        );
+        app.tick(); // the line ducks the music
+        assert!(app.test_audio().engine.is_ducked(Bus::MUSIC));
+
+        assert!(app.execute_scene_transition("game/scenes/inland.scene.toml"));
+        assert_eq!(names(&mut app), project);
+        let engine = &app.test_audio().engine;
+        assert_eq!(engine.bus_volume(Bus::MUSIC), Some(1.0));
+        assert!(!engine.is_ducked(Bus::MUSIC));
+        let inland = told(&app);
+        assert!(
+            inland.contains(project_tree) && !inland.contains("bells"),
+            "{inland}"
+        );
+
+        // Back again: from the harbour's own start.
+        assert!(app.execute_scene_transition("game/scenes/harbour.scene.toml"));
+        assert_eq!(names(&mut app)[4..], ["world", "bells"]);
+        assert_eq!(app.test_audio().engine.bus_volume(Bus::MUSIC), Some(0.25));
+        let sent: Vec<Command> = Reader::new(&link.take().batch).collect();
+        let dropped = sent
+            .iter()
+            .filter(|c| matches!(c, Command::BusDrop { .. }))
+            .count();
+        assert_eq!(dropped, 2, "{sent:?}");
+    });
+}

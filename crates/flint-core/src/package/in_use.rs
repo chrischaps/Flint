@@ -11,10 +11,15 @@
 //! manifest is read (a name, a version requirement's syntax, `false`).
 //! [`InUse`] is that list held to the engine's manifests: the kernel, every
 //! standard package not set to `false`, every feature package listed, and
-//! what those require. A name no package has, a `false` that can't be, and a
-//! requirement left out are its errors, each a `bad-manifest` naming the
-//! line. With no `[packages]` key there is no `InUse` and every package is
+//! what those require. A name no package has, a `false` that can't be, a
+//! requirement left out and a version requirement the package's version on
+//! disk doesn't meet (#2116) are its errors, each a `bad-manifest` naming
+//! the line. `"*"` is any version, a pre-release too. With no `[packages]` key there is no `InUse` and every package is
 //! in, as before the key existed.
+//!
+//! A package the manifests don't know (a player newer than the project's
+//! `engine/` subtree has one the subtree predates) is not left out: the
+//! list had no way to name it ([`InUse::is_on`], #1678).
 //!
 //! What it decides: which packages' schemas load
 //! ([`crate::project::schema_dirs`]), which script modules `flint script
@@ -34,8 +39,9 @@ pub const TABLE: &str = "packages";
 /// What one line of `[packages]` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Wanted {
-    /// A version requirement (`"*"`, `"^0.1"`), its syntax checked. Phase 1
-    /// stores it; nothing is held to it until packages version apart.
+    /// A version requirement (`"*"`, `"^0.1"`), its syntax checked when
+    /// read and held to the package's version on disk by [`InUse::resolve`]
+    /// (#2116).
     Version(String),
     /// `false`: a standard package left out.
     Off,
@@ -159,7 +165,8 @@ pub struct InUse {
     /// Every package in, by name: the kernel, the standard packages not
     /// set to `false`, the feature packages listed and what they require.
     pub on: BTreeSet<String>,
-    /// The manifests of every package left out, by tier then name.
+    /// The manifests of every package left out, by tier then name. Every
+    /// package the manifests know is here or in `on`.
     pub left_out: Vec<Package>,
     /// The names set to `false`.
     pub off: BTreeSet<String>,
@@ -199,7 +206,30 @@ impl InUse {
                 continue;
             };
             match (&entry.wanted, package.tier) {
-                (Wanted::Version(_), _) => {
+                (Wanted::Version(req), _) => {
+                    // Held to the version on disk (#2116); the package is
+                    // still in, so what it requires is checked too
+                    if !super::admits(req, &package.version) {
+                        problems.push(
+                            problem(
+                                &entry.name,
+                                format!(
+                                    "`{} = \"{req}\"` asks for a version the engine doesn't \
+                                     have: `{}` is {} ({})",
+                                    entry.name,
+                                    entry.name,
+                                    package.version,
+                                    shown(&package.file)
+                                ),
+                            )
+                            .hint(format!(
+                                "write `{} = \"{}\"` (the version on disk) or `{} = \"*\"`",
+                                entry.name,
+                                super::caret(&package.version),
+                                entry.name
+                            )),
+                        );
+                    }
                     on.insert(package.name.clone());
                 }
                 (Wanted::Off, Tier::Standard) if !package.features.is_empty() => {
@@ -277,15 +307,34 @@ impl InUse {
         })
     }
 
+    /// Whether the list lets `package` in: every package but those it
+    /// leaves out.
+    ///
+    /// One its manifests don't know is let in too, whatever its tier
+    /// (#1678). A run asks about the packages its launcher registered, and a
+    /// player newer than the project's engine has some the project's
+    /// manifests predate: what they run was the kernel's in that engine, or
+    /// is new, and the list could neither name it nor refuse it (a name no
+    /// manifest has is an error).
     pub fn is_on(&self, package: &str) -> bool {
-        self.on.contains(package)
+        self.on.contains(package) || !self.left_out.iter().any(|p| p.name == package)
     }
 
     /// The left-out package that provides `item`, if one does.
     pub fn left_out_owner(&self, kind: Kind, item: &str) -> Option<&Package> {
-        self.left_out
-            .iter()
-            .find(|p| p.provides.of(kind).iter().any(|i| i == item))
+        self.left_out.iter().find(|p| p.provides.lists(kind, item))
+    }
+
+    /// The left-out package whose style `name` is (#2018), as
+    /// [`Packages::style_owner`](super::Packages::style_owner) reads it.
+    pub fn left_out_style(&self, name: &str) -> Option<&Package> {
+        super::style_owner_in(&self.left_out, name)
+    }
+
+    /// The left-out package whose look `name` is (#2018), as
+    /// [`Packages::look_owner`](super::Packages::look_owner) reads it.
+    pub fn left_out_look(&self, name: &str) -> Option<&Package> {
+        super::look_owner_in(&self.left_out, name)
     }
 
     /// What to write to bring `package` in: `add `living = "*"` under

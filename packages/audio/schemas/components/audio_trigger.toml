@@ -1,9 +1,24 @@
 # Sounds played on physics and interaction events (flint-audio `trigger.rs`).
+# Every default below is the value the reader falls back to (#792).
 [component.audio_trigger]
-description = "Sounds played on collision, interaction or entering a trigger"
+description = "Sounds played on collision, interaction or entering a trigger, each with the trigger's volume, pitch, bus and distances"
 
 [component.audio_trigger.fields]
 on_collision = { type = "string", description = "Sound on collision start" }
-on_interact = { type = "string", description = "Sound on player interact" }
+on_interact = { type = "string", description = "Sound when the player presses `interact` within the entity's `interactable` reach (its `range`, 3 m without one, while `enabled`): the rule a script's `on_interact` is called by" }
 on_enter = { type = "string", description = "Sound when entering trigger" }
 on_exit = { type = "string", description = "Sound when exiting trigger" }
+volume = { type = "f32", default = 1.0, min = 0.0, max = 2.0, description = "Volume multiplier for each of the trigger's sounds" }
+pitch = { type = "f32", default = 1.0, min = 0.1, max = 4.0, description = "Playback rate multiplier for each of its sounds" }
+bus = { type = "string", default = "sfx", description = "Mixer bus: sfx, music, or one the game declares in flint.toml under [audio.buses]; an unknown name is reported once and plays on sfx" }
+min_distance = { type = "f32", default = 1.0, min = 0.0, description = "Distance at full volume" }
+max_distance = { type = "f32", default = 25.0, min = 0.0, description = "Distance at silence" }
+rolloff = { type = "f32", default = 2.0, min = 0.05, description = "How the sound fades between the distances: at 2 it holds up most of the way and drops near max_distance; below 1 it falls fast past min_distance and tails off slowly" }
+impulse_volume = { type = "vec2", description = "[low, high] impulses, N s (about mass times the speed the contact took away): a collision at or under low plays nothing, at or over high plays at `volume`, and between in proportion to its impulse, so a bounce dies away as it does in the world. Unset, every collision plays at `volume`" }
+pitch_spread = { type = "f32", default = 0.0, min = 0.0, max = 12.0, description = "Semitones either way each play's pitch may wander, at random (seeded by the entity's name, so a run is the same each time)" }
+min_gap = { type = "f32", default = 0.0, min = 0.0, description = "Seconds after a play before the trigger plays again, so a resting contact doesn't chatter. A collision too soft to play doesn't count" }
+enabled = { type = "bool", default = true, description = "Whether it plays: false silences every sound of it, read live, so `set_field(id, \"audio_trigger\", \"enabled\", false)` takes from the next frame. A hit while off plays nothing and doesn't count for `min_gap` (#2102)" }
+max_same = { type = "i32", min = 1, description = "How many of its sound may play at once, placed, this one included, before the oldest fades out over 50 ms: play_sound_at's `max_same`. Unset, flint.toml's [audio] oneshots_per_sound, 4 unless it says (#2102)" }
+send = { type = "string", description = "A second bus each sound is sent to as well as its own, a reverb's or an echo's (#2077): one declared under [audio.buses]. A name that is no bus is reported once and the sound plays unsent" }
+send_volume = { type = "f32", default = 1.0, min = 0.0, max = 2.0, description = "How loud its send is: 1 as loud as the sound itself" }
+group = { type = "string", description = "A group `stop_sound_group` (and `stop_sounds` with a group) stops what it is playing in, as a script's sounds in it (#2102)" }

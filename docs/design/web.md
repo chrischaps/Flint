@@ -2,7 +2,7 @@
 
 Status: M0 spike (#95), async startup (#99), the vfs (#97), platform shims
 (#100), sound (#101), game bundles (#98), first light (#102),
-[play.chaps.dev](#playchapsdev-103) (#103), [Flint Kart](#flint-kart-104)
+[play.chaps.dev](#playchapsdev-103) (#103; [its own repo](#the-site-leaves-the-engine-1813) since #1813), [Flint Kart](#flint-kart-104)
 (#104), Firefox's frame rate ([#121](#firefoxs-cadence-121)) and phone frame pacing ([#140](#frame-rate-on-phones-140)) done, epic #94. The browser entry runs the real `PlayerApp`: it fetches a game bundle
 with a progress bar, serves every read from it through the vfs, opens the
 WebGPU device without blocking and draws to a page canvas that follows the
@@ -193,12 +193,20 @@ while the vfs left file-reading code dead).
 
 ## play.chaps.dev (#103)
 
+> **Since #1813 the site is its own repo**,
+> [chrischaps/play.chaps.dev](https://github.com/chrischaps/play.chaps.dev).
+> The steps below still run, in that repo's `deploy.yml`, on a Flint
+> checkout at the commit its `games.toml` pins (`[flint] ref`). `games.toml`
+> and `build.py` moved there. Here, `play.yml` became the "Web trial": the
+> player built the same way and Sun Prints exported with it, deploying
+> nothing. See [The site leaves the engine](#the-site-leaves-the-engine-1813).
+
 **One address for every game.** `play.chaps.dev/?game=float` plays SET +
 DRIFT, and the next game is one more `?game=`. A subdomain per game was the
 other choice. One site wins because the player is the same 7 MB of wasm for
 every game, so a visitor who has played one has the engine cached for the
 next. It also needs one DNS record and one Pages site, and a new game is a
-few lines in `tools/play-site/games.toml`, not a new repo.
+few lines in the site's `games.toml`, not a new repo.
 
 **What the site is.** `.github/workflows/play.yml` builds it on every push
 to `main` that touches the player, and on a manual run:
@@ -301,6 +309,38 @@ same path. A threaded AudioWorklet build would need cross-origin isolation
 headers, which GitHub Pages can't set (the issue's second risk). #136 mixes
 in an AudioWorklet without them, in a second wasm (see Sound).
 
+
+## The site leaves the engine (#1813)
+
+**Why.** Every game carries Flint as a git subtree, so every byte of this
+repo is in every game (ADR 0122). A richer front page for play.chaps.dev
+(chaps.dev's look, films, more than a list) would have put a website in
+Float, FlintKart and the rest. And `crates/flint-player/index.html` is
+what any `flint export web` ships, so a curated front page there would
+have been every exporter's.
+
+**What moved.** `tools/play-site/games.toml` and `build.py` went to
+chrischaps/play.chaps.dev, with the Pages deploy and the custom domain.
+`games.toml` gained `[flint] ref`, a Flint commit pinned the way each game
+is, so an engine push can't change the site either. Its front page (Astro,
+chaps.dev's palette) is at `/`, and the exported player is at `play/`.
+
+**What stayed.** The player, its doorway, and `flint export web`. Also Sun
+Prints (`tools/play-site/sunprint/`), which the site packs as a `path`
+game from its Flint checkout, and `play.yml`, now a trial that builds the
+player and exports Sun Prints at every engine commit. That keeps the
+browser path tested between pin moves. The site's own weekly run builds
+every game against Flint `main` without deploying.
+
+**`--home`.** For the player at `play/` to hand over to a front page, `flint
+export web --home <url>` writes `home` into `games.json`. With several games
+listed and none named, the doorway goes there instead of drawing its own
+list, and `quit_game()` goes back there. An `?embed=1` iframe keeps the
+player's own list. Only a path or an http(s) URL is allowed, since the page
+navigates to it. The old addresses (`/?game=float`, and chaps.dev's
+`/?game=<id>&embed=1` iframes) are the front page's to forward: its first
+script sends any `game`, `bundle`, `scene` or `embed` query on to `play/`.
+
 ## flint export web (#106)
 
 `flint export web <game> [--out dir]` runs the site's steps for any one
@@ -328,6 +368,21 @@ The demo bundle was large because the tavern's `wooden_bench.glb` (31 MB) and
 `wood_planks.png` (27 MB) were; #759 capped both at 2048 texels a side
 (3.6 MB and a 1.9 MB `wood_planks.jpg`). The packer doesn't drop files no
 scene reads.
+
+**One scene of a project** (#1803): `flint export web <x.scene.toml>` packs
+that scene and what it reaches from its project's root (`flint bundle
+<scene>`, #382), so a repo of many demos ships each on its own; the id is
+the scene's stem, the title its `[scene] name`, and the root `bundle.toml`'s
+`name` and `[web]` are left to the whole project. `games.toml`'s `scene`
+key is that path in a repo, and `build.py` exports `<repo>/<scene>`.
+flint-demos is listed that way, six cards from one pin. Checked (2026-11-28,
+build.py `--only` the six from flint-demos `1e7a176`): Plaintext 1.44 MB,
+Kindling 1.32, Understudy 11.91, Relief 7.47, the Luminarium 10.92,
+Murmuration 0.42, each with its poster, and each plays in `flint-player
+--bundle` from its pack alone. Two gaps it found: a terrain spec's layer
+textures were never packed (#1802, `check/references.rs` now reads
+`.terrain.toml`), and a scene path a script builds at run time is out of
+the packer's sight, so a game writes such paths out whole.
 
 ## Flint Kart (#104)
 
@@ -1282,8 +1337,20 @@ at 33 to 38 fps for its first 15 to 18 s, then at 60. A page with no Flint
 at all does the same, and wgpu 23, wgpu 30 and main measured alike. That
 was #949's "Sun Prints hitches to 33 ms". `layout.frame_rate=60` removes
 it, so compare builds with `run.mjs --prefs layout.frame_rate=60`; the
-numbers are in `tools/web-perf/README.md`. What remains is a freeze of about
-2 s just after Begin, most often on main (#1349).
+numbers are in `tools/web-perf/README.md`.
+
+**The first frames' freeze (#1349).** The browser builds a scene's
+pipelines as its first frames draw, in its GPU process, and the page gets no
+frame until they're built: 2.3 to 2.8 s for Sun Prints in Firefox, 1.1 to
+2.6 s in Chrome, every run. In Firefox the compositor waits on that WebGPU
+work (no `DidComposite` comes back). It used
+to land just after Begin, because the gate opened before the player had a
+device. The gate now opens once `on_submitted_work_done` after the third
+present resolves (`web_startup::when_first_frames_shown`), so the wait is
+the page's loading and play starts smooth. A pipeline made later, in play,
+probably stops the page the same way; make it ahead (styles' `prepare_look`
+and `preload_looks`). How it was found, and the numbers:
+`tools/web-perf/README.md`.
 
 ## Full screen (#135)
 
@@ -1972,6 +2039,9 @@ gzip -9:
 | the same after #754, default features | | 12.33 MB | 4.70 MB |
 | after #754, without `music`, `rhythm`, `procgen` and `living` | | 11.23 MB | 4.28 MB |
 | after #754, `--no-default-features` | | 10.92 MB | 4.14 MB |
+| main before #1526 (`63ffb6ec`), default features | | 19.19 MB | 7.30 MB |
+| #1526: egui-wgpu without its WebGL2 backend | | 17.16 MB | 6.56 MB |
+| built for speed ([Speed over size](#speed-over-size)), `wasm-opt -O3` (**what ships**) | | 24.68 MB | **8.46 MB** |
 
 ### Packages (#1336)
 
@@ -2001,8 +2071,31 @@ later phases).
 
 The default web build is now 6.84 MB gzipped, against 4.70 MB at #754 and
 the "4 MB gzip line" above. A second `wasm-opt -Oz` pass over it saves 0.2%,
-so it was optimized. What grew between #754 and now is not measured here
-(#1526).
+so it was optimized. [Where it grew](#where-it-grew-1526) says where the
+growth went, and what #1526 took back.
+
+### A game's list (#1537)
+
+`flint build --web` builds the web player from a project's `[packages]`
+(`flint export web` without `--player` builds the same for the games of
+its folder). Measured on 2026-12-01 at `63ffb6ec` plus #1537's branch, the
+same machine and tools as #1336's table (rustc 1.99.1, trunk 0.21.14 with its
+wasm-opt `-Oz`, gzip -9 of the `.wasm`), each a `flint build --web` in a
+scratch project with that list:
+
+| List | Packages left out of the player | `.wasm` | gzip -9 |
+|---|---|---|---|
+| none (every package): `target/web-player` | none | 19.19 MB | **7.30 MB** |
+| `procgen = false` (Float's and Kandinski's) | procgen, living, music, rhythm, vehicle | 17.73 MB | **6.77 MB** (-0.53 MB, -7.3%) |
+| `procgen = false`, `vehicle = "*"` (Flint Kart's) | procgen, living, music, rhythm | 17.80 MB | **6.80 MB** (-0.50 MB, -6.9%) |
+
+Each took about 5 minutes, warm. One player for the three games is Kart's
+list, since the union keeps `vehicle`, which costs 0.03 MB gzipped. The
+every-package build is 0.46 MB gzipped over #1336's 6.84 MB of a week
+before; what grew is not measured here (#1526 again). Only Flint
+Kart's pin on play.chaps.dev carries a list today, and seven of its ten games
+(Sun Prints and the six flint-demos) list none, so they need every package.
+The site keeps one player for all, and its `games.toml` header says why.
 
 The **size probe** is a throwaway bin, not committed. It builds a
 `PlayerApp` from a `black_box` world and passes opaque bytes to
@@ -2025,6 +2118,122 @@ glue is credited to the first crate in its type arguments):
 | flint_render | 0.35 | | image | 0.15 |
 | rapier3d | 0.29 | | image_webp + tiff | 0.23 |
 
+### Where it grew (#1526)
+
+From #754's 4.70 MB to 7.30 MB gzipped on main, measured on 2026-12-01
+(Windows 11, rustc 1.99.1, trunk 0.21.14 with its wasm-opt 123 `-Oz`, gzip -9
+of the page's `.wasm`; #1336's 6.84 MB was a week earlier). Both ends were
+built with the same rustc: #754's tree (`868d6c84`, extracted with
+`git archive`) still builds to 12.35 MB and 4.70 MB, so the compiler doesn't
+account for any of it; the code does.
+
+| Build | `.wasm` | gzip -9 | Saved (gzip) |
+|---|---|---|---|
+| #754 (`868d6c84`), today's rustc | 12.35 MB | 4.70 MB | |
+| main (`63ffb6ec`) | 19.19 MB | 7.30 MB | |
+| + egui-wgpu with `default-features = false` (no WebGL2 backend) | 17.31 MB | 6.57 MB | **0.73 MB** |
+| + `FlintWorld::in_name_order`'s sort out of line (**what ships**) | 17.16 MB | 6.56 MB | 0.01 MB |
+
+Code bytes by group, then by crate (MB of the code section; data is the data
+section, which has no names). Each function is credited to the first crate
+root in its demangled name that isn't core, alloc or std, so a `Vec<T>` method
+or a sort goes to the crate of its `T`:
+
+| Group | #754 | main | #1526 |
+|---|---|---|---|
+| Flint's crates | 4.32 | 6.98 | 6.77 |
+| other dependencies | 2.93 | 3.25 | 3.17 |
+| rhai | 1.28 | 1.44 | 1.44 |
+| egui and its text | 0.40 | 1.37 | 1.37 |
+| GPU: wgpu, naga | 0.07 | 1.51 | 0.06 |
+| std glue, unnamed | 0.42 | 0.56 | 0.54 |
+| **code** | **9.43** | **15.13** | **13.36** |
+| data | 2.87 | 3.96 | 3.72 |
+
+| Crate | #754 | main | #1526 | | Crate | #754 | main | #1526 |
+|---|---|---|---|---|---|---|---|---|
+| naga | 0 | 0.58 | 0 | | rhai | 1.28 | 1.44 | 1.44 |
+| wgpu | 0.07 | 0.44 | 0.05 | | wgpu_hal | 0 | 0.13 | 0 |
+| flint_core | 0.17 | 0.49 | 0.35 | | flint_procgen | 0.46 | 0.59 | 0.58 |
+| wgpu_core | 0 | 0.30 | 0 | | toml_edit | 0.55 | 0.67 | 0.67 |
+| flint_script | 1.11 | 1.40 | 1.39 | | epaint | 0.08 | 0.20 | 0.20 |
+| flint_render | 1.13 | 1.40 | 1.36 | | winit | 0.43 | 0.31 | 0.30 |
+| flint_terrain | 0 | 0.24 | 0.24 | | flint_particles | 0.08 | 0.19 | 0.19 |
+| flint_living | 0 | 0.24 | 0.24 | | flint_rig | 0 | 0.09 | 0.09 |
+| skrifa | 0 | 0.24 | 0.24 | | flint_animation | 0.05 | 0.13 | 0.13 |
+| flint_physics | 0.02 | 0.23 | 0.23 | | ttf_parser | 0.08 | 0 | 0 |
+| read_fonts | 0 | 0.21 | 0.21 | | flint_ocean | 0 | 0.07 | 0.07 |
+| flint_player | 0.69 | 0.49 | 0.49 | | flint_audio | 0.09 | 0.27 | 0.27 |
+| vello_cpu | 0 | 0.17 | 0.17 | | harfrust | 0 | 0.17 | 0.17 |
+
+- **A second WebGPU, never run: 1.45 MB of code, 0.73 MB gzipped. Taken
+  out.** egui-wgpu 0.36's default features add `wgpu/webgl` (0.30's had only
+  `fragile-send-sync-non-atomic-wasm`), so since the egui upgrade (#934 to
+  #959) the wasm carried wgpu's WebGL2 backend: wgpu-core, wgpu-hal's GL
+  backend, naga and glow, a whole WebGPU implementation in Rust for a browser
+  without one. The page never starts there: the doorway shows the film. The
+  workspace's `egui-wgpu` is now `default-features = false` with
+  `fragile-send-sync-non-atomic-wasm`, and native builds keep every backend
+  through the workspace's `wgpu` line (`cargo tree -p flint-player -e features
+  -i wgpu` still shows dx12, vulkan, gles and metal). `scripts/wasm-check.sh`
+  (CI's wasm job) fails when `cargo tree -p flint-player --target
+  wasm32-unknown-unknown` holds wgpu-core again, and prints what turns it on.
+  So #415's note in `stylize/custom/check.rs`, no naga in the web player, is
+  true again. Checked in headless Chrome: the built-in scene played 1,240
+  frames in 10 s on WebGPU with no hitch and no error.
+- **egui's new text: 0.97 MB of code, kept.** skrifa, read-fonts, vello_cpu,
+  vello_common, harfrust and kurbo, and epaint's own growth, for the
+  0.09 MB that ttf-parser and ab_glyph were. It's the price of egui 0.36's
+  shaping and rasterizing, and has no switch.
+- **Flint's own crates: +2.65 MB of code over 1,043 commits, +2.45 after the
+  sort.** Spread across the work, with no single cause: the kernel crates
+  (flint_core +0.19 after the sort, flint_script +0.28, flint_render +0.23),
+  and the packages' crates, partly code that moved out of flint_player
+  (−0.20) and flint_debug_ui (−0.07), partly new features (terrain, living,
+  physics' script module, audio, rig, ocean). Script registration alone is
+  +0.48: `api::register_all` and the packages' `ScriptModule::declare` went
+  from 1.16 to 1.64 MB (one function can match both).
+- **The suspects #1526 named are small.** Code by path, at #754 and on main:
+  the frame history 0 and 0.003 MB, the scope recorder and trace writer 0.002
+  and 0.026, frame capture, replay and the frame description 0 and 0.035, the
+  UI documents (`flint_script::ui`) 0.05 and 0.13. Together under 0.2 MB of
+  code.
+- **One sort was 131 KB.** `FlintWorld::in_name_order` is generic over its
+  iterator, so its `sort_unstable_by` was built again in each caller's crate,
+  and the copy built at `opt-level = 3` (#137's hot crates) unrolled ipnsort
+  around the name lookups. The sort is now a non-generic `#[inline(never)]`
+  method, one copy at flint-ecs's `z`: 0.14 MB of `.wasm`, though only 0.01 MB
+  gzipped, since unrolled code compresses well. It's still 0.14 MB less for
+  the browser to compile.
+- **Other dependencies: +0.32 MB.** toml_edit +0.12, hashbrown +0.07,
+  serde_json +0.06, and clap +0.05, new on the web: packages parse their own
+  flags (`flint_audio::VolumeArgs`), and the web player links them too.
+- **Data: +1.09 MB.** Files compiled in (the WGSL, schemas and looks whose
+  bytes appear whole in the data section) went from 0.59 to 0.80 MB; the rest
+  is the strings, tables and vtables of the code above.
+
+**How it was measured.** trunk's `.wasm` has no names, so the attribution
+builds run cargo's output through the same two tools by hand, keeping them.
+Stripped, such a build is within 0.3% of trunk's file; the sizes and gzip
+numbers above are trunk's own. From `crates/flint-player` after `trunk build --release
+--cargo-profile web-release`, with both tools from trunk's cache
+(`%LOCALAPPDATA%/trunkrs/trunk/cache`):
+
+```bash
+wasm-bindgen --target web --keep-debug --out-dir named \
+    ../../target/wasm32-unknown-unknown/web-release/flint-web.wasm
+wasm-opt -Oz -g --enable-bulk-memory --enable-nontrapping-float-to-int \
+    --enable-sign-ext --enable-mutable-globals --enable-simd \
+    --enable-reference-types --enable-multivalue \
+    -o named/named.wasm named/flint-web_bg.wasm
+python ../../tools/web-perf/wasm_crates.py old/named.wasm named/named.wasm --groups
+python ../../tools/web-perf/wasm_crates.py old/named.wasm named/named.wasm --top 40
+python ../../tools/web-perf/wasm_crates.py named/named.wasm --grep 'ScriptModule>::declare'
+```
+
+The old tree builds in a folder of its own with its own `target/`
+(`git archive 868d6c84 | tar -x -C <dir>`), about 5 minutes cold each.
+
 ### Media beside the page (#436)
 
 The showcase film is not part of the wasm or any bundle, so the 4 MB gzip
@@ -2045,6 +2254,9 @@ texture. The Flint page's current hero films are 1 to 6 MB; this one is
 for watching, not for a looping hero.
 
 ### The trims (#123)
+
+The `opt-level = "z"` here is history: the build is for speed now
+([Speed over size](#speed-over-size)). The other trims still ship.
 
 Each row adds one lever to the row above it. `flint-web` as
 play.yml builds it (trunk 0.21.14, its `wasm-opt -Oz`), gzip -9 of the
@@ -2137,6 +2349,9 @@ feature flags, gzip -9 of the page's `.wasm`, 2026-11-12:
 
 ### Built for speed (#137)
 
+The list of hot crates is history too: [every crate](#speed-over-size) is at
+`opt-level = 3`. SIMD still ships.
+
 #123 built the whole wasm for size. On a phone, that slows exactly the loops
 a CPU-bound frame spends its time in. Two levers buy some of the speed back:
 
@@ -2193,3 +2408,37 @@ tab was open during a run.
 - **Widening the list costs too much.** Adding the player and ECS crates goes
   past 4 MB. `wasm-opt -O3` instead of `-Oz` changed neither the size nor the
   speed: 16.26 ms CPU over two runs against 15.94, so the page keeps `-Oz`.
+
+### Speed over size
+
+Since 2026-12-03 `web-release` is `opt-level = 3` and the page's `wasm-opt`
+is `-O3`. The size-first profile (#123) kept every crate not on #137's list at
+`z`, physics among them, to hold a 4 MB gzip line the build had already passed
+(6.6 MB). Chris chose speed as the default: games are CPU-bound, and players
+are used to loading bars.
+
+Flint Kart, Oval Plus, six karts on the vehicle package, at `025f8843`: headless
+Chrome 158, Intel xe-lpg, 1280x720 window, `?perf=1` averaged over 10 s windows
+at 20, 31 and 42 s, three runs a build, interleaved. Each range is the
+averages of those three windows. Gzip is the default level in this table and
+-9 above.
+
+| Build | Physics a step | Mean frame | `.wasm` | gzip |
+|---|---|---|---|---|
+| `z`, #137's crates at 3 (before) | 10.7-12.2 ms | 52-69 ms | 17.33 MB | 6.64 MB |
+| + rapier3d, parry3d, nalgebra, simba, flint-physics, flint-vehicle at 3 | 1.7-1.8 ms | 16 ms | 18.21 MB | 6.91 MB |
+| **everything at 3, `wasm-opt -O3`** (what ships) | 1.6-2.0 ms | 15-16 ms | 24.68 MB | 8.49 MB |
+
+- **The frames compound it.** Physics steps 60 times a second of play, so a
+  frame that takes 60 ms runs about four steps, which makes it slower again.
+  The old build's Auto quality fell to Low in the logs read and stayed there.
+- **Only physics moved.** The other nine games of play.chaps.dev ran the two
+  builds on one host, one run each, with no script errors or failed requests,
+  and no game faster or slower throughout. Single windows differed by up to
+  about 8% either way, with nothing to say that isn't noise. So everything at
+  3 buys Flint Kart nothing that the six physics crates didn't; it is here
+  as the default, so the next hot crate isn't found by a player.
+- **What it costs is 1.8 MB gzipped**, on every first visit. Start-up wasn't
+  measured, nor a phone, where compiling a larger wasm takes longer.
+- **A crate that isn't hot can go back** to `z` with
+  `[profile.web-release.package.<crate>] opt-level = "z"`.

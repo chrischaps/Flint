@@ -9,8 +9,20 @@ use super::offscreen::HudTarget;
 use super::subsystem::{EncodeCtx, FrameCtx};
 use super::PlayerApp;
 use super::TransitionPhase;
-use flint_render::{FrameInputs, GrassEntityPosition, View2d};
+use flint_render::{FrameInputs, View2d};
 use std::collections::HashSet;
+
+/// Pixels a point of the HUD's points: egui's, once a window's egui has
+/// run. With no window the pinned scale (a playtest's `--pixels-per-point`,
+/// #2100) is egui's from its first pass on, so it holds before that pass
+/// too, and a playtest that draws nothing still divides by it.
+pub(crate) fn hud_scale(windowed: bool, pinned: Option<f32>, egui: f32) -> f32 {
+    match (windowed, pinned) {
+        (false, Some(ppp)) => ppp,
+        _ => egui,
+    }
+    .max(0.01)
+}
 
 impl PlayerApp {
     /// The screen in points as scripts see it (`screen_width()` and
@@ -135,6 +147,7 @@ impl PlayerApp {
                 &mut panels,
                 &mut flint_package::panels::PanelCtx {
                     world: &mut self.core.world,
+                    scene_path: &self.core.scene_path,
                     renderer: &mut *renderer,
                     device: &context.device,
                     camera: &mut self.camera,
@@ -220,9 +233,11 @@ impl PlayerApp {
                 encoder: &mut encoder,
                 device: &context.device,
                 queue: &context.queue,
-                output: &output.texture,
+                // The frame as drawn so far: the swapchain's, or the HDR
+                // stage (#1356)
+                output: context.frame_texture(&output.texture),
                 depth_view: &context.depth_view,
-                formats: (context.view_format, context.hud_format),
+                formats: (context.view_format, context.frame_copy_format()),
                 renderer: &mut *renderer,
                 world: &self.core.world,
                 camera: &self.camera,
@@ -238,6 +253,11 @@ impl PlayerApp {
         // RenderContext::hud_view) so egui blends in display space.
         let hud_view = context.hud_view(&output.texture);
         self.render_hud(&hud_view, &mut encoder);
+        // Presenting HDR, the HUD and the stage become the swapchain image
+        // here (#1356); nothing on the sRGB swapchain
+        if let Some(context) = &self.render_context {
+            context.finish_frame(&mut encoder, &output.texture);
+        }
         if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
             // A captured frame's HUD and bone palettes, in its encoder (#1086)
             #[cfg(not(target_arch = "wasm32"))]
@@ -311,14 +331,10 @@ impl PlayerApp {
             {
                 if let Some(info) = &capture_adapter {
                     let targets = super::frame_capture::Targets::of(context, &output.texture, info);
-                    // The draws the frame was prepared with: the system was
-                    // packed once this frame, so they are the same (#1615)
-                    let particle_draws = particle_draws(&self.core.resources);
+                    // The particles the frame drew are its feature's section
+                    // of the inputs kept before `prepare` (#1738)
                     let facts = super::frame_capture::FrameFacts {
                         world: &self.core.world,
-                        particles: self
-                            .particles_render_enabled
-                            .then_some(particle_draws.as_slice()),
                         scene_path: &self.core.scene_path,
                         project: &self.core.project,
                         index: self
@@ -393,6 +409,9 @@ impl PlayerApp {
         if let Some(context) = &self.render_context {
             flint_core::scope!("present");
             context.queue.present(output);
+            // The page holds Begin until the first frames are built (#1349)
+            #[cfg(target_arch = "wasm32")]
+            super::web_startup::frame_presented(&context.queue);
         }
         let presented = web_time::Instant::now();
         // A load's first frame is on screen: its table (#1092)
@@ -483,17 +502,10 @@ impl PlayerApp {
             let note = n.gpu.map_or(String::new(), |g| {
                 super::perf::gpu_vsync_note(present, g.mean_ms as f32, avg_ms as f32)
             });
+            // The last is the GPU memory the renderer holds as the run ends
+            // (#1091), the report's `gpu_memory` (#1429)
             for line in n.lines(&note) {
                 tracing::info!(target: "report", "{line}");
-            }
-            // The GPU memory the renderer holds as the run ends (#1091)
-            if let (Some(r), Some(ctx)) = (&self.scene_renderer, &self.render_context) {
-                let device = flint_render::gpu_counts::device_memory(&ctx.device);
-                tracing::info!(target: "report",
-                    "[perf] GPU memory at exit: {}",
-                    super::perf::gpu_memory_part(&r.gpu_memory(), device)
-                        .trim_start_matches("gpu mem ")
-                );
             }
             // That GPU total leaves out the scopes that read zero (#1316)
             if n.gpu.is_some() {
@@ -654,6 +666,9 @@ impl PlayerApp {
             super::game_core::run_stage(self, super::subsystem::Stage::Clock, None);
             if !self.pads_lent {
                 self.poll_gamepad_events();
+            } else if let Some(read) = &mut self.frame_read {
+                // Given back, the pads start over as a fresh gilrs does
+                read.reader.forget_all();
             }
         }
 
@@ -668,11 +683,17 @@ impl PlayerApp {
                 .clock_ticked(super::frame_history::ClockSample::of(&self.core.clock));
             self.stats.perf.game_time(self.core.clock.total_time);
             found = self.stats.hitches.observe(&self.stats.perf);
-            // `--perf-report`'s phase and script totals (#1093)
+            // `--perf-report`'s phase and script totals (#1093), and its
+            // mean frame with the hitch frames apart (#1414): the `found`
+            // hitches are the newest the detector holds
             if let Some(report) = &mut self.stats.report {
+                let hitches = self.stats.hitches.hitches();
+                let found_at = || hitches.iter().rev().take(found).map(|h| h.index);
                 report
                     .totals
-                    .add_closed(&self.stats.perf, super::PERF_SKIP_SECS);
+                    .add_closed(&self.stats.perf, super::PERF_SKIP_SECS, |i| {
+                        found_at().any(|h| h == i)
+                    });
             }
             // The hitch log, the exit report's counts and the gate (#1079)
             self.stats
@@ -831,7 +852,9 @@ impl PlayerApp {
                 s = renderer.lod_settings();
                 self.quality.settings.lod_scale = s.lod_scale;
                 self.quality.settings.draw_distance_scale = s.draw_distance_scale;
-                self.core.script.set_quality_state(self.quality.settings);
+                self.core
+                    .script
+                    .set_quality_state(self.quality.settings.clone());
             }
             self.core
                 .script
@@ -957,25 +980,14 @@ impl PlayerApp {
         let Some(renderer) = &mut self.scene_renderer else {
             return;
         };
-        let cam_pos = self.camera.position;
-        // The grass bends where the camera stands
-        let benders = [GrassEntityPosition {
-            position: [cam_pos.x, cam_pos.y, cam_pos.z],
-            _pad: 0.0,
-        }];
         // A hull on a dynamic body foams with the velocity the solver gave
-        // it (#749): the physics package's share of the inputs, below
-        // (#1617); the rest have their drawn motion differenced
-        // Each emitter's draw, as the renderer takes it (#1615)
-        let particle_draws = if self.particles_render_enabled {
-            particle_draws(&self.core.resources)
-        } else {
-            Vec::new()
-        };
+        // it (#749): the ocean package's share of the inputs, below
+        // (#1741); the rest have their drawn motion differenced
         let mut inputs = FrameInputs {
-            // Ocean waves run on the clock scripts see via total_time(),
-            // keeping script-side ocean_height() queries in sync with the
-            // GPU, and so do held poses (#405), the grass and the post time
+            // The look clock (the ocean package's waves among it) runs on
+            // the clock scripts see via total_time(), keeping a script's
+            // ocean_height() on the drawn sea, and so do held poses (#405),
+            // the grass and the post time
             time: self.core.clock.total_time,
             // History styles decay by game time (#342), so a --frame-step
             // capture settles alike at any step
@@ -984,17 +996,16 @@ impl PlayerApp {
             look_time: self.launch.style_time.map(f64::from),
             pixels_per_point: ppp,
             view_2d: View2d::of(&self.camera),
-            particles: self
-                .particles_render_enabled
-                .then_some(particle_draws.as_slice()),
             world_lines: &self.hud.world_lines,
             style_field: self.hud.style_field.shapes(),
-            grass_benders: &benders,
-            // The deprecated render mode's sea (#746): a frame behind its
-            // drain, as the stamp that sets it lands after this
-            ocean_tint: self.post.ocean_tint(),
             ..Default::default()
         };
+        // The deprecated render mode (#746), lent to the render features
+        // (the ocean package's sea, #1741): a frame behind its drain, as
+        // the stamp that sets it lands after this
+        if let Some(mode) = self.post.shown_mode() {
+            inputs.features.give(mode);
+        }
         // What the subsystems draw: the boil, shallow wooze, woozy grass
         let frame = FrameCtx {
             camera: &self.camera,
@@ -1004,13 +1015,16 @@ impl PlayerApp {
             flint_core::scope!("subsystem_frame_inputs");
             self.core.subsystems.frame_inputs(&frame, &mut inputs);
         }
+        // The particles as packed this frame, lent to the particles
+        // package's render feature (#1738); F4 may switch them off
+        if self.particles_render_enabled {
+            lend_particles(&self.core.resources, &mut inputs.features);
+        }
         // A frame being captured keeps what it was drawn with (#1086)
         if self.frame_captures.take_for_frame() {
+            // The core's fields and each render feature's section (#1737)
             self.frame_captures
-                .keep_inputs(flint_render::frame_replay::FrameInputsState::of(
-                    &inputs,
-                    &self.core.world,
-                ));
+                .keep_inputs(renderer.frame_inputs_state(&inputs, &self.core.world));
         }
         renderer.prepare(gpu.0, gpu.1, &self.core.world, &inputs);
         // Next frame's scripts cast against what this one draws (ADR 0105).
@@ -1021,12 +1035,14 @@ impl PlayerApp {
     /// window's scale factor, which changes when it moves to another
     /// monitor, unless `--pixels-per-point` (#435) pins it. Styles sized in
     /// points (ASCII cells, #265) follow it.
+    /// With no window (a rendered playtest) it is the pinned scale or 1,
+    /// as egui's offscreen input has it (#2100).
     fn renderer_pixels_per_point(&self) -> f32 {
-        self.window.as_ref().map_or(1.0, |window| {
-            self.launch
-                .pixels_per_point
-                .unwrap_or(window.scale_factor() as f32)
-        })
+        let native = self
+            .window
+            .as_ref()
+            .map_or(1.0, |w| w.scale_factor() as f32);
+        self.launch.pixels_per_point.unwrap_or(native)
     }
 
     fn drain_post_overrides(&mut self) {
@@ -1064,6 +1080,10 @@ impl PlayerApp {
         self.load_pending_sprites();
         // The F1 card's table (#717), while the subsystems are here to ask
         let key_table = self.hud.key_table_open.then(|| self.debug_key_table());
+        // The pass knobs, worded only while F2's full overlay shows (#1412)
+        let pass_knobs = (view == super::StatsView::Full)
+            .then(|| self.pass_knob_words())
+            .flatten();
 
         // The window's target, or a rendered playtest's (#1191), which has
         // no window: egui's input is then the target's size and no events
@@ -1275,8 +1295,11 @@ impl PlayerApp {
                             ctx,
                             stats,
                             last_gpu_objects,
-                            &style_target_rows,
-                            &gpu_label,
+                            OverlayWords {
+                                style_targets: &style_target_rows,
+                                gpu: &gpu_label,
+                                pass_knobs: pass_knobs.as_deref(),
+                            },
                             graph.as_mut(),
                             debug_width,
                         ),
@@ -1444,9 +1467,9 @@ impl PlayerApp {
     }
 
     /// What the debug HUD's panels draw in the world this frame (#1559):
-    /// the Ocean Debug panel's CPU/GPU parity probe when its box is ticked
-    /// (#749), a cross pinned to the CPU's wave height ahead of the camera,
-    /// on the clock the renderer's waves run on.
+    /// each panel's own `DebugPanel::world_lines` (#1837), such as the
+    /// ocean package's CPU/GPU parity probe (#749), on the clock the
+    /// renderer's waves run on.
     fn add_panel_world_lines(&mut self) {
         let (Some(hud), Some(panels)) = (
             self.hud.debug.as_mut(),
@@ -1461,6 +1484,52 @@ impl PlayerApp {
             forward: self.camera.forward_vector(),
         };
         hud.world_lines(panels, &view, &mut self.hud.world_lines);
+    }
+
+    /// `--debug-mode` on a renderer just made (#1770): a shading mode is
+    /// the renderer's; a package's view goes in the run's `ShownViews`,
+    /// drawn from the first frame (its panel turns it off).
+    pub(super) fn lay_debug_mode(&mut self, renderer: &mut flint_render::SceneRenderer) {
+        use flint_package::debug_view::{DebugChoice, ShownViews};
+        match self.launch.debug_mode {
+            Some(DebugChoice::Shading(mode)) => renderer.set_debug_mode(mode),
+            Some(DebugChoice::View(name)) => {
+                tracing::info!(target: "player", "debug view: {name}");
+                self.core
+                    .resources
+                    .get_or_insert_with(ShownViews::default)
+                    .set(name, true);
+            }
+            None => {}
+        }
+    }
+
+    /// The lines of every package's debug view the run shows (#1770), on
+    /// the package's live state, after the scripts' and the panels'. One
+    /// lookup a frame when none is shown.
+    fn add_debug_view_lines(&mut self) {
+        use flint_package::debug_view::{ShownViews, ViewCx, ViewEye};
+        let shown = match self.core.resources.get::<ShownViews>() {
+            Some(shown) if !shown.0.is_empty() => shown.clone(),
+            _ => return,
+        };
+        let Some(views) = crate::packages::registry().debug_views() else {
+            return;
+        };
+        for view in views.0.iter().filter(|v| shown.shows(v.name)) {
+            let mut cx = ViewCx {
+                world: &mut self.core.world,
+                resources: &mut self.core.resources,
+                live: true,
+                models: None,
+                eye: ViewEye {
+                    position: self.camera.position_array(),
+                    forward: self.camera.forward_vector(),
+                },
+                out: &mut self.hud.world_lines,
+            };
+            (view.draw)(&mut cx);
+        }
     }
 }
 /// The player's part in the game's frame (ADR 0117 decision 4): what
@@ -1555,7 +1624,11 @@ impl super::game_core::FrameHost for PlayerApp {
         // Cursor in the same logical-point space as screen_width()/draw_*:
         // InputState holds physical pixels, egui's ppp is the window scale.
         {
-            let ppp = self.hud.egui_ctx.pixels_per_point().max(0.01);
+            let ppp = hud_scale(
+                self.window.is_some(),
+                self.launch.pixels_per_point,
+                self.hud.egui_ctx.pixels_per_point(),
+            );
             let (mx, my) = self.input.mouse_position;
             script.set_mouse_position(mx as f32 / ppp, my as f32 / ppp);
         }
@@ -1591,8 +1664,10 @@ impl super::game_core::FrameHost for PlayerApp {
         self.hud.world_lines = self.core.script.drain_world_lines();
         // The style field (#859), on_update's shapes and on_draw_ui's
         self.hud.style_field = self.core.script.drain_style_field();
-        // The Ocean Debug panel's parity probe draws with them (#749)
+        // The panels' own lines draw with them (a parity probe, #749, #1837)
         self.add_panel_world_lines();
+        // And each package's debug view the run shows (#1770)
+        self.add_debug_view_lines();
         // World text (ADR 0104) is laid out in the HUD's egui pass.
         self.hud.world_texts = self.core.script.drain_world_texts();
     }
@@ -1700,19 +1775,34 @@ fn render_graph_overlay(ctx: &egui::Context, graph: Option<&mut GraphPart>, righ
     });
 }
 
+/// What the full F2 overlay says beside the renderer's stats, worded by the
+/// frame before the pass.
+struct OverlayWords<'a> {
+    /// A row for each of the style chain's textures
+    /// (`stats_view::style_target_rows`).
+    style_targets: &'a [String],
+    /// The adapter, and on DX12 its shader compiler (#912).
+    gpu: &'a str,
+    /// The pass knobs, `PassKnobs::describe`'s words (#1412).
+    pass_knobs: Option<&'a str>,
+}
+
 /// `right_inset`: width the debug columns take at the right edge, so the
-/// overlay sits beside them rather than over them. `style_targets`: a row
-/// for each of the style chain's textures (`stats_view::style_target_rows`).
+/// overlay sits beside them rather than over them.
 fn render_stats_overlay(
     ctx: &egui::Context,
     stats: &flint_render::RenderStats,
     last_gpu_objects: Option<(f64, flint_render::gpu_counts::GpuCalls)>,
-    style_targets: &[String],
-    gpu: &str,
+    words: OverlayWords<'_>,
     graph: Option<&mut GraphPart>,
     right_inset: f32,
 ) {
     use flint_render::format_count;
+    let OverlayWords {
+        style_targets,
+        gpu,
+        pass_knobs,
+    } = words;
 
     overlay_area("render_stats_overlay", right_inset).show(ctx, |ui| {
         overlay_frame().show(ui, |ui| {
@@ -1730,6 +1820,17 @@ fn render_stats_overlay(
             if let Some(graph) = graph {
                 show_graph(ui, graph, true);
                 ui.separator();
+            }
+
+            let tone = |tone: super::stats_view::Tone| match tone {
+                super::stats_view::Tone::Calm => egui::Color32::from_gray(200),
+                super::stats_view::Tone::Quiet => egui::Color32::from_gray(136),
+                super::stats_view::Tone::Alert => egui::Color32::from_rgb(245, 166, 35),
+            };
+            // The pass knobs, above every number they change (#1412): the
+            // FPS and the GPU's times are a knobbed frame's, not the game's
+            if let Some(row) = super::stats_view::pass_knobs_row(pass_knobs) {
+                ui.colored_label(tone(row.tone), row.text);
             }
 
             // Core metrics
@@ -1752,12 +1853,7 @@ fn render_stats_overlay(
             // GPU objects created this frame (#1091): zero on a steady
             // frame, amber when not, and the last frame that made any
             for row in super::stats_view::gpu_alloc_rows(stats, last_gpu_objects) {
-                let color = match row.tone {
-                    super::stats_view::Tone::Calm => egui::Color32::from_gray(200),
-                    super::stats_view::Tone::Quiet => egui::Color32::from_gray(136),
-                    super::stats_view::Tone::Alert => egui::Color32::from_rgb(245, 166, 35),
-                };
-                ui.colored_label(color, row.text);
+                ui.colored_label(tone(row.tone), row.text);
             }
 
             ui.separator();
@@ -1774,30 +1870,45 @@ fn render_stats_overlay(
             if stats.skinned_draws > 0 {
                 ui.label(format!("Skinned: {}", stats.skinned_draws));
             }
-            ui.label(format!(
-                "Terrain: {}/{} chunks",
-                stats.terrain_draws, stats.terrain_total_chunks
-            ));
             if stats.transparent_draws > 0 {
                 ui.label(format!("Transparent: {}", stats.transparent_draws));
             }
             if stats.billboard_draws > 0 {
                 ui.label(format!("Billboards: {}", stats.billboard_draws));
             }
-            if stats.particle_draws > 0 {
+            // Each render feature kind's draws (#1738: particles'; #1740:
+            // the terrain's chunks), and what a feature's place lists (#1665:
+            // sprite batches)
+            for kind in &stats.kinds {
                 ui.label(format!(
-                    "Particles: {} ({} inst)",
-                    stats.particle_draws,
-                    format_count(stats.particle_instances)
+                    "{}: {} ({} tris)",
+                    kind.name,
+                    kind.draws,
+                    format_count(kind.triangles)
                 ));
             }
-            if stats.sprite_batches > 0 {
-                ui.label(format!("Sprites: {}", stats.sprite_batches));
-            }
-            if stats.grass_instances > 0 {
+            // A feature's listed draw's instances (#1742: the grass package's tufts)
+            for kind in stats.kinds.iter().filter(|k| k.instances > 0) {
                 ui.label(format!(
-                    "Grass: {} inst",
-                    format_count(stats.grass_instances)
+                    "{}: {} inst",
+                    kind.name,
+                    format_count(kind.instances)
+                ));
+            }
+            // Repeated meshes drawn a batch at a time (#1824)
+            if stats.instanced_batches > 0 {
+                ui.label(format!(
+                    "Instanced: {} copies in {} draws",
+                    format_count(stats.instanced_copies),
+                    stats.instanced_batches
+                ));
+            }
+            // Still models' draws kept from the frame before (#1831)
+            if stats.kept_entities > 0 {
+                ui.label(format!(
+                    "Kept: {} still, {} read",
+                    format_count(stats.kept_entities),
+                    format_count(stats.read_entities)
                 ));
             }
             // Style chain memory (#302): every target, and how
@@ -1879,20 +1990,23 @@ pub(crate) fn numbered_capture_path(base: &std::path::Path, n: u32) -> std::path
 /// system its `run_resources` put in, reached through the kernel's point.
 pub(super) fn particles_mut(
     resources: &mut flint_package::Resources,
-) -> Option<&mut dyn flint_render::ParticleSource> {
+) -> Option<&mut dyn flint_package::particles::ParticleSource> {
     let point = crate::packages::registry().point::<flint_package::particles::Particles>()?;
     (point.of_mut)(resources)
 }
 
-/// Each emitter's draw, as packed last; none without the package.
-pub(super) fn particle_draws(
-    resources: &flint_package::Resources,
-) -> Vec<flint_render::ParticleDraw<'_>> {
-    crate::packages::registry()
+/// Lend the run's particles, as packed last, to the frame's feature inputs
+/// (#1738); none without the package.
+pub(super) fn lend_particles<'a>(
+    resources: &'a flint_package::Resources,
+    inputs: &mut flint_render::feature::FeatureInputs<'a>,
+) {
+    if let Some(particles) = crate::packages::registry()
         .point::<flint_package::particles::Particles>()
         .and_then(|point| (point.of)(resources))
-        .map(|particles| particles.draw_data())
-        .unwrap_or_default()
+    {
+        particles.lend(inputs);
+    }
 }
 
 #[cfg(test)]

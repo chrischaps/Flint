@@ -24,11 +24,13 @@
 //! [`ChannelSemantics::Splat`]. `flint gen` writes them as `<stem>_height.png`
 //! and `<stem>_splat.png`.
 //!
-//! `[textures]` and `[grass]` are the terrain component's, not the bake's:
-//! the schema describes them, so a typo in them is still reported, but
-//! nothing here reads them.
+//! `[textures]` is the terrain component's, not the bake's: the schema
+//! describes it, so a typo in it is still reported, but nothing here reads
+//! it. `[grass]` is the grass package's (#1863), which this crate doesn't
+//! link: the schema takes it as an open table, and `flint check` holds its
+//! keys to the grass package's schema part.
 
-use flint_terrain::{GrassConfig, TerrainSpec};
+use flint_terrain::TerrainSpec;
 use serde_json::{json, Value as Json};
 
 use super::TERRAIN_GENERATOR;
@@ -46,13 +48,14 @@ pub struct TerrainGenerator;
 const MAX_RESOLUTION: u32 = 4096;
 
 /// The `[params]` keys a terrain spec has, besides `[meta]` and `[seed]`.
-const PARAM_TABLES: [&str; 6] = [
+const PARAM_TABLES: [&str; 7] = [
     "geometry",
     "height_layers",
     "splat_rules",
     "splat",
     "textures",
     "grass",
+    "scatter",
 ];
 
 /// A `.terrain.toml`'s text as a `terrain_v1` spec: `[meta]` and `[seed]`
@@ -298,30 +301,17 @@ fn splat_rule(properties: Json) -> Json {
     rule
 }
 
-/// `[grass]`, read off `GrassConfig`'s own defaults, so a field added there
-/// is in the schema with nothing more to write. The bake never reads it.
+/// `[grass]`: the grass package's table (#1863), open here. Its keys are
+/// the grass package's to know, and this crate links no grass: a typo in
+/// one is `flint check`'s to report, against the `grass.*` fields that
+/// package adds to the terrain's schema. The bake never reads it.
 fn grass_schema() -> Json {
-    let defaults = toml::Value::try_from(GrassConfig::default()).unwrap_or(toml::Value::Integer(0));
-    let mut props = serde_json::Map::new();
-    for (key, value) in defaults.as_table().into_iter().flatten() {
-        let prop = match value {
-            toml::Value::Boolean(b) => json!({ "type": "boolean", "default": b }),
-            toml::Value::Integer(i) => json!({ "type": "integer", "minimum": 0, "default": i }),
-            toml::Value::Float(f) => json!({ "type": "number", "default": f }),
-            toml::Value::String(s) if key == "density_source" => {
-                json!({ "type": "string", "enum": ["splat", "map"], "default": s })
-            }
-            toml::Value::String(s) => json!({ "type": "string", "default": s }),
-            toml::Value::Array(_) => json!({ "type": "array", "items": { "type": "number" } }),
-            _ => json!({}),
-        };
-        props.insert(key.clone(), prop);
-    }
-    table(
-        "grass table",
-        "The terrain component's GPU grass (see the book's Terrain page). Not read by the bake; leave it out unless the terrain should grow grass",
-        Json::Object(props),
-    )
+    json!({
+        "type": "object",
+        "title": "grass table",
+        "description": "The grass package's grass on this terrain (see the book's Terrain page): each key is the terrain component's grass.<key>, which `flint schema terrain` lists. Not read by the bake; leave it out unless the terrain should grow grass",
+        "additionalProperties": true
+    })
 }
 
 /// `terrain_v1`'s parameter schema: the terrain format's tables, every key
@@ -332,7 +322,10 @@ pub fn param_schema() -> Json {
         "title": "texture layer",
         "properties": {
             "path": { "type": "string", "description": "The layer's albedo texture" },
-            "label": { "type": "string", "description": "What the layer is (grass, rock); names its share of the splat map" }
+            "label": { "type": "string", "description": "What the layer is (grass, rock); names its share of the splat map" },
+            "normal": { "type": "string", "description": "The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823)" },
+            "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness`" },
+            "triplanar": { "type": "boolean", "default": false, "description": "Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823)" }
         },
         "additionalProperties": false
     });
@@ -345,7 +338,8 @@ pub fn param_schema() -> Json {
                 "depth": { "type": "number", "exclusiveMinimum": 0.0, "default": 256.0, "description": "Metres deep (z)" },
                 "height_scale": { "type": "number", "minimum": 0.0, "default": 50.0, "description": "Metres from height 0 to height 1; also how steep the splat rules' slopes are" },
                 "resolution": { "type": "integer", "minimum": 2, "maximum": MAX_RESOLUTION, "default": 256, "description": "Texels a side of both maps" },
-                "chunk_resolution": { "type": "integer", "minimum": 1, "default": 64, "description": "Quads a side of each mesh chunk the runtime builds; not read by the bake" }
+                "chunk_resolution": { "type": "integer", "minimum": 1, "default": 64, "description": "Quads a side of each mesh chunk the runtime builds; not read by the bake" },
+                "tiles": { "type": "integer", "minimum": 2, "description": "A range cut in tiles (#1888): the maps are baked whole, then cut tiles x tiles, each a terrain whose component names its place (`tile = [column, row]`); tiles share their edge's samples, so `resolution - 1` must divide by it. Unset: one terrain" }
             })),
             "height_layers": {
                 "type": "array",
@@ -420,10 +414,66 @@ pub fn param_schema() -> Json {
                     "layer3": texture_layer
                 }))
             })),
-            "grass": grass_schema()
+            "grass": grass_schema(),
+            "scatter": {
+                "type": "array",
+                "description": "What grows on the terrain (#1825): each rule places a model over the ground where its height, slope and layer allow, no two closer than `spacing`, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every placement. Not read by the bake",
+                "items": scatter_rule()
+            }
         },
         "additionalProperties": false
     })
+}
+
+/// One `[[scatter]]` rule (#1825): closed, and its `name` required. A
+/// model is a `model` name, or `models`: each a name or `{ asset, weight }`.
+fn scatter_rule() -> Json {
+    let model = json!({ "anyOf": [
+        { "type": "string" },
+        table("weighted model", "A model and how often it is picked against the rule's others", json!({
+            "asset": { "type": "string", "description": "The model, found as the rule's `model` is" },
+            "weight": { "type": "number", "exclusiveMinimum": 0.0, "default": 1.0, "description": "Its share of the picks" }
+        }))
+    ]});
+    let mut rule = table(
+        "scatter rule",
+        "A model placed over the ground by height, slope and layer",
+        json!({
+            "name": { "type": "string", "description": "The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`)" },
+            "model": { "type": "string", "description": format!("The model each placement draws: {}", flint_terrain::scatter::MODEL_LOOKUP) },
+            "models": { "type": "array", "items": model, "description": "Several models, each a name or `{ asset, weight }` (each found as `model` is), picked by weight (with `model` at weight 1)" },
+            "density": { "type": "number", "exclusiveMinimum": 0.0, "default": 0.01, "description": "Placements a square metre where every test passes in full; a fading test thins it, and `spacing` caps it" },
+            "spacing": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.0, "description": "No two of the rule's placements closer than this, in metres" },
+            "height_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0, "description": "Lowest normalized height the rule places at" },
+            "height_max": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 1.0, "description": "Highest normalized height the rule places at" },
+            "height_fade": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.1, "description": "The share of the height band each inner end fades over: 0.1 (a splat rule's) is a sharp treeline, 0.5 a forest that thins all the way up" },
+            "slope_min": { "type": "number", "minimum": 0.0, "description": "Gentlest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no floor" },
+            "slope_max": { "type": "number", "minimum": 0.0, "description": "Steepest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no ceiling" },
+            "layer": { "type": "integer", "minimum": 0, "maximum": 3, "description": "The splat layer the ground must be painted. Unset: any" },
+            "layer_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5, "description": "The least share of the texel `layer` must have" },
+            "noise_amount": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "How much seeded noise breaks the density into clumps and glades" },
+            "noise_scale": { "type": "number", "exclusiveMinimum": 0.0, "default": 4.0, "description": "Noise features across the terrain" },
+            "scale": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0.0 }, "minItems": 2, "maxItems": 2, "default": [1.0, 1.0], "description": "The uniform scale, picked between the two" },
+            "yaw": { "type": "number", "minimum": 0.0, "default": 360.0, "description": "Turned about Y by up to this many degrees" },
+            "sink": { "type": "number", "default": 0.0, "description": "Sunk into the ground this many metres (times the scale)" },
+            "collider": { "anyOf": [
+                { "type": "boolean", "const": false },
+                table("trunk collider", "A static capsule standing on the ground, in the model's metres, scaled with it", json!({
+                    "radius": { "type": "number", "exclusiveMinimum": 0.0, "description": "The capsule's radius" },
+                    "height": { "type": "number", "exclusiveMinimum": 0.0, "description": "The capsule's height, from the ground up" }
+                }))
+            ], "default": false, "description": "A static collider on each placement: `{ radius, height }`, or `false` (the default) for none" },
+            "max": { "type": "integer", "minimum": 0, "description": "At most this many placements; the rest are left out. A terrain places at most 100,000, with a warning past it" },
+            "impostor": table("impostor", "Past a distance each placement draws as its impostor (#1892): a card baked from the model, all of a kind in one draw. Unset: a mesh at every distance", json!({
+                "distance": { "type": "number", "exclusiveMinimum": 0.0, "default": 250.0, "description": "Metres from the camera to a tree where its card starts to take over from its mesh (times the draw-distance scale)" },
+                "fade": { "type": "number", "minimum": 0.0, "default": 40.0, "description": "Metres over which mesh and card trade pixels (a dither), so neither pops" },
+                "mesh": { "type": "boolean", "default": true, "description": "false: only ever a card, with no entity, mesh or collider; such trees count toward their own limit of 1,000,000, not the 100,000" },
+                "thin": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres the cards thin out: a tree is kept while its rank is under thin / distance, shrinking away as it goes, the rest widened (up to 1.5 times) to cover. 0: never" }
+            }))
+        }),
+    );
+    rule["required"] = json!(["name"]);
+    rule
 }
 
 #[cfg(test)]
@@ -574,11 +624,23 @@ height_min = 0.4
         ];
         full.splat_rules =
             vec![toml::from_str("layer = 1\nslope_min = 0.5\nslope_max = 2.0").unwrap()];
-        full.grass = Some(GrassConfig::default());
+        full.grass = Some(toml::from_str("enabled = true\ndensity = 12.0").unwrap());
+        // Every scatter key written, both model forms and the collider's
+        // table (#1825)
+        full.scatter = vec![toml::from_str(
+            "name = \"pines\"\nmodel = \"pine\"\n\
+             models = [\"fir\", { asset = \"spruce\", weight = 2.0 }]\n\
+             slope_min = 0.1\nslope_max = 0.9\nlayer = 0\nmax = 100\n\
+             collider = { radius = 0.3, height = 5.0 }",
+        )
+        .unwrap()];
         let layer = || {
             Some(flint_terrain::spec::TextureLayer {
                 path: "t.png".into(),
                 label: "t".into(),
+                normal: Some("t_normal.png".into()),
+                roughness: Some(0.2),
+                triplanar: Some(true),
             })
         };
         let l = &mut full.textures.layers;
@@ -589,6 +651,8 @@ height_min = 0.4
     }
 
     /// What `parse_checked` reported as unread, the schema reports too.
+    /// `[grass]` is the grass package's (#1863), whose keys `flint check`
+    /// holds: open here.
     #[test]
     fn typos_are_named_by_path() {
         let text = format!(
@@ -600,7 +664,7 @@ height_min = 0.4
             .iter()
             .map(|i| i.key().to_string())
             .collect();
-        assert_eq!(keys, ["grass.wind_sped", "height_layers[2].octave"]);
+        assert_eq!(keys, ["height_layers[2].octave"]);
 
         // A top-level key goes before the first table, or a table holds it
         let spec = from_terrain_toml(&format!("heigth_layers = []\n{}", small())).unwrap();

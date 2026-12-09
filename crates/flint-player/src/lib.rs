@@ -38,14 +38,16 @@ pub use capture_args::FrameCaptureArgs;
 pub use extension::{ExtensionCtx, ExtensionGpu, KeyInput, MeshOptions, PlayerExtension, Stage};
 pub use flint_core::quality::{GpuInfo, QualitySettings, QualityValue};
 pub use flint_geometry::ray_mesh::{RayHit, RayMesh, RayScene};
-pub use flint_render::{
-    river_points, GrassGround, GrassHeight, GroundFog, RiverPoint, WaterBodyLook, WaterBodyMesh,
-    WaterVertex,
+pub use flint_render::GroundFog;
+// A water body's mesh (ADR 0094): flint-geometry's plain data since #1741,
+// which the ocean package draws; here at its old paths for a release
+pub use flint_geometry::water_body::{
+    river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex,
 };
 pub use flint_script::{Projector, ScreenPoint, View};
-// The ground and the grass settings: flint-geometry's plain data (#1615,
-// #1623), which the terrain package and a game's own ground both make
-pub use flint_geometry::{grass::GrassConfig, ground::GroundField, heightmap::Heightmap};
+// The ground: flint-geometry's plain data (#1615, #1623), which the terrain
+// package and a game's own ground both make
+pub use flint_geometry::{ground::GroundField, heightmap::Heightmap};
 pub use hitch_args::{HitchArgs, HitchClass, HitchGate};
 pub use load_args::LoadReportArgs;
 pub use pass_knob_args::PassKnobArgs;
@@ -72,9 +74,7 @@ pub use player_app::playtest::{
 };
 pub use player_app::playtest_warnings::warning_layer as playtest_warning_layer;
 pub use player_app::render_scale::{RenderScaleSetting, WEB_DPR_CAP};
-pub use player_app::scene_loading::{
-    load_scene_grass_ground, load_user_styles, post_process_config_from_def,
-};
+pub use player_app::scene_loading::{load_user_styles, post_process_config_from_def};
 pub use player_app::script_commands::apply_camera_overrides;
 pub use player_app::style_commands::{
     reset_post_style, set_post_style, set_post_style_param, Easing, SceneStyles, StyleApplied,
@@ -86,6 +86,8 @@ pub use player_app::trace::TraceSetup;
 pub use player_app::web_pacing::coarse_pointer as web_coarse_pointer;
 #[cfg(target_arch = "wasm32")]
 pub use player_app::web_page::begin as web_begin;
+#[cfg(target_arch = "wasm32")]
+pub use player_app::web_startup::when_first_frames_shown as web_when_first_frames_shown;
 #[cfg(target_arch = "wasm32")]
 pub use player_app::web_startup::WEB_CANVAS_ID;
 #[cfg(not(target_arch = "wasm32"))]

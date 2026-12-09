@@ -132,9 +132,11 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "present_mode": f.present_mode,
             "debug_mode": f.debug_mode,
             "capturing": f.capturing,
+            "pass_knobs": f.pass_knobs,
         },
         "time": {
             "gpu_frame_ms": f.gpu_frame_ms,
+            "gpu_timestamps_unavailable": f.gpu_timestamps_unavailable,
             "cpu_frame_ms": d.cpu.as_ref().and_then(|c| c.frame.as_ref()).map(|f| f.ms).or(cpu_frame_ms),
             "cpu_phases_ms": d.cpu.as_ref().and_then(|c| c.frame.as_ref()).map(|f| &f.phases_ms),
         },
@@ -147,9 +149,7 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "lod_culled_draws": s.lod_culled_draws,
             "skinned_draws": s.skinned_draws,
             "transparent_draws": s.transparent_draws,
-            "particle_draws": s.particle_draws,
-            "particle_instances": s.particle_instances,
-            "grass_instances": s.grass_instances,
+            "kinds": s.kinds,
         },
         "passes": {
             "total": all.len(),
@@ -175,6 +175,8 @@ fn summary(d: &FrameDescription, top: usize) -> Value {
             "default_lights": d.lights.default_lights,
         },
         "panels": d.panels.iter().map(|p| &p.name).collect::<Vec<_>>(),
+        // Each render feature's section (#1737, #1795): its parts' keys
+        "features": super::feature_sections(d),
     })
 }
 
@@ -317,13 +319,27 @@ fn summary_text(shown: &str, s: &Value) -> String {
         let _ = write!(frame, ", debug {}", f["debug_mode"].as_str().unwrap_or(""));
     }
     line(&mut out, "Frame", frame);
+    // The frame did less or more work than the game's (#1412)
+    if let Some(knobs) = f["pass_knobs"].as_str() {
+        line(
+            &mut out,
+            "Knobs",
+            format!("{knobs}: not the game's frame (--skip-pass / --repeat-pass)"),
+        );
+    }
     if let Some(c) = camera_words(&s["camera"]) {
         line(&mut out, "Camera", c);
     }
     let t = &s["time"];
-    let mut time = match t["gpu_frame_ms"].as_f64() {
-        Some(g) => format!("GPU {g:.3} ms"),
-        None => "GPU untimed".to_string(),
+    let mut time = match (
+        t["gpu_frame_ms"].as_f64(),
+        t["gpu_timestamps_unavailable"].as_str(),
+    ) {
+        (Some(g), _) => format!("GPU {g:.3} ms"),
+        // The adapter's timestamps read zero ticks (#1410): no pass is
+        // ranked below, and this says why
+        (None, Some(why)) => format!("{} ({why})", flint_render::TIMESTAMPS_UNAVAILABLE),
+        (None, None) => "GPU untimed".to_string(),
     };
     if let Some(c) = t["cpu_frame_ms"].as_f64() {
         let _ = write!(time, ", CPU frame {c:.3} ms");
@@ -414,6 +430,12 @@ fn summary_text(shown: &str, s: &Value) -> String {
         lights.push_str(" (the built-in pair: the scene has no usable light)");
     }
     line(&mut out, "Lights", lights);
+    // Each render feature's section (#1795), a line each: what it drew
+    // with, by its keys (the values are `manifest.json`'s)
+    for (i, f) in s["features"].as_array().into_iter().flatten().enumerate() {
+        let label = if i == 0 { "Features" } else { "" };
+        line(&mut out, label, super::feature_words(f));
+    }
     for note in s["notes"].as_array().into_iter().flatten() {
         line(&mut out, "Note", note.as_str().unwrap_or("").to_string());
     }
@@ -989,6 +1011,37 @@ mod tests {
         assert_eq!(s["top_passes"][0]["triangles"], 914);
         let rows = pass_rows(&frame());
         assert!(passes_text(&rows).contains("skipped: bloom_enabled is false"));
+    }
+
+    /// A capture whose adapter's timestamps read zero ticks (#1410): no pass
+    /// is ranked, and the Time line says why in place of "GPU untimed".
+    #[test]
+    fn unusable_timestamps_rank_no_pass_and_say_why() {
+        let mut d = frame();
+        d.passes[0].gpu_ms = None;
+        let t = |label: &'static str, ms: f32| flint_render::GpuPassTime { label, ms };
+        d.lay_gpu_times(
+            &flint_render::GpuTimings {
+                passes: vec![t("Scene", 0.0)],
+                frame_ms: 0.0,
+            },
+            flint_render::TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 60,
+            },
+        );
+        let s = summary(&d, 10);
+        assert_eq!(s["top_passes"].as_array().map(Vec::len), Some(0));
+        let text = summary_text("x", &s);
+        assert!(
+            text.contains(
+                "GPU pass times unavailable on this adapter (5 of 7 scopes read 0 ticks for 60 frames)"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Most expensive passes"), "{text}");
+        assert!(summary_text("x", &summary(&frame(), 10)).contains("GPU untimed"));
     }
 
     #[test]

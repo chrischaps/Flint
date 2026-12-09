@@ -496,7 +496,8 @@ fn a_wrong_type_in_a_typed_table_is_bad_type_by_field() {
 /// catalog passes; a misspelt particle effect and sequence fail, though a
 /// file of the misspelling's stem is there (they are known by the `name`
 /// inside); a colour in the old table form fails with the array to write;
-/// a collider with no rigidbody is a warning. The schemas copy the engine's
+/// a collider with no rigidbody is a warning (its schema's rule since
+/// #1688). The schemas copy the engine's
 /// field types, so the engine's files can change under the test.
 #[test]
 fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_named() {
@@ -528,7 +529,14 @@ fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_name
             "schemas/components/material.toml",
             "[component.material.fields]\ncolor = \"color\"\n",
         ),
-        ("schemas/components/collider.toml", "[component.collider]\n"),
+        // The words are the component's own schema's since #1688, as
+        // physics' collider.toml says them
+        (
+            "schemas/components/collider.toml",
+            "[component.collider]\n\n[[component.collider.scene.needs]]\n\
+             component = \"rigidbody\"\n\
+             message = \"a collider with no rigidbody collides with nothing\"\n",
+        ),
         ("schemas/components/rigidbody.toml", "[component.rigidbody]\n"),
         ("assets/oak_table.asset.toml", sidecar.as_str()),
         (stored.as_str(), "glTF"),
@@ -580,6 +588,58 @@ fn catalog_assets_pass_and_effect_sequence_colour_and_collider_mistakes_are_name
     let out = stdout(&o);
     assert!(!out.contains("oak_table"), "{out}");
     assert!(out.contains("particle effect 'fire' not found"), "{out}");
+}
+
+/// #1768: a `collider.model` naming a procgen spec (its `[meta] name`, not
+/// its file's) is found as a `model.asset` naming one is, by `validate` and
+/// by `check`. The collider schema is the physics package's own file, so
+/// the test holds the engine's field type; one name nothing has is still
+/// missing, and says it may be a spec.
+#[test]
+fn a_collider_model_naming_a_spec_is_found_as_a_model_asset_is() {
+    const COLLIDER: &str =
+        include_str!("../../../packages/physics/schemas/components/collider.toml");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("validate_diagnostics_cli")
+        .join("collider_spec_1768");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (path, text) in [
+        ("flint.toml", MANIFEST),
+        ("schemas/components/collider.toml", COLLIDER),
+        (
+            "schemas/components/rigidbody.toml",
+            "[component.rigidbody]\n",
+        ),
+        (
+            "specs/ramp_hull.procgen.toml",
+            "generator = \"mock\"\n[meta]\nname = \"ramp_collider\"\nversion = \"1.0.0\"\n",
+        ),
+        (
+            "scenes/ramp.scene.toml",
+            "[scene]\nname = \"Ramp\"\n\n\
+             [entities.ramp.rigidbody]\nbody_type = \"static\"\n\
+             [entities.ramp.collider]\nshape = \"mesh\"\nmodel = \"ramp_collider\"\n\n\
+             [entities.chute.rigidbody]\nbody_type = \"static\"\n\
+             [entities.chute.collider]\nshape = \"mesh\"\nmodel = \"chute_collider\"\n",
+        ),
+    ] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    for command in ["validate", "check"] {
+        let o = flint(&dir, &[command, "scenes/ramp.scene.toml"]);
+        let out = stdout(&o);
+        assert_eq!(o.status.code(), Some(1), "{command}: {out}");
+        assert!(!out.contains("ramp_collider"), "{command}: {out}");
+        assert!(
+            out.contains(
+                "error[missing-asset] entity 'chute' collider.model: model or procgen spec \
+                 'chute_collider' not found"
+            ),
+            "{command}: {out}"
+        );
+    }
 }
 
 /// The ticket's fourth box: a file that is not TOML is named, by validate

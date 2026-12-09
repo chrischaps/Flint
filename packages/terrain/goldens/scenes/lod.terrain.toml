@@ -1,0 +1,71 @@
+# Seams (#1822): a hilly 512 m recipe at 2 m texels in 16 x 16 chunks of
+# 16 quads, for the terrain's distance LOD. Its bumps are what a coarse
+# level skips, so a chunk drawn coarser than its neighbour parts from it
+# along their edge unless a skirt fills the slit. `lod.scene.toml` looks
+# across it at a grazing angle.
+
+[meta]
+name = "seams"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 5
+
+[geometry]
+width = 512.0
+depth = 512.0
+height_scale = 70.0
+resolution = 257
+chunk_resolution = 16
+
+[textures]
+texture_tile = 40.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/grass.png"
+[textures.layers.layer1]
+path = "../../../../tests/fixtures/scenes/terrain/dirt.png"
+[textures.layers.layer2]
+path = "../../../../tests/fixtures/scenes/terrain/rock.png"
+[textures.layers.layer3]
+path = "../../../../tests/fixtures/scenes/terrain/sand.png"
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 6
+frequency = 3.0
+lacunarity = 2.0
+persistence = 0.55
+amplitude = 0.6
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 4
+frequency = 5.0
+persistence = 0.5
+amplitude = 0.3
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 0.6
+slope_max = 0.8
+
+[[splat_rules]]
+layer = 1
+height_min = 0.4
+height_max = 1.0
+slope_max = 1.2
+
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.8

@@ -38,12 +38,10 @@ mod log;
 mod math;
 #[cfg(test)]
 mod naming_tests;
-mod ocean;
 mod opts;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod overhead;
-mod panels;
 mod persistence;
 mod post_process;
 #[cfg(test)]
@@ -51,9 +49,7 @@ mod post_process_tests;
 mod quality;
 pub mod registry;
 mod scene;
-mod screen_ui;
 mod spline;
-mod sprite;
 mod state;
 mod style;
 mod style_field;
@@ -104,15 +100,11 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     draw_world::register(api);
     view::register(api);
     ui::register(api);
-    screen_ui::register(api);
-    sprite::register(api);
     camera_2d::register(api);
     touch::register(api);
     style::register(api);
     style_field::register(api);
-    panels::register(api);
     spline::register(api);
-    ocean::register(api);
     chunk::register(api);
     scene::register(api);
     state::register(api);

@@ -1,0 +1,41 @@
+[package]
+name = "flint-panels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The panels package (#1739, ADR 0141 section 13): a scene's [panels] table, the frame laid out as a comic page of views, its compositor and the panels script module"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`, #1739): the view composer the kernel's
+# `Registry::view_composer` point makes for every renderer, the subsystem
+# and the `panels` script module. flint-player's generated `panels` feature
+# turns it on.
+player = ["dep:flint-package", "dep:flint-script", "dep:rhai"]
+
+# The kernel only (#1624's rule). Its whole crate is the render half: nothing
+# reads a [panels] table but to draw it (`flint check` reads the schema, not
+# this crate), so flint-render isn't behind a `render` feature (ADR 0141
+# section 12 asks one of a package whose data is read without drawing).
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+flint-render = { workspace = true }
+wgpu = { workspace = true }
+bytemuck = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
+
+[dev-dependencies]
+flint-schema = { workspace = true }
+flint-import = { workspace = true }
+image = { workspace = true }
+pollster = { workspace = true }
+
+[lints]
+workspace = true

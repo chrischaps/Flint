@@ -25,7 +25,7 @@ use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
 pub use flint_package::Stage;
-use flint_render::{Camera, GrassGround, SceneRenderer, Vertex};
+use flint_render::{Camera, SceneRenderer, Vertex};
 use flint_runtime::{GameClock, GameEvent, InputState, PersistentStore};
 use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
@@ -506,51 +506,11 @@ impl ExtensionGpu<'_> {
         self.renderer.remove_mesh(name)
     }
 
-    /// Grow compute grass on the game's own ground: a density mask and a
-    /// height over a world rectangle (ADR 0089). Replaces any grass loaded,
-    /// a terrain's included. Call again whenever the ground changes, and
-    /// [`set_grass_config`](Self::set_grass_config) to retune it without
-    /// re-uploading the mask. Errs only when the mask or heights don't
-    /// match their stated sizes; on a device with no compute grass it does
-    /// nothing.
-    pub fn set_grass_ground(
-        &mut self,
-        config: &flint_render::GrassConfig,
-        ground: &GrassGround,
-    ) -> Result<(), String> {
-        self.renderer
-            .set_grass_ground(self.device, self.queue, config, ground)
-    }
-
-    /// Change the grass's look (colours, wind, density, reach) and keep its
-    /// ground. The instance buffer grows on the next frame if it must.
-    pub fn set_grass_config(&mut self, config: flint_render::GrassConfig) {
-        self.renderer.set_grass_config(config);
-    }
-
-    /// Repaint part of the grass ground's mask in place (ADR 0093): the
-    /// `width × height` texels at (`x`, `y`), from `bytes`, one a texel,
-    /// row by row toward +Z. Much cheaper than a whole
-    /// [`set_grass_ground`](Self::set_grass_ground) for a small change,
-    /// such as a clearing round something placed. Errs when no ground is
-    /// set, or the rectangle runs off the mask or `bytes` is the wrong
-    /// length; on a device with no compute grass it does nothing.
-    pub fn update_grass_mask(
-        &mut self,
-        x: u32,
-        y: u32,
-        width: u32,
-        height: u32,
-        bytes: &[u8],
-    ) -> Result<(), String> {
-        self.renderer
-            .update_grass_mask(self.queue, x, y, width, height, bytes)
-    }
-
-    /// Remove the grass, whatever ground it grows on.
-    pub fn clear_grass(&mut self) {
-        self.renderer.unload_grass();
-    }
+    // Grass on the game's own ground, its config and its mask's repaints
+    // are the grass package's render feature since #1742:
+    // `gpu.renderer.feature_mut::<flint_grass::render::GrassFeature>()`'s
+    // `set_grass_ground`, `set_grass_config`, `update_grass_mask` and
+    // `unload_grass`.
 
     /// Lay a ground fog over a world rectangle (ADR 0106): each texel of
     /// the map has a floor and an amount, and the fog lies on that floor,
@@ -570,37 +530,10 @@ impl ExtensionGpu<'_> {
         self.renderer.clear_ground_fog()
     }
 
-    /// Draw water on the game's own mesh (ADR 0094): a lake at its own
-    /// level, a river stepping down a valley. It shades as the `ocean` does
-    /// (waves, Fresnel, refraction, the cel ramp, shoreline foam), with the
-    /// body's tint, wave scale and flow; fast flow foams white. Build the
-    /// mesh with [`WaterBodyMesh::lake`](crate::WaterBodyMesh::lake) or
-    /// [`river`](crate::WaterBodyMesh::river), or supply your own. Replaces
-    /// any body set with this `id`. Errs when the mesh's indices are bad.
-    pub fn set_water_body(
-        &mut self,
-        id: &str,
-        mesh: &crate::WaterBodyMesh,
-        look: crate::WaterBodyLook,
-    ) -> Result<(), String> {
-        self.renderer.set_water_body(self.device, id, mesh, look)
-    }
-
-    /// Change a water body's look and keep its mesh. Returns whether it existed.
-    pub fn set_water_body_look(&mut self, id: &str, look: crate::WaterBodyLook) -> bool {
-        self.renderer.set_water_body_look(id, look)
-    }
-
-    /// Remove the water body set with `id`. Returns whether it existed.
-    pub fn remove_water_body(&mut self, id: &str) -> bool {
-        self.renderer.remove_water_body(id)
-    }
-
-    /// Remove every water body the game set (a scene's `water_body`
-    /// components stay).
-    pub fn clear_water_bodies(&mut self) {
-        self.renderer.clear_water_bodies();
-    }
+    // Water on the game's own mesh (ADR 0094) is the ocean package's since
+    // #1741: `renderer.feature_mut::<flint_ocean::render::OceanFeature>()`
+    // and its `set_body`, `set_body_look`, `remove_body`, `clear_bodies`,
+    // with the mesh built by `flint_player::WaterBodyMesh` as before.
 }
 
 /// How a runtime mesh takes part beyond being drawn, for

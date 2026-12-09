@@ -1,0 +1,33 @@
+# The reality package's goldens (#1971, ADR 0143): tron on a ground plane,
+# which was the kernel's stylize list's, its golden moved byte for byte. Its
+# scene draws no YBot, so the list needs no other package.
+#
+#   cargo run --bin flint -- goldens packages/reality/goldens/reality.goldens.toml
+
+[suite]
+name = "reality"
+package = "reality"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Tron on a ground plane at a grazing angle (#1181): 2 m above a 500 m tiled
+# plane, 5 degrees below the horizon. Its depth climbs steeply from pixel to
+# pixel there, which the first difference read as a silhouette everywhere:
+# main fills the ground from about 30 m out to the horizon with glow (the
+# horizon's rows read a mean luma of 193, against 49 now). The grid's lines
+# thin and fade toward the horizon instead of breaking into dashes, and the
+# crate keeps its outline
+[[case]]
+name = "reality-tron-ground"
+scene = "tests/fixtures/scenes/tron_ground.scene.toml"
+args = ["--no-grid", "--style", "tron"]

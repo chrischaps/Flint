@@ -2,8 +2,8 @@
 //! uses every point the seam has: two draw kinds (an opaque slab that casts
 //! a shadow, is styled and selectable, and a blended pane that draws its
 //! own coverage into both veils), its own WGSL composed from the core's
-//! prelude, an input lent by type, every place in the frame, a knob and a
-//! capture section. No feature of the engine is on the seam yet; this is
+//! prelude, an input lent by type, every place in the frame, a knob, a
+//! capture section, and its input as a section of a capture (#1737). No feature of the engine is on the seam yet; this is
 //! what the first move (#1738) lands on.
 //!
 //! These need a GPU adapter. Without one each test prints a note and passes.
@@ -16,11 +16,24 @@ use flint_ecs::FlintWorld;
 use flint_import::ImportedMaterial;
 use flint_render::feature::*;
 use flint_render::frame_capture::FrameDescription;
+use flint_render::gpu_counts::CountedDevice;
+use flint_render::view_composer::{ComposeCx, LayOutCx, View, ViewComposer, ViewSceneCx};
 use flint_render::{
-    Camera, FrameHost, FrameInputs, QualitySettings, RendererConfig, SceneRenderer, TrustedShader,
+    Camera, DebugMode, FrameHost, FrameInputs, QualitySettings, RendererConfig, SceneRenderer,
+    TrustedShader,
 };
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
+
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
 
 const SIZE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -48,6 +61,9 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::None,
         styled: true,
         selectable: true,
+        wooze: false,
+        // Its lines are its own (#1740): the wireframe views hand it a run
+        wireframe: Lines::Own,
     },
     KindAnswers {
         name: "toy pane",
@@ -61,6 +77,8 @@ static KINDS: [KindAnswers; 2] = [
         coverage: Coverage::Own,
         styled: false,
         selectable: false,
+        wooze: false,
+        wireframe: Lines::None,
     },
 ];
 
@@ -93,6 +111,7 @@ static KNOBS: [Knob; 2] = [
         label: "Casts a shadow",
         kind: KnobKind::Bool,
         range: (0.0, 1.0),
+        quality: false,
         help: "whether the slab casts",
     },
     Knob {
@@ -100,11 +119,15 @@ static KNOBS: [Knob; 2] = [
         label: "Glow",
         kind: KnobKind::F32,
         range: (0.0, 4.0),
+        // `toy.glow` in every quality reader (#1783)
+        quality: true,
         help: "how bright the slab is",
     },
 ];
 
-/// The toy's own WGSL, over the core's vertex side, lights and veils.
+/// The toy's own WGSL, over the core's vertex side and lights. Its veils
+/// are the core's stages (`wgsl::COVERAGE`, #1914) over its one answer: the
+/// pane covers half of what's behind it.
 const TOY_WGSL: &str = r#"
 struct Toy {
     tint: vec4<f32>,
@@ -113,8 +136,8 @@ struct Toy {
 @group(1) @binding(0)
 var<uniform> toy: Toy;
 
-struct Out {
-    @builtin(position) clip: vec4<f32>,
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
     @location(0) normal: vec3<f32>,
 };
 
@@ -124,15 +147,15 @@ fn vs(
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) uv: vec2<f32>,
-) -> Out {
-    var out: Out;
-    out.clip = clip_of(world_of(vec4<f32>(position, 1.0)));
+) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = clip_of(world_of(vec4<f32>(position, 1.0)));
     out.normal = world_normal_of(normal);
     return out;
 }
 
 @fragment
-fn fs_slab(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+fn fs_slab(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     var n = normalize(in.normal);
     if (!front) {
         n = -n;
@@ -143,18 +166,16 @@ fn fs_slab(in: Out, @builtin(front_facing) front: bool) -> @location(0) vec4<f32
 }
 
 @fragment
-fn fs_pane(in: Out) -> @location(0) vec4<f32> {
+fn fs_pane(in: VertexOutput) -> @location(0) vec4<f32> {
     return vec4<f32>(toy.tint.bgr, 0.5);
 }
 
-@fragment
-fn fs_fog_veil(in: Out) -> @location(0) vec4<f32> {
-    return fog_veil_texel(0.5, in.clip.z);
+fn coverage_of(in: VertexOutput) -> f32 {
+    return 0.5;
 }
 
-@fragment
-fn fs_style_veil(in: Out) -> @location(0) vec4<f32> {
-    return style_veil_texel(0.5);
+fn light_coverage_of(in: VertexOutput) -> f32 {
+    return 0.5;
 }
 "#;
 
@@ -245,6 +266,8 @@ impl Toy {
             (PassKind::Scene, _) => &p.pane,
             (PassKind::FogVeil, _) => &p.fog_veil,
             (PassKind::StyleVeil, _) => &p.style_veil,
+            // Its lines are logged, not drawn (`draw_items`)
+            (PassKind::Wireframe { .. }, _) => &p.slab,
         }
     }
 }
@@ -339,12 +362,7 @@ impl RenderFeature for Toy {
                 cx.samples,
             ),
             fog_veil: make("fs_fog_veil", targets::fog_veil(), targets::depth(false), 1),
-            style_veil: make(
-                "fs_style_veil",
-                targets::style_veil(),
-                targets::depth(false),
-                1,
-            ),
+            style_veil: make("fs_veil", targets::style_veil(), targets::depth(false), 1),
         });
         // The uniform and the meshes are made once: they hold no sample count
         if self.uniform.is_none() {
@@ -365,12 +383,12 @@ impl RenderFeature for Toy {
             self.uniform = Some((buffer, bind));
             for (centre, half) in [([0.0, 2.0, 0.0], 1.2), ([2.5, 3.0, 2.5], 1.0)] {
                 let (vertices, indices) = square_at(centre, half);
-                let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let vertex = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                     label: Some("Toy vertices"),
                     contents: bytemuck::cast_slice(&vertices),
                     usage: wgpu::BufferUsages::VERTEX,
                 });
-                let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                let index = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                     label: Some("Toy indices"),
                     contents: bytemuck::cast_slice(&indices),
                     usage: wgpu::BufferUsages::INDEX,
@@ -399,6 +417,9 @@ impl RenderFeature for Toy {
                         transform: Arc::new(transform_bind),
                         material: None,
                         double_sided: true,
+                        bones: None,
+                        shadow_bones: None,
+                        kept: None,
                     },
                     transform,
                     bounds: (
@@ -472,9 +493,28 @@ impl RenderFeature for Toy {
                     index: i as u32,
                     mesh: Some(m.mesh.clone()),
                     bounds: Some(m.bounds),
+                    triangles: 0,
+                    pipeline: "",
+                    instances: 1,
+                    soft_edge: false,
+                    lod: None,
                 },
             );
         }
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
@@ -503,14 +543,44 @@ impl RenderFeature for Toy {
         self.log().places.push(format!("{place:?}{layer}"));
     }
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        true
+    }
+
+    fn grab(&self, _: &mut EncodeCx<'_>) {
+        self.log().places.push("Grab".into());
+    }
+
+    /// It draws at each of its in-pass places every frame
+    fn draws_at(&self, _: Place) -> bool {
+        true
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
+
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         self.log().runs.push((pass, items.len()));
         let Some((_, uniform)) = &self.uniform else {
             return;
         };
+        if let PassKind::Wireframe { .. } = pass {
+            return;
+        }
         for item in items {
             let Some(m) = &item.mesh else { continue };
-            cx.pass.set_pipeline(self.pipeline(pass, item.kind));
+            if !cx.set_pipeline(self.pipeline(pass, item.kind)) {
+                continue;
+            }
             cx.pass.set_bind_group(0, &*m.transform, &[]);
             cx.pass.set_bind_group(1, uniform, &[]);
             cx.pass.set_bind_group(2, cx.lights, &[]);
@@ -525,14 +595,63 @@ impl RenderFeature for Toy {
         self.log().submitted += 1;
     }
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         Some(serde_json::json!({ "tint": self.tint, "glow": self.glow }))
     }
 
-    fn restore(&mut self, section: &serde_json::Value) {
-        if let Some(glow) = section.get("glow").and_then(|g| g.as_f64()) {
-            self.glow = glow as f32;
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        section: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        if let RestoreSection::Written(section) = section {
+            if let Some(glow) = section.get("glow").and_then(|g| g.as_f64()) {
+                self.glow = glow as f32;
+            }
         }
+        Vec::new()
+    }
+
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn capture_input(
+        &self,
+        inputs: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        files: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
+        let input = inputs.get::<ToyInput>()?;
+        // Its tint as bytes too, a file of its own under replay/toy/ (#1738)
+        files.put("tint.bin", bytemuck::cast_slice(&input.tint).to_vec());
+        Some(serde_json::json!({ "tint": input.tint }))
+    }
+
+    fn restore_input(
+        &self,
+        section: InputSection<'_>,
+        _: &FlintWorld,
+        files: &InputFiles,
+    ) -> Option<OwnedInput> {
+        let tint = match section {
+            // From its file, which a replay read back by its name: the
+            // section says the same, for the description
+            InputSection::Written(_) => {
+                let bytes = files.get("tint.bin")?;
+                let floats: &[f32] = bytemuck::try_cast_slice(bytes).ok()?;
+                floats.try_into().ok()?
+            }
+            // The toy stands in for a feature that moved out of a core
+            // field, as the ocean will move out of `ocean_tint` (#1741): a
+            // capture from before sections holds its tint there
+            InputSection::Legacy(inputs) => {
+                let t = inputs.frame.ocean_tint.as_ref()?;
+                [t.deep[0], t.deep[1], t.deep[2], t.amount]
+            }
+        };
+        Some(Box::new(ToyInput { tint }))
     }
 
     fn knobs(&self) -> &'static [Knob] {
@@ -545,6 +664,14 @@ impl RenderFeature for Toy {
             "glow" => Some(KnobMut::F32(&mut self.glow)),
             _ => None,
         }
+    }
+
+    fn models(&self) -> Option<&dyn flint_render::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn flint_render::feature::FeatureModels> {
+        None
     }
 }
 
@@ -637,6 +764,17 @@ impl Gpu {
     /// A renderer with `features` made, the ground loaded and the scene
     /// bound.
     fn renderer(&self, world: &FlintWorld, features: &[MakeFeature]) -> SceneRenderer {
+        self.composed(world, features, None)
+    }
+
+    /// [`renderer`](Self::renderer) with a view composer (ADR 0141 section
+    /// 13).
+    fn composed(
+        &self,
+        world: &FlintWorld,
+        features: &[MakeFeature],
+        composer: Option<Box<dyn ViewComposer>>,
+    ) -> SceneRenderer {
         let cx = FeatureCx { host: "test" };
         let mut renderer = SceneRenderer::new_headless(
             self.device,
@@ -646,6 +784,8 @@ impl Gpu {
             SIZE,
             RendererConfig {
                 features: features.iter().map(|make| make(&cx)).collect(),
+                composer,
+                styles: Some(ascii_styles()),
                 ..Default::default()
             },
         );
@@ -657,9 +797,10 @@ impl Gpu {
             &indices,
             ImportedMaterial::vertex_colored("ground"),
         );
-        let binding = flint_render::SceneBinding::new(flint_core::project::AssetScope::for_scene(
-            std::path::Path::new("scene.scene.toml"),
-        ));
+        let binding = flint_render::SceneBinding::over(
+            flint_core::project::AssetScope::for_scene(std::path::Path::new("scene.scene.toml")),
+            &ascii_styles(),
+        );
         renderer.bind_scene(self.device, self.queue, world, &binding);
         renderer
     }
@@ -672,13 +813,23 @@ impl Gpu {
         world: &FlintWorld,
         tint: Option<[f32; 4]>,
     ) -> Vec<u8> {
-        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let input = tint.map(|tint| ToyInput { tint });
         let mut inputs = FrameInputs::default();
         if let Some(input) = &input {
             inputs.features.give(input);
         }
-        renderer.prepare(self.device, self.queue, world, &inputs);
+        self.frame_with(renderer, world, &inputs)
+    }
+
+    /// One frame of `inputs`, as [`frame`](Self::frame).
+    fn frame_with(
+        &self,
+        renderer: &mut SceneRenderer,
+        world: &FlintWorld,
+        inputs: &FrameInputs<'_>,
+    ) -> Vec<u8> {
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        renderer.prepare(self.device, self.queue, world, inputs);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         renderer.encode_to(
             self.device,
@@ -847,13 +998,8 @@ fn every_pass_asks_the_toys_kinds_and_every_place_records() {
     let gpu = gpu_or_skip!();
     let mut world = world();
     let slab = world.get_id("toy_slab").unwrap();
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        slab,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &ascii_styles(), slab, "ascii")
+        .unwrap();
     let mut renderer = gpu.renderer(&world, &[toy]);
     let mut config = renderer.post_process_config().clone();
     config.fog_enabled = true;
@@ -953,6 +1099,34 @@ fn a_feature_mesh_casts_a_shadow() {
     assert_eq!(knobs[0].1.len(), 2);
 }
 
+/// The wireframe views hand a kind that answered `wireframe: Own` its
+/// items (#1740, terrain's chunk edges): the overlay after the meshes'
+/// lines, the wireframe-only view asking for their depth first, and a lit
+/// frame never. The toy's pane answered no lines, so only the slab comes.
+#[test]
+fn the_wireframe_views_hand_a_lined_kind_its_items() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let wires = |renderer: &SceneRenderer| -> Vec<(PassKind, usize)> {
+        let log = renderer.feature::<Toy>().unwrap().log();
+        let runs = log.runs.iter().copied();
+        runs.filter(|(p, _)| matches!(p, PassKind::Wireframe { .. }))
+            .collect()
+    };
+    gpu.frame(&mut renderer, &world, Some(RED));
+    assert!(wires(&renderer).is_empty(), "a lit frame drew lines");
+    renderer.set_debug_mode(DebugMode::WireframeOverlay);
+    gpu.frame(&mut renderer, &world, Some(RED));
+    let overlay = PassKind::Wireframe { depth_first: false };
+    assert_eq!(wires(&renderer), [(overlay, 1)]);
+    renderer.set_debug_mode(DebugMode::WireframeOnly);
+    gpu.frame(&mut renderer, &world, Some(RED));
+    let only = PassKind::Wireframe { depth_first: true };
+    // The log is each frame's
+    assert_eq!(wires(&renderer), [(only, 1)]);
+}
+
 /// `set_msaa` from 1 to 4 to 1 rebuilds the toy's pipelines each time
 /// (`ScenePipelines::build` is the one path, #735), draws with no
 /// validation error, and comes back to the first frame exactly.
@@ -964,7 +1138,13 @@ fn msaa_switches_with_the_toy_on_screen() {
     let d = QualitySettings::default();
     gpu.frame(&mut renderer, &world, Some(RED));
     let base = gpu.frame(&mut renderer, &world, Some(RED));
-    renderer.set_quality(gpu.device, &QualitySettings { msaa: 4, ..d });
+    renderer.set_quality(
+        gpu.device,
+        &QualitySettings {
+            msaa: 4,
+            ..d.clone()
+        },
+    );
     assert_eq!(renderer.msaa(), 4);
     let smooth = gpu.frame(&mut renderer, &world, Some(RED));
     renderer.set_quality(gpu.device, &d);
@@ -978,6 +1158,72 @@ fn msaa_switches_with_the_toy_on_screen() {
     );
     assert!(differing(&base, &smooth) > 0, "4x should smooth some edge");
     assert_eq!(renderer.feature::<Toy>().unwrap().log().builds, [1, 4, 1]);
+}
+
+/// A quality knob is a quality key (ADR 0141 section 10, #1783): the
+/// renderer's settings hold `toy.glow` and not `toy.casts`, `--quality`'s
+/// reader sets it, `set_quality` hands it to the toy clamped to its range,
+/// the frame draws it, and an unknown key is refused naming the keys.
+#[test]
+fn a_quality_knob_is_a_quality_key_that_reaches_its_feature() {
+    use flint_render::QualityValue;
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let keys: Vec<_> = renderer.quality().features.keys().cloned().collect();
+    assert_eq!(keys, ["toy.glow"], "a knob without `quality` is no key");
+    assert_eq!(
+        renderer.quality().get("toy.glow"),
+        Some(QualityValue::Float(1.0))
+    );
+    let base = gpu.frame(&mut renderer, &world, Some(RED));
+
+    let mut q = renderer.quality().clone();
+    assert!(q.apply_str("toy.glow=2").is_empty());
+    let applied = renderer.set_quality(gpu.device, &q);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 2.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(2.0)));
+    let bright = gpu.frame(&mut renderer, &world, Some(RED));
+    keep("quality_glow2", &bright);
+    let red = |frame: &[u8]| -> u64 { frame.chunks(4).map(|p| p[0] as u64).sum() };
+    assert!(
+        differing(&base, &bright) > 0,
+        "glow 2 drew the frame it did"
+    );
+    assert!(
+        red(&bright) > red(&base),
+        "glow 2 should light the slab brighter"
+    );
+
+    // Clamped to the knob's range, and a refusal names the feature keys
+    let mut q = renderer.quality().clone();
+    assert!(q.apply_str("toy.glow=99").is_empty());
+    let applied = renderer.set_quality(gpu.device, &q);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 4.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(4.0)));
+    let errors = q.apply_str("nope.x=1,toy.casts=0");
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors[0].to_string().contains("(feature keys: toy.glow)"),
+        "{}",
+        errors[0]
+    );
+
+    // Settings that leave the key out (a host's from `Default`) keep it,
+    // and an F4 change since the last apply stays
+    match renderer.feature_knob_mut("toy", "glow") {
+        Some(KnobMut::F32(glow)) => *glow = 3.0,
+        _ => panic!("the toy's glow knob"),
+    }
+    let applied = renderer.set_quality(gpu.device, &QualitySettings::default());
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 3.0);
+    assert_eq!(applied.get("toy.glow"), Some(QualityValue::Float(3.0)));
+    let applied = renderer.set_quality(gpu.device, &applied);
+    assert_eq!(renderer.feature::<Toy>().unwrap().glow, 3.0, "{applied:?}");
+
+    // A renderer with no feature has no feature key
+    let kernel = gpu.renderer(&world, &[]);
+    assert!(kernel.quality().features.is_empty());
 }
 
 /// A captured frame holds the toy's section by its name, and a replay
@@ -1014,6 +1260,133 @@ fn a_capture_holds_the_toys_section() {
     assert!(none.renderer.features.is_empty());
 }
 
+/// The toy's input is a section of its own (#1737): written into the
+/// frame's inputs and the description under its name, read back into an
+/// input a replay lends, and the replayed frame is the captured one byte
+/// for byte. A capture from before sections hands it the old fields.
+#[test]
+fn the_toys_input_section_round_trips_through_a_capture() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy]);
+    let input = ToyInput { tint: RED };
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&input);
+    // What a host keeps of a captured frame, then the frame described
+    let state = renderer.frame_inputs_state(&inputs, &world);
+    assert_eq!(
+        state.features["toy"],
+        serde_json::json!({ "tint": RED }),
+        "{:?}",
+        state.features
+    );
+    renderer.describe_next_frame();
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.encode_to(
+        gpu.device,
+        gpu.queue,
+        &mut encoder,
+        &gpu.depth_view,
+        &Camera::default(),
+        &gpu.color_view,
+    );
+    gpu.queue.submit([encoder.finish()]);
+    renderer.frame_submitted();
+    let captured = gpu.pixels();
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        panic!("validation error: {e}");
+    }
+    let described = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .expect("described");
+    let section = &described.features["toy"];
+    assert_eq!(section.input, Some(serde_json::json!({ "tint": RED })));
+    assert_eq!(section.state.as_ref().unwrap()["glow"], 1.0);
+
+    // Through the file and back: inputs.json's `frame` table, which names
+    // the toy's file; the bytes are the file's own (#1738)
+    let json = serde_json::to_string(&state).unwrap();
+    let back: flint_render::frame_replay::FrameInputsState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.features, state.features);
+    assert_eq!(
+        state.feature_files["toy"].get("tint.bin"),
+        Some(bytemuck::cast_slice::<f32, u8>(&RED))
+    );
+    let dir = std::env::temp_dir().join(format!("flint-feature-seam-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let written = flint_render::frame_replay::ReplayInputs {
+        version: 1,
+        frame: state.clone(),
+        ..Default::default()
+    };
+    let files = flint_render::frame_capture::ReplayFiles {
+        world_toml: "",
+        inputs: &written,
+        skinning: &[],
+        history: &[],
+    };
+    flint_render::frame_capture::write_replay(&dir, &files).unwrap();
+    assert!(files.listed().contains(&"replay/toy/tint.bin".to_string()));
+    assert!(dir.join("replay/toy/tint.bin").is_file());
+    let mut read: flint_render::frame_replay::ReplayInputs =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("replay/inputs.json")).unwrap())
+            .unwrap();
+    let said = flint_render::frame_replay::read_feature_files(&dir.join("replay"), &[], &mut read);
+    assert!(said.is_empty(), "{said:?}");
+    assert_eq!(read.frame, state);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A replay: a fresh renderer lends what the section and its file read
+    // back as
+    let mut other = gpu.renderer(&world, &[toy]);
+    let owned = other.replay_inputs(&read, &world);
+    assert!(owned.notes.is_empty(), "{:?}", owned.notes);
+    let replayed = gpu.frame_with(&mut other, &world, &owned.inputs());
+    assert_eq!(other.feature::<Toy>().unwrap().tint, RED);
+    assert_eq!(
+        differing(&captured, &replayed),
+        0,
+        "the replay is the frame"
+    );
+
+    // A section for a feature this build lacks is said, and left out
+    let mut lacking = read.clone();
+    lacking
+        .frame
+        .features
+        .insert("ocean".into(), serde_json::json!({ "tint": 1 }));
+    let owned = other.replay_inputs(&lacking, &world);
+    assert_eq!(owned.notes, ["feature-missing: ocean"]);
+
+    // A capture from before sections: no `features`, the old fields read
+    let old: flint_render::frame_replay::FrameInputsState = serde_json::from_str(
+        r#"{ "time": 1.0, "ocean_tint": { "amount": 1.0, "deep": [4.0, 0.2, 0.1] } }"#,
+    )
+    .unwrap();
+    assert!(old.features.is_empty());
+    let old = flint_render::frame_replay::ReplayInputs {
+        frame: old,
+        ..Default::default()
+    };
+    let owned = other.replay_inputs(&old, &world);
+    let legacy = gpu.frame_with(&mut other, &world, &owned.inputs());
+    assert_eq!(other.feature::<Toy>().unwrap().tint, RED);
+    assert_eq!(differing(&captured, &legacy), 0);
+
+    // A kernel frame keeps no section, and writes none
+    let mut kernel = gpu.renderer(&world, &[]);
+    let state = kernel.frame_inputs_state(&inputs, &world);
+    assert!(state.features.is_empty());
+    assert!(!serde_json::to_string(&state).unwrap().contains("features"));
+    let described = gpu.describe(&mut kernel, &world, None);
+    assert!(described.features.is_empty());
+    assert!(!serde_json::to_string(&described)
+        .unwrap()
+        .contains("\"features\""));
+}
+
 /// Two kinds at one band and rank would draw in an order nothing decides:
 /// the second feature to take it is left out.
 #[test]
@@ -1024,27 +1397,101 @@ fn a_feature_on_a_taken_rank_is_left_out() {
     assert_eq!(renderer.feature_names().collect::<Vec<_>>(), ["toy"]);
 }
 
-/// A comic panel's view keeps the toy's size-keyed state apart (ADR 0141
-/// section 13): each panel draws through its own, swapped in with the
-/// panel's view, and the renderer's own is back after the page.
+/// The toy view composer (ADR 0141 section 13, #1739): with a `[toy_views]`
+/// table in the scene, the frame as two views side by side, the second
+/// looking down from above; without one, no views. Its page is nothing:
+/// it counts what it is asked.
+#[derive(Default)]
+struct TwoViews {
+    on: bool,
+    cameras: Vec<Camera>,
+    composed: Vec<usize>,
+}
+
+impl ViewComposer for TwoViews {
+    fn name(&self) -> &'static str {
+        "two-views"
+    }
+
+    fn page_pass(&self) -> &'static str {
+        "Two views"
+    }
+
+    fn bind_scene(&mut self, cx: &ViewSceneCx<'_>) {
+        self.on = cx.tables.contains_key("toy_views");
+    }
+
+    fn lay_out(&mut self, cx: &LayOutCx<'_>) -> usize {
+        self.cameras.clear();
+        if !self.on {
+            return 0;
+        }
+        let mut above = cx.camera.clone();
+        above.position = flint_core::Vec3::new(0.0, 8.0, 0.1);
+        self.cameras.extend([cx.camera.clone(), above]);
+        2
+    }
+
+    fn view(&self, index: usize) -> View<'_> {
+        View {
+            name: ["left", "right"][index],
+            size: (SIZE / 2, SIZE),
+            camera: self.cameras[index].clone(),
+            post: None,
+        }
+    }
+
+    fn picture(&self, _: &wgpu::Device, _: &wgpu::TextureView) -> Box<dyn std::any::Any + Send> {
+        Box::new(())
+    }
+
+    fn compose(&mut self, _: &mut ComposeCx<'_>, pictures: &[&(dyn std::any::Any + Send)]) {
+        self.composed.push(pictures.len());
+    }
+}
+
+/// A composer that lays out no views draws the frame `encode_to` draws,
+/// byte for byte: the kernel's one view.
 #[test]
-fn each_comic_panel_draws_the_toy_through_its_own_view() {
+fn a_composer_with_no_views_draws_the_one_view() {
     let gpu = gpu_or_skip!();
     let world = world();
-    let mut renderer = gpu.renderer(&world, &[toy]);
-    let layout: toml::Table = r#"
-        [panels]
-        [panels.panel.left]
-        rect = [0.0, 0.0, 0.5, 1.0]
-        [panels.panel.right]
-        rect = [0.5, 0.0, 0.5, 1.0]
-        position = [0.0, 8.0, 0.1]
-    "#
-    .parse()
-    .unwrap();
-    let layout =
-        flint_render::panels::PanelLayout::parse(layout["panels"].as_table().unwrap()).unwrap();
-    renderer.set_panels(layout, None);
+    let draw = |renderer: &mut SceneRenderer| {
+        renderer.prepare(gpu.device, gpu.queue, &world, &FrameInputs::default());
+        renderer.render_frame_to(
+            gpu.device,
+            gpu.queue,
+            &gpu.depth_view,
+            &Camera::default(),
+            &gpu.color_view,
+            Some(&world),
+        );
+        gpu.pixels()
+    };
+    let plain = draw(&mut gpu.renderer(&world, &[]));
+    let mut composed = gpu.composed(&world, &[], Some(Box::<TwoViews>::default()));
+    composed.bind_scene_views(&toml::Table::new(), "test", None);
+    let one = draw(&mut composed);
+    assert_eq!(differing(&plain, &one), 0);
+    assert_eq!(composed.views_kept(), 0);
+    let composer = composed.view_composer::<TwoViews>().unwrap();
+    assert!(
+        composer.composed.is_empty(),
+        "no page: {:?}",
+        composer.composed
+    );
+}
+
+/// A composer's view keeps the toy's size-keyed state apart (ADR 0141
+/// section 13): each view draws through its own, swapped in with the
+/// view, and the renderer's own is back after the page.
+#[test]
+fn each_view_draws_the_toy_through_its_own() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.composed(&world, &[toy], Some(Box::<TwoViews>::default()));
+    let tables: toml::Table = "[toy_views]\n".parse().unwrap();
+    renderer.bind_scene_views(&tables, "test", None);
     let input = ToyInput { tint: RED };
     let mut inputs = FrameInputs::default();
     inputs.features.give(&input);
@@ -1060,19 +1507,239 @@ fn each_comic_panel_draws_the_toy_through_its_own_view() {
             Some(&world),
         );
     }
-    keep("panels", &gpu.pixels());
+    keep("views", &gpu.pixels());
     if let Some(e) = pollster::block_on(scope.pop()) {
         panic!("validation error: {e}");
     }
     let toy = renderer.feature::<Toy>().unwrap();
     let cameras = toy.log().cameras.clone();
-    assert_eq!(cameras.len(), 2, "one camera a panel: {cameras:?}");
+    assert_eq!(cameras.len(), 2, "one camera a view: {cameras:?}");
     assert!(
         cameras.iter().all(|v| *v != 0) && cameras[0] != cameras[1],
-        "each panel drew through a view of its own: {cameras:?}"
+        "each view drew through a view of its own: {cameras:?}"
     );
     assert_eq!(
         toy.view, 0,
         "the renderer's own view is back after the page"
     );
+    // One submission a view, two views kept, and the page asked twice
+    // with both pictures
+    assert_eq!(renderer.view_submissions(), 2);
+    assert_eq!(renderer.views_kept(), 2);
+    let composer = renderer.view_composer::<TwoViews>().unwrap();
+    assert_eq!(composer.composed, [2, 2]);
+}
+
+// ── The refraction grab (#1741) ───────────────────────────────────────
+
+/// What the grabber is lent: ask for the grab this frame.
+struct AsksGrab;
+
+static GRABBER_PLACES: [PlaceAt; 2] = [
+    PlaceAt {
+        place: Place::Scene(Band::Water(10)),
+        label: "Grabber water",
+    },
+    PlaceAt {
+        place: Place::Grab,
+        label: "Grabber grab",
+    },
+];
+
+/// A feature of places alone, the ocean's shape: it asks for the grab
+/// when lent [`AsksGrab`], and logs what it was told and when.
+#[derive(Default)]
+struct Grabber {
+    asked: bool,
+    log: std::sync::Mutex<Vec<String>>,
+}
+
+fn grabber(_: &FeatureCx) -> Box<dyn RenderFeature> {
+    Box::new(Grabber::default())
+}
+
+impl Grabber {
+    fn said(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl RenderFeature for Grabber {
+    fn name(&self) -> &'static str {
+        "grabber"
+    }
+    fn kinds(&self) -> &'static [KindAnswers] {
+        &[]
+    }
+    fn places(&self) -> &'static [PlaceAt] {
+        &GRABBER_PLACES
+    }
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
+    }
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
+    fn build_pipelines(&mut self, _: &PipelineCx<'_>) {}
+    fn new_view(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+    fn swap_view(&mut self, _: &mut Box<dyn std::any::Any + Send>) {}
+    fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {}
+    fn prepare(&mut self, cx: &mut PrepareCx<'_>, _: &FlintWorld, inputs: &FeatureInputs<'_>) {
+        self.log.lock().unwrap().clear();
+        self.asked = inputs.get::<AsksGrab>().is_some();
+        if self.asked {
+            cx.ask_grab();
+        }
+    }
+    fn camera(&mut self, cx: &CameraCx<'_>) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("camera grab={}", cx.grab));
+    }
+    fn encode(&mut self, _: Place, _: &mut EncodeCx<'_>) {}
+    fn grab(&self, cx: &mut EncodeCx<'_>) {
+        self.log.lock().unwrap().push(format!(
+            "grab target={} depth={} size={:?}",
+            cx.target.is_some(),
+            cx.depth.is_some(),
+            cx.size
+        ));
+    }
+    fn draw(&self, place: Place, _: &mut PassCx<'_, '_>) {
+        self.log.lock().unwrap().push(format!("{place:?}"));
+    }
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+    fn draws_at(&self, _: Place) -> bool {
+        self.asked
+    }
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+    fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
+    fn submitted(&mut self) {}
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
+        None
+    }
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn capture_input(
+        &self,
+        _: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        _: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+    fn restore_input(
+        &self,
+        _: InputSection<'_>,
+        _: &FlintWorld,
+        _: &InputFiles,
+    ) -> Option<OwnedInput> {
+        None
+    }
+    fn knobs(&self) -> &'static [Knob] {
+        &[]
+    }
+    fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
+        None
+    }
+
+    fn models(&self) -> Option<&dyn flint_render::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn flint_render::feature::FeatureModels> {
+        None
+    }
+}
+
+/// #1741: a feature that asks for the refraction grab has the scene pass
+/// split around it: the camera is told it runs, the grab records between
+/// the opaque part and the `Water` band with the scene's colour, depth and
+/// size, and the description names the split. A frame that doesn't ask is
+/// one pass, and its water place is passed over and left out of the
+/// description.
+#[test]
+fn a_feature_that_asks_for_the_grab_splits_the_scene_pass_around_it() {
+    let gpu = gpu_or_skip!();
+    let world = world();
+    let mut renderer = gpu.renderer(&world, &[toy, grabber]);
+    let toy_input = ToyInput { tint: RED };
+    let asks = AsksGrab;
+
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&toy_input);
+    inputs.features.give(&asks);
+    renderer.describe_next_frame();
+    gpu.frame_with(&mut renderer, &world, &inputs);
+    let d = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .unwrap();
+    assert_eq!(
+        renderer.feature::<Grabber>().unwrap().said(),
+        [
+            "camera grab=true".to_string(),
+            format!("grab target=true depth=true size=({SIZE}, {SIZE})"),
+            "Scene(Water(10))".to_string(),
+        ]
+    );
+    let scene = d.pass("Scene").unwrap();
+    assert_eq!(
+        scene.render_passes,
+        [
+            "Render Pass A (before the grab)",
+            "Grabber grab",
+            "Render Pass B (after the grab)"
+        ],
+        "{scene:?}"
+    );
+    assert!(
+        scene.also.iter().any(|a| a == "Grabber water"),
+        "{:?}",
+        scene.also
+    );
+
+    // Not asked: one pass, no grab, no water
+    let mut inputs = FrameInputs::default();
+    inputs.features.give(&toy_input);
+    renderer.describe_next_frame();
+    gpu.frame_with(&mut renderer, &world, &inputs);
+    let d = renderer
+        .describe_frame(Some(&world), &FrameHost::default())
+        .unwrap();
+    assert_eq!(
+        renderer.feature::<Grabber>().unwrap().said(),
+        ["camera grab=false"]
+    );
+    let scene = d.pass("Scene").unwrap();
+    assert_eq!(scene.render_passes, ["Render Pass"]);
+    assert!(!scene.also.iter().any(|a| a == "Grabber water"));
 }

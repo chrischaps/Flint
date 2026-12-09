@@ -19,6 +19,35 @@ pub(super) fn to_color32(c: &[f32; 4]) -> egui::Color32 {
     )
 }
 
+/// A HUD sprite's picture as egui takes it: premultiplied in display values
+/// (#958), and no side past `max_side`, the context's `max_texture_side`,
+/// which egui panics on (#1838). A bigger picture is scaled down to fit,
+/// keeping its shape, with a warning: a sprite is drawn into the rect its
+/// draw command names with UVs from 0 to 1, so it lands where it did, only
+/// softer. The window and `flint render --scripts` both load through it.
+pub(super) fn sprite_image(
+    name: &str,
+    rgba: image::RgbaImage,
+    max_side: usize,
+) -> egui::ColorImage {
+    let (w, h) = rgba.dimensions();
+    let longest = w.max(h) as usize;
+    let rgba = if longest > max_side && max_side > 0 {
+        let scale = max_side as f64 / longest as f64;
+        let fit = |side: u32| ((side as f64 * scale).round() as u32).clamp(1, max_side as u32);
+        let (fw, fh) = (fit(w), fit(h));
+        tracing::warn!(
+            "UI sprite '{name}' is {w}x{h}, past this GPU's {max_side} px texture side: \
+             drawn from a {fw}x{fh} copy"
+        );
+        image::imageops::resize(&rgba, fw, fh, image::imageops::FilterType::Triangle)
+    } else {
+        rgba
+    };
+    let (w, h) = rgba.dimensions();
+    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw())
+}
+
 fn pos2(p: &[f32; 2]) -> egui::Pos2 {
     egui::Pos2::new(p[0], p[1])
 }

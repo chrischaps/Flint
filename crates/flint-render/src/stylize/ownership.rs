@@ -30,7 +30,7 @@
 use super::kit;
 use super::variant_table::{storage_entry, GrowingStorage};
 use super::{SnappedOwnership, StyleFrame, StyleInput};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Mutex;
 
@@ -79,7 +79,7 @@ pub(crate) struct OwnershipPass {
     cells_bgl: wgpu::BindGroupLayout,
     /// The snapped cut's grid (#534) and its bind group (the buffer never
     /// changes).
-    cells: wgpu::Buffer,
+    cells: CountedBuffer,
     cells_bg: wgpu::BindGroup,
     /// The grid last written. Only the display stage snaps, so a frame
     /// holds one grid.

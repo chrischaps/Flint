@@ -40,6 +40,22 @@ pub struct StyleParam {
     pub max: f32,
     /// Its label, help, whole-number stepping and conditions.
     pub ui: StyleUi,
+    /// Which amount of the shading boil it is (#214, ADR 0143 decision 4),
+    /// if it is one: Kuwahara's paint, contour's ink. The kernel reads and
+    /// writes the boil through the params marked so
+    /// ([`PostProcessConfig::boil_amounts`]), naming no style.
+    pub shading_boil: Option<ShadingBoil>,
+}
+
+/// The shading boil's two amounts (#214): how far each drawing of the
+/// wooze field moves the paint, and the ink. A style's param says which
+/// it is with [`StyleParam::shading_boil`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShadingBoil {
+    /// The paint's (Kuwahara's `boil`).
+    Paint,
+    /// The ink's (contour's `boil`).
+    Ink,
 }
 
 impl StyleParam {
@@ -58,7 +74,16 @@ impl StyleParam {
             min: *range.start(),
             max: *range.end(),
             ui: StyleUi::NONE,
+            shading_boil: None,
         }
+    }
+
+    /// It is the shading boil's `part` (#214, ADR 0143 decision 4): the
+    /// kernel's boil amounts, a wooze preset's `[boil]` and living's tuning
+    /// read and write it through the registry.
+    pub const fn shading_boil(mut self, part: ShadingBoil) -> Self {
+        self.shading_boil = Some(part);
+        self
     }
 
     /// What the F4 menu calls it ("Cell size (pt)"); unset, its name made
@@ -591,9 +616,43 @@ pub struct StyleDescriptor {
     /// (#746): `None` is its registration index ([`chain_order`]). Lets a
     /// style registered late run early without moving any other's index.
     pub default_order: Option<f32>,
+    /// Its old flat `[post_process]` keys, each `(flat key, its key in the
+    /// style's table)`: `("contour_width", "width")` (#599, ADR 0143
+    /// decision 4). A registry that registers the style hands them to the
+    /// scene reader ([`flint_scene::add_legacy_style_keys`]), which folds
+    /// them into the style's table, so flint-scene names no style.
+    pub legacy_keys: &'static [(&'static str, &'static str)],
+    /// A debug view it draws itself, with its legend (ADR 0143 decision 4,
+    /// #1982): the renderer's `edges` view (#349) is drawn by the style
+    /// that answers [`DebugMode::StyleEdges`](crate::DebugMode::StyleEdges),
+    /// which it switches on for the view, and with none the view is
+    /// unavailable and says so. It was ASCII's by name.
+    pub debug_view: Option<DebugView>,
+    /// It keeps the grid of glyphs it drew as text (#317,
+    /// [`StylePass::read_text`]): `--ascii-text`, flip counts, text goldens
+    /// and look measures ask the registry for the drawn style that does
+    /// ([`StyleRegistry::text_styles`](super::StyleRegistry::text_styles)),
+    /// not for a style by name (ADR 0143 decision 4, #1982).
+    pub keeps_text: bool,
     /// Build the style's pipelines. May panic on a broken driver; the
     /// framework catches it.
     pub create: fn(&StyleDevice) -> Box<dyn StylePass>,
+}
+
+/// A debug view a style draws ([`StyleDescriptor::debug_view`]): the
+/// renderer's mode it answers, its colours, each with what it marks
+/// (display values, the legend `flint render --debug-mode` draws and F4
+/// lists), and the settings it is read against as one line.
+#[derive(Clone, Copy)]
+pub struct DebugView {
+    /// The debug mode it draws (`DebugMode::StyleEdges`).
+    pub mode: crate::DebugMode,
+    /// Each colour and what it marks.
+    pub legend: &'static [([f32; 3], &'static str)],
+    /// The keys the view is read against, as `config` sets them
+    /// (`edge_threshold 0.5, edge_max 3 (cell widths); ...`), parts split
+    /// by `; `.
+    pub thresholds: fn(&PostProcessConfig) -> String,
 }
 
 /// Building a descriptor (#366): `StyleDescriptor::new` with what every
@@ -634,6 +693,9 @@ impl StyleDescriptor {
             blends_itself: false,
             draws_blend: None,
             default_order: None,
+            legacy_keys: &[],
+            debug_view: None,
+            keeps_text: false,
             create,
         }
     }
@@ -721,6 +783,24 @@ impl StyleDescriptor {
     /// `order` uses: registration indices.
     pub const fn default_order(mut self, order: f32) -> Self {
         self.default_order = Some(order);
+        self
+    }
+
+    /// A debug view it draws ([`debug_view`](Self::debug_view)).
+    pub const fn debug_view(mut self, view: DebugView) -> Self {
+        self.debug_view = Some(view);
+        self
+    }
+
+    /// It keeps its glyph grid as text ([`keeps_text`](Self::keeps_text)).
+    pub const fn keeps_text(mut self) -> Self {
+        self.keeps_text = true;
+        self
+    }
+
+    /// Its old flat `[post_process]` keys ([`legacy_keys`](Self::legacy_keys)).
+    pub const fn legacy_keys(mut self, keys: &'static [(&'static str, &'static str)]) -> Self {
+        self.legacy_keys = keys;
         self
     }
 }

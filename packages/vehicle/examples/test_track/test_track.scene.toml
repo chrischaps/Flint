@@ -6,7 +6,7 @@
 #   flint play packages/vehicle/examples/test_track/test_track.scene.toml
 #   flint playtest packages/vehicle/examples/test_track/test_track.scene.toml \
 #     --input-script packages/vehicle/examples/test_track/playtests/lap.input \
-#     --test-script packages/vehicle/examples/test_track/playtests/referee.rhai
+#     --test-script packages/vehicle/examples/test_track/playtests/referee.rhai \n#     --timeout 30
 #
 # W / S or a pad's triggers drive, A / D or the left stick steer, Space is
 # the handbrake. Every piece a wheel stands on is a static box whose top is

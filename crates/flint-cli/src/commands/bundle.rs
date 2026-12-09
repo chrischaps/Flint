@@ -187,7 +187,8 @@ pub struct BundleConfig {
 
 /// `bundle.toml`'s `[web]`: one game's entry in the page's `games.json`
 /// (the chooser's card, the gate's words, the film for a browser without
-/// WebGPU). `tools/play-site/games.toml` documents each key.
+/// WebGPU). `flint export web --meta` sets the same keys; play.chaps.dev's
+/// `games.toml` (chrischaps/play.chaps.dev) documents each one.
 #[derive(Debug, Default, Clone, Deserialize, serde::Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct WebMeta {
@@ -274,10 +275,99 @@ struct PackageSchemas {
     in_use: Option<flint_core::package::InUse>,
 }
 
+/// A game's listed schema layers as bundle paths (#1521). One in the game's
+/// tree is its own path. One outside it (`../schemas`, an absolute path) is
+/// read from the disk, from the game's root, and packed where
+/// `flint bundle <scene>` would pack it: inside a mount that holds it
+/// (`../schemas/examples` at `engine/schemas/examples`, once `../schemas`
+/// is at `engine/schemas`), else at `engine/schemas` when the game has none
+/// of its own, else at `external/N`. A layer is placed after every layer
+/// that holds it, so it lands inside theirs whatever order the list gives;
+/// the list keeps its order. A layer outside the game that isn't a folder
+/// refuses the bundle, as it refuses every other command.
+fn place_outside_layers(
+    root: &Path,
+    listed: Vec<String>,
+    mounts: &mut BTreeMap<String, PathBuf>,
+) -> Result<Vec<String>> {
+    let outside = |s: &str| s.starts_with("..") || Path::new(s).is_absolute();
+    let mut found: Vec<(usize, PathBuf)> = Vec::new();
+    for (i, s) in listed.iter().enumerate().filter(|(_, s)| outside(s)) {
+        let dir = root.join(s);
+        let real = std::fs::canonicalize(&dir)
+            .ok()
+            .filter(|d| d.is_dir())
+            .with_context(|| {
+                format!(
+                    "schema directory not found: {s} (listed for {})",
+                    root.display()
+                )
+            })?;
+        found.push((i, real));
+    }
+    // List order, but each layer's holders (outermost first) before it
+    let mut order: Vec<usize> = Vec::new();
+    for (i, real) in &found {
+        let mut holders: Vec<&(usize, PathBuf)> = found
+            .iter()
+            .filter(|(_, other)| other != real && real.starts_with(other))
+            .collect();
+        holders.sort_by_key(|(_, other)| other.components().count());
+        for j in holders.into_iter().map(|(j, _)| *j).chain([*i]) {
+            if !order.contains(&j) {
+                order.push(j);
+            }
+        }
+    }
+    let mut placed = listed;
+    for i in order {
+        let real = &found.iter().find(|(j, _)| *j == i).unwrap().1;
+        let inside = inside_a_mount(real, mounts);
+        let at = match inside {
+            Some(key) => key,
+            None => {
+                let at = if !mounts.contains_key("engine/schemas")
+                    && !root.join("engine/schemas").is_dir()
+                {
+                    "engine/schemas".to_string()
+                } else {
+                    (1..)
+                        .map(|n| format!("external/{n}"))
+                        .find(|at| !mounts.contains_key(at) && !root.join(at).exists())
+                        .unwrap()
+                };
+                mounts.insert(at.clone(), root.join(&placed[i]));
+                at
+            }
+        };
+        crate::output::say!("schemas {} packed at {at}", placed[i]);
+        placed[i] = at;
+    }
+    Ok(placed)
+}
+
+/// The bundle path of `dir` (a canonical path) when a mount holds it: under
+/// the nearest such mount, by what is left below it (`engine/schemas` for
+/// the mounted folder itself, `engine/schemas/examples` inside it).
+fn inside_a_mount(dir: &Path, mounts: &BTreeMap<String, PathBuf>) -> Option<String> {
+    mounts
+        .iter()
+        .filter_map(|(at, from)| {
+            let rel = dir.strip_prefix(std::fs::canonicalize(from).ok()?).ok()?;
+            let key = match normalize(rel) {
+                rel if rel.is_empty() => at.clone(),
+                rel => join_key(at, &rel),
+            };
+            Some((rel.components().count(), key))
+        })
+        .min_by_key(|(depth, _)| *depth)
+        .map(|(_, key)| key)
+}
+
 /// Mounts the packages' schemas beside every engine schema directory a game
 /// packs: a mount's, or one of `listed` in the game's own tree (a subtree's
-/// `engine/schemas`). A listed path outside the game (`../schemas`) isn't
-/// packed, so it brings nothing either. With a `[packages]` list (`list`)
+/// `engine/schemas`). A listed layer outside the game (`../schemas`) has a
+/// mount by now ([`place_outside_layers`]), so it brings its packages. With a `[packages]` list (`list`)
 /// only the packages it lets in come (#1529), as `flint check` and the
 /// player read the same project; its mistakes refuse the bundle.
 fn mount_package_schemas(
@@ -602,6 +692,10 @@ pub struct Packed {
     /// How many diagnostics `[project.diagnostics] allow` left out of the
     /// check, counted as `flint check` counts them (#1060).
     pub allowed: usize,
+    /// The packages the project's `[packages]` lets in, by name; `None` with
+    /// no list, which is every package. `flint export web` builds the web
+    /// player from it (#1537).
+    pub packages: Option<BTreeSet<String>>,
 }
 
 pub fn run(args: BundleArgs) -> Result<()> {
@@ -649,7 +743,7 @@ pub fn pack(args: BundleArgs) -> Result<Packed> {
 }
 
 /// Whether `flint bundle` was handed one scene rather than a game folder.
-fn is_scene_file(path: &Path) -> bool {
+pub(crate) fn is_scene_file(path: &Path) -> bool {
     path.is_file() && normalize(path).ends_with(".scene.toml")
 }
 
@@ -681,17 +775,8 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
         .iter()
         .map(|(at, from)| (normalize(Path::new(at)), root.join(from)))
         .collect();
-    if !mounts.contains_key("engine/schemas") && !root.join("engine/schemas").is_dir() {
-        if let Some(dir) = engine_schemas() {
-            crate::output::say!(
-                "no engine/schemas in the game: packing the engine's, from {}",
-                dir.display()
-            );
-            mounts.insert("engine/schemas".into(), dir);
-        }
-    }
     // bundle.toml's list, else the project manifest's (ADR 0114), else the
-    // game-repo layout, as bundle paths
+    // game-repo layout
     let manifest_schemas: Option<Vec<String>> = (!project.schemas.is_empty()).then(|| {
         project
             .schemas
@@ -706,6 +791,18 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
     .into_iter()
     .map(|s| normalize(Path::new(&s)))
     .collect();
+    // ... as bundle paths: a layer outside the game is packed and listed
+    // where its mount puts it (#1521)
+    let listed = place_outside_layers(root, listed, &mut mounts)?;
+    if !mounts.contains_key("engine/schemas") && !root.join("engine/schemas").is_dir() {
+        if let Some(dir) = engine_schemas() {
+            crate::output::say!(
+                "no engine/schemas in the game: packing the engine's, from {}",
+                dir.display()
+            );
+            mounts.insert("engine/schemas".into(), dir);
+        }
+    }
     // An engine schema directory brings its packages' schemas (#1332): each
     // is packed beside it, where the engine's tree keeps it, and listed
     // after it; only those `[packages]` lets in (#1529)
@@ -878,9 +975,14 @@ fn gather_scene(args: &BundleArgs) -> Result<Gathered> {
                         same_dir(&root.join(from), dir).then(|| normalize(Path::new(at)))
                     })
                 });
-                let at = mounted.unwrap_or_else(|| match mounts.contains_key("engine/schemas") {
-                    false => "engine/schemas".into(),
-                    true => format!("external/{}", mounts.len()),
+                // A layer inside a folder packed already goes inside it
+                // (#1521: grass's `with/terrain`, inside grass's schemas)
+                let inside = || inside_a_mount(&std::fs::canonicalize(dir).ok()?, &mounts);
+                let at = mounted.or_else(inside).unwrap_or_else(|| {
+                    match mounts.contains_key("engine/schemas") {
+                        false => "engine/schemas".into(),
+                        true => format!("external/{}", mounts.len()),
+                    }
                 });
                 mounts.insert(at.clone(), dir.clone());
                 at
@@ -1317,6 +1419,7 @@ fn write(gathered: Gathered, list: bool, dry_run: bool) -> Result<Packed> {
             .collect(),
         out_dir: out_dir.clone(),
         allowed: report.allowed,
+        packages: packages.map(|u| u.on),
     };
     if dry_run {
         crate::output::say!("(dry run: nothing written)");
@@ -1853,12 +1956,29 @@ mod tests {
     const ANIMATION: &str = "engine/packages/animation/schemas";
     // A standard package (#1619): in unless a list says `audio = false`
     const AUDIO: &str = "engine/packages/audio/schemas";
+    const CONTOUR: &str = "engine/packages/contour/schemas";
+    const KUWAHARA: &str = "engine/packages/kuwahara/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
+    // A standard package (#1742): in unless a list says `grass = false`
+    const GRASS: &str = "engine/packages/grass/schemas";
+    const PANELS: &str = "engine/packages/panels/schemas";
+    // A standard package (#1741): in unless a list says `ocean = false`
+    const OCEAN: &str = "engine/packages/ocean/schemas";
     const RIG: &str = "engine/packages/rig/schemas";
+    // A feature package (#1625): in when a list says `rig-2d = "*"`
+    const RIG_2D: &str = "engine/packages/rig-2d/schemas";
+    // A standard package (#1665): in unless a list says `sprite = false`
+    const SPRITE: &str = "engine/packages/sprite/schemas";
     const LIVING: &str = "engine/packages/living/schemas";
     const MUSIC: &str = "engine/packages/music/schemas";
     const TERRAIN: &str = "engine/packages/terrain/schemas";
     const VEHICLE: &str = "engine/packages/vehicle/schemas";
+    // A standard package (#1973): in unless a list says `watercolor = false`
+    const WATERCOLOR: &str = "engine/packages/watercolor/schemas";
+    // A standard package (#1980): in unless a list says `pencil = false`
+    const PENCIL: &str = "engine/packages/pencil/schemas";
+    // A standard package (#1982): in unless a list says `ascii = false`
+    const ASCII: &str = "engine/packages/ascii/schemas";
     /// A standard package's: in unless a list sets it `false` (#1622)
     const PARTICLES: &str = "engine/packages/particles/schemas";
     // A standard package (#1617): in unless a list says `physics = false`
@@ -1880,21 +2000,30 @@ mod tests {
         let listed = package_game("listed", Some("living = \"*\"\n"), "");
         let gathered = gather_game(&args(&listed)).unwrap();
         // Animation, flipbook (#1620), particles (#1622), physics (#1617), rig
-        // (#1621), terrain (#1623) and first person (#1618) are standard: in
-        // unless set false
+        // (#1621), terrain (#1623), first person (#1618), panels (#1739),
+        // ocean (#1741) and sprite (#1665) are standard: in unless set false
         assert_eq!(
             gathered.schemas,
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
+                CONTOUR,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
+                KUWAHARA,
                 LIVING,
+                OCEAN,
+                PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
-                TERRAIN
+                SPRITE,
+                TERRAIN,
+                WATERCOLOR
             ]
         );
         assert!(packed_under(&gathered, LIVING));
@@ -1902,8 +2031,8 @@ mod tests {
         assert!(gathered.packages.as_ref().unwrap().is_on("living"));
 
         // An empty table: the feature packages are all out, the standard
-        // ones with schemas (animation, first person, flipbook, particles,
-        // physics, rig, terrain) in
+        // ones with schemas (animation, first person, flipbook, panels,
+        // particles, physics, rig, sprite, terrain) in
         let game = package_game("none_listed", Some(""), "");
         let gathered = gather_game(&args(&game)).unwrap();
         assert_eq!(
@@ -1911,25 +2040,43 @@ mod tests {
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
+                CONTOUR,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
+                KUWAHARA,
+                OCEAN,
+                PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
-                TERRAIN
+                SPRITE,
+                TERRAIN,
+                WATERCOLOR
             ]
         );
         assert!(!gathered.files.keys().any(|k| {
             k.starts_with("engine/packages/")
                 && !k.starts_with(&format!("{ANIMATION}/"))
                 && !k.starts_with(&format!("{AUDIO}/"))
+                && !k.starts_with(&format!("{CONTOUR}/"))
+                && !k.starts_with(&format!("{KUWAHARA}/"))
                 && !k.starts_with(&format!("{FIRST_PERSON}/"))
                 && !k.starts_with(&format!("{FLIPBOOK}/"))
+                && !k.starts_with(&format!("{GRASS}/"))
+                && !k.starts_with(&format!("{OCEAN}/"))
+                && !k.starts_with(&format!("{PANELS}/"))
                 && !k.starts_with(&format!("{RIG}/"))
+                && !k.starts_with(&format!("{SPRITE}/"))
                 && !k.starts_with(&format!("{PARTICLES}/"))
                 && !k.starts_with(&format!("{PHYSICS}/"))
                 && !k.starts_with(&format!("{TERRAIN}/"))
+                && !k.starts_with(&format!("{WATERCOLOR}/"))
+                && !k.starts_with(&format!("{PENCIL}/"))
+                && !k.starts_with(&format!("{ASCII}/"))
         }));
 
         // A scene packed alone reads the same list
@@ -1940,12 +2087,21 @@ mod tests {
             k.contains("packages/")
                 && !k.contains("packages/animation/")
                 && !k.contains("packages/audio/")
+                && !k.contains("packages/contour/")
+                && !k.contains("packages/kuwahara/")
                 && !k.contains("packages/first-person/")
                 && !k.contains("packages/flipbook/")
+                && !k.contains("packages/grass/")
+                && !k.contains("packages/ocean/")
+                && !k.contains("packages/panels/")
                 && !k.contains("packages/rig/")
+                && !k.contains("packages/sprite/")
                 && !k.contains("packages/particles/")
                 && !k.contains("packages/physics/")
                 && !k.contains("packages/terrain/")
+                && !k.contains("packages/watercolor/")
+                && !k.contains("packages/pencil/")
+                && !k.contains("packages/ascii/")
         };
         assert!(!gathered.files.keys().any(feature));
         assert!(!gathered.schemas.iter().any(feature));
@@ -2003,7 +2159,7 @@ mod tests {
     /// and lists every package's schemas as before.
     #[test]
     fn with_no_packages_table_a_bundle_packs_every_package() {
-        let all = "living = \"*\"\nmusic = \"*\"\nrhythm = \"*\"\nai = \"*\"\nvehicle = \"*\"\n";
+        let all = "living = \"*\"\nmusic = \"*\"\nrhythm = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\n";
         let no_table = package_game("no_table", None, OAKS);
         let every = package_game("every", Some(all), OAKS);
         let none = gather_game(&args(&no_table)).unwrap();
@@ -2013,16 +2169,26 @@ mod tests {
             [
                 "engine/schemas",
                 ANIMATION,
+                ASCII,
                 AUDIO,
+                CONTOUR,
                 FIRST_PERSON,
                 FLIPBOOK,
+                GRASS,
+                KUWAHARA,
                 LIVING,
                 MUSIC,
+                OCEAN,
+                PANELS,
                 PARTICLES,
+                PENCIL,
                 PHYSICS,
                 RIG,
+                RIG_2D,
+                SPRITE,
                 TERRAIN,
-                VEHICLE
+                VEHICLE,
+                WATERCOLOR
             ]
         );
         assert_eq!(none.schemas, listed.schemas);

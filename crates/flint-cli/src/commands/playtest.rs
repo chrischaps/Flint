@@ -10,6 +10,7 @@
 //! flint playtest scenes/level1.scene.toml --timeout 30 --report out.json
 //! flint playtest scenes/level1.scene.toml --strict --dump player --json
 //! flint playtest scenes/level1.scene.toml --render --screenshot out/t2.png --screenshot-at 2
+//! flint playtest scenes/show.scene.toml --render --expression-timeline shots/06.timeline.json //!     --screenshot out/06.png --screenshot-at 9
 //! ```
 //!
 //! The run is `flint_player::playtest` (the player's frames with no window,
@@ -32,17 +33,8 @@ pub struct PlaytestArgs {
     /// The scene to play
     pub scene: String,
 
-    /// A timed input script: keys, pads, the pointer, and `expect` / `wait`
-    /// lines that check the game (the format: flint-player's
-    /// `--input-script`)
-    #[arg(long, value_name = "FILE")]
-    pub input_script: Option<String>,
-
-    /// The playtest's own Rhai checks (repeatable): each is attached to an
-    /// entity the run spawns in every scene (`playtest`, `playtest_2` ...),
-    /// with the whole script API and `test_*`, and ships with nothing
-    #[arg(long, value_name = "FILE", action = clap::ArgAction::Append)]
-    pub test_script: Vec<PathBuf>,
+    #[command(flatten)]
+    pub fed: FedArgs,
 
     /// Game seconds a frame
     #[arg(long, default_value_t = flint_player::PLAYTEST_STEP, value_name = "S")]
@@ -53,7 +45,8 @@ pub struct PlaytestArgs {
     pub seed: Option<u64>,
 
     /// End at this game time, passing if nothing failed (default 10 when
-    /// neither this nor --timeout is given)
+    /// neither this nor --timeout is given; then a --test-script that calls
+    /// test_pass() makes that end a timeout, a failure)
     #[arg(long, value_name = "SECONDS")]
     pub exit_after: Option<f64>,
 
@@ -85,8 +78,9 @@ pub struct PlaytestArgs {
     #[arg(long)]
     pub timings: bool,
 
-    /// The screen scripts see, in points (with --render, the frame's
-    /// pixels too)
+    /// The screen in pixels (with --render, the frame's size). Scripts see
+    /// it in points: these over --pixels-per-point, one pixel a point unless
+    /// that or --points-wide says otherwise
     #[arg(long, default_value_t = 1280)]
     pub width: u32,
     #[arg(long, default_value_t = 720)]
@@ -99,6 +93,28 @@ pub struct PlaytestArgs {
     /// Without it: the project's flint.toml `schemas`, else discovery
     #[arg(long, action = clap::ArgAction::Append)]
     pub schemas: Vec<String>,
+}
+
+/// What the run is fed besides the scene, apart so the args struct stays
+/// small (#990).
+#[derive(clap::Args)]
+pub struct FedArgs {
+    /// A timed input script: keys, pads, the pointer, and `expect` / `wait`
+    /// lines that check the game (the format: flint-player's
+    /// `--input-script`)
+    #[arg(long, value_name = "FILE")]
+    pub input_script: Option<String>,
+
+    /// The playtest's own Rhai checks (repeatable): each is attached to an
+    /// entity the run spawns in every scene (`playtest`, `playtest_2` ...),
+    /// with the whole script API and `test_*`, and ships with nothing
+    #[arg(long, value_name = "FILE", action = clap::ArgAction::Append)]
+    pub test_script: Vec<PathBuf>,
+
+    /// Feed the scripts' `on_expression` from this timeline on the run's
+    /// game clock (the format: flint-player's `--expression-timeline`)
+    #[arg(long, value_name = "FILE")]
+    pub expression_timeline: Option<String>,
 }
 
 /// What a rendered playtest draws (#1191), apart so the args struct stays
@@ -122,6 +138,37 @@ pub struct DrawnArgs {
     /// A --screenshot every this many game seconds from --screenshot-at
     #[arg(long, value_name = "SECONDS")]
     pub screenshot_every: Option<f64>,
+
+    /// Pixels a point (#2100), as flint-player's flag: scripts see
+    /// --width / SCALE points across, and the HUD, egui and point-sized
+    /// styles draw at this scale. Screenshots, `frame` checks and an input
+    /// script's pointer stay in pixels (default 1)
+    #[arg(long, value_name = "SCALE", conflicts_with = "points_wide")]
+    pub pixels_per_point: Option<f32>,
+
+    /// The screen's width in points, as a shot list's `points_wide` says
+    /// it: --pixels-per-point is --width / N
+    #[arg(long, value_name = "N")]
+    pub points_wide: Option<f32>,
+}
+
+impl DrawnArgs {
+    /// Pixels a point from `--pixels-per-point` or `--points-wide`, over the
+    /// frame's `width` in pixels.
+    pub fn pixels_per_point(&self, width: u32) -> Result<f32> {
+        let ppp = match (self.pixels_per_point, self.points_wide) {
+            (_, Some(points)) if !(points.is_finite() && points > 0.0) => {
+                anyhow::bail!("--points-wide must be over 0 (got {points})")
+            }
+            (_, Some(points)) => width as f32 / points,
+            (Some(ppp), None) => ppp,
+            (None, None) => 1.0,
+        };
+        if !(ppp.is_finite() && ppp > 0.0) {
+            anyhow::bail!("--pixels-per-point must be over 0 (got {ppp})");
+        }
+        Ok(ppp)
+    }
 }
 
 /// `flint check` on the scene, under `--strict`: its findings, and a
@@ -141,6 +188,7 @@ fn preflight(args: &PlaytestArgs, report: &mut PlaytestReport) -> Result<serde_j
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let test_scripts = args
+        .fed
         .test_script
         .iter()
         .filter(|path| path.is_file())
@@ -191,8 +239,20 @@ fn summary(report: &PlaytestReport) -> String {
         if report.warnings.counted { "" } else { " (not counted)" }
     ));
     if let Some(drawn) = &report.render {
+        // The points scripts saw, when they aren't the pixels (#2100)
+        let points = if drawn.pixels_per_point == 1.0 {
+            String::new()
+        } else {
+            let ppp = drawn.pixels_per_point as f64;
+            format!(
+                " ({}x{} points at {} pixels a point)",
+                trim(drawn.width as f64 / ppp),
+                trim(drawn.height as f64 / ppp),
+                trim(ppp)
+            )
+        };
         out.push_str(&format!(
-            "  drew {} frames at {}x{}, {} draw calls; {} screenshot{}\n",
+            "  drew {} frames at {}x{}{points}, {} draw calls; {} screenshot{}\n",
             drawn.frames,
             drawn.width,
             drawn.height,
@@ -224,17 +284,27 @@ fn summary(report: &PlaytestReport) -> String {
             }
         ));
     }
+    for line in report.sound.iter().flat_map(|s| s.lines()) {
+        out.push_str(&format!("  {line}\n"));
+    }
     for line in report.failure_lines() {
         out.push_str(&format!("  {line}\n"));
     }
     out
 }
 
+/// A number as short as it reads: `1280`, `1.5`, `853.333`.
+fn trim(v: f64) -> String {
+    let text = format!("{v:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 pub fn run(args: PlaytestArgs) -> Result<()> {
     let mut options = PlaytestOptions::new(args.scene.clone());
     options.schemas = args.schemas.clone();
-    options.input_script = args.input_script.clone();
-    options.test_scripts = args.test_script.clone();
+    options.input_script = args.fed.input_script.clone();
+    options.test_scripts = args.fed.test_script.clone();
+    options.expression_timeline = args.fed.expression_timeline.clone();
     options.frame_step = args.frame_step;
     options.seed = args.seed;
     options.exit_after = args.exit_after;
@@ -243,6 +313,7 @@ pub fn run(args: PlaytestArgs) -> Result<()> {
     options.dump = args.dump.clone();
     options.timings = args.timings;
     options.screen = (args.width as f32, args.height as f32);
+    options.pixels_per_point = args.drawn.pixels_per_point(args.width)?;
     options.render = args.drawn.render;
     options.screenshot = args.drawn.screenshot.clone();
     options.screenshot_at = args.drawn.screenshot_at;

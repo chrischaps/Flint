@@ -1,0 +1,152 @@
+# The Range from its ridge (#1893): the terrain package's example range
+# (packages/terrain/examples/range/) as its golden `terrain-range-ridge`
+# draws it. Everything the backcountry epic (#1887) gave the terrain is in
+# one frame: nine tiles cut from one recipe (#1888), streamed round the
+# camera with a stand-in where each isn't in (#1889, #1893), the far ring
+# to the horizon round all of them (#1890), the light metering itself
+# (#1891), and a forest of 66,000 pines, most of it cards (#1892).
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/range_ridge.scene.toml --output range.png --no-grid
+#
+# It names the example's own recipes, as the Mountain's golden does, so an
+# edit to the range moves this golden and is re-blessed on purpose. The
+# example's sky, sun and post-processing are copied; its ball and flight
+# are left out (a still runs no scripts).
+
+[scene]
+name = "The Range"
+version = "1.0"
+description = "The terrain package's 6 km example range from its ridge, for a golden (#1893)"
+
+# High on the crest east of the summit, looking south-west down over the
+# east bowl and the spur to the face's forest and the valley below it
+[camera]
+position = [1900.0, 1620.0, 2700.0]
+target = [-900.0, 250.0, -1100.0]
+fov = 55.0
+far = 24000.0
+
+[post_process]
+auto_exposure = true
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00004
+ssao_max_distance = 2000.0
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.6, 0.35, -0.72]
+color = [1.0, 0.91, 0.78]
+intensity = 3.2
+
+[entities.range_0_0]
+archetype = "terrain"
+[entities.range_0_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_0.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [0, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_0]
+archetype = "terrain"
+[entities.range_1_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_0.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [1, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_0]
+archetype = "terrain"
+[entities.range_2_0.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_0.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [2, 0]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_0_1]
+archetype = "terrain"
+[entities.range_0_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_1.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [0, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_1]
+archetype = "terrain"
+[entities.range_1_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_1.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [1, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_1]
+archetype = "terrain"
+[entities.range_2_1.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_1.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [2, 1]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_0_2]
+archetype = "terrain"
+[entities.range_0_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_0_2.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [0, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_1_2]
+archetype = "terrain"
+[entities.range_1_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_1_2.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [1, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.range_2_2]
+archetype = "terrain"
+[entities.range_2_2.transform]
+position = [-3072, 0, -3072]
+[entities.range_2_2.terrain]
+spec = "../../../terrain/examples/range/range.terrain.toml"
+tile = [2, 2]
+load_radius = 600.0
+lod_distance = 160.0
+
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-18000, -150, -18000]
+[entities.peaks.terrain]
+spec = "../../../terrain/examples/range/peaks.terrain.toml"
+far = true
+far_blend = 1500.0
+lod_distance = 2000.0

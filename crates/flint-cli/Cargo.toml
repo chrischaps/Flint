@@ -73,30 +73,46 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 # between the markers: add or delete a package folder and run the script.
 # package-sync:features
 packages = [
-    "ai", "animation", "audio", "debug-hud", "first-person", "flipbook", "living", "music",
-    "particles", "physics", "procgen", "rhythm", "rig", "terrain", "vehicle",
+    "ai", "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom",
+    "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
+    "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
+    "rhythm", "rig", "rig-2d", "sprite", "terrain", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
 packages-sound = []
 ai = ["procgen", "dep:flint-asset-gen", "flint-asset-gen?/cli"]
 animation = ["flint-player/animation"]
-audio = ["flint-player/audio"]
+ascii = ["flint-player/ascii"]
+audio = ["flint-player/audio", "dep:flint-audio", "flint-audio?/cli"]
+contour = ["flint-player/contour"]
 debug-hud = ["flint-player/debug-hud"]
+display-bloom = ["flint-player/display-bloom"]
 first-person = ["physics", "flint-player/first-person"]
-flipbook = ["animation", "flint-player/flipbook"]
+flipbook = ["animation", "sprite", "flint-player/flipbook"]
+grass = ["flint-player/grass"]
+invert = ["flint-player/invert"]
+kuwahara = ["flint-player/kuwahara"]
 living = ["procgen", "flint-player/living", "dep:flint-living", "flint-living?/cli"]
 music = ["audio", "flint-player/music", "dep:flint-music", "flint-music?/cli"]
+ocean = ["flint-player/ocean"]
+palette-style = ["flint-player/palette-style"]
+panels = ["flint-player/panels"]
 particles = ["flint-player/particles", "dep:flint-particles", "flint-particles?/cli"]
+pencil = ["flint-player/pencil"]
 physics = ["flint-player/physics"]
 procgen = ["flint-player/procgen", "dep:flint-procgen-cli", "flint-procgen-cli?/cli"]
+reality = ["flint-player/reality"]
 rhythm = [
     "audio", "music", "flint-player/rhythm", "dep:flint-rhythm-game",
     "flint-rhythm-game?/cli",
 ]
 rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
+rig-2d = ["animation", "rig", "sprite", "flint-player/rig-2d"]
+sprite = ["flint-player/sprite"]
 terrain = ["flint-player/terrain", "dep:flint-terrain", "flint-terrain?/cli"]
 vehicle = ["physics", "flint-player/vehicle"]
+watercolor = ["flint-player/watercolor"]
 # package-sync:end
 sound = ["flint-player/sound", "packages-sound"]
 gamepad = ["flint-player/gamepad", "packages-gamepad"]
@@ -154,6 +170,7 @@ tracing-subscriber = { workspace = true }
 # (#1560, #1568); `build.rs` lists each one's `cli::extensions()`
 # package-sync:dependencies
 flint-asset-gen = { workspace = true, optional = true }
+flint-audio = { workspace = true, optional = true }
 flint-living = { workspace = true, optional = true }
 flint-music = { workspace = true, optional = true }
 flint-particles = { workspace = true, optional = true }
@@ -205,6 +222,9 @@ flint-living = { workspace = true }
 # host, in every build; and the meter it reads
 flint-asset-gen = { workspace = true, features = ["cli"] }
 flint-procgen-ai = { workspace = true }
+# `tests/render_grass_style_cli.rs` lays the grass's presets with its own
+# key list (the grass package's since #1863), in any build
+flint-grass = { workspace = true }
 
 # A game binary with commands of its own (#1140): the test is the binary,
 # so its `main` is its own

@@ -25,12 +25,12 @@ fn run(args: &[&str]) -> String {
 fn text_lists_kuwahara_and_invert_with_stages_and_ranges() {
     let text = run(&["render", "--list-styles"]);
     assert!(
-        text.contains("kuwahara (Kuwahara) [hdr, builtin]"),
+        text.contains("kuwahara (Kuwahara) [hdr, package]"),
         "{text}"
     );
     assert!(text.contains("4  [1 .. 8, integer]"), "{text}");
     assert!(
-        text.contains("invert (Invert) [display, builtin]"),
+        text.contains("invert (Invert) [display, package]"),
         "{text}"
     );
     assert!(text.contains("strength  1  [0 .. 1]"), "{text}");
@@ -97,7 +97,38 @@ fn json_parses_and_has_ranges() {
     assert_eq!(invert["stage"], "display");
     assert_eq!(invert["params"][0]["name"], "strength");
     assert_eq!(invert["params"][0]["max"], 1.0);
-    assert!(styles.iter().all(|s| s["source"] == "builtin"));
+    // A style package's says whose it is (#1915); the rest are the kernel's
+    assert_eq!(invert["source"], "package");
+    assert_eq!(invert["package"], "invert");
+    // The palette style keeps its name; its package is palette-style (#1916)
+    let palette = style("palette");
+    assert_eq!(palette["source"], "package");
+    assert_eq!(palette["package"], "palette-style");
+    assert_eq!(palette["options"][0]["name"], "palette");
+    // Contour, Kuwahara, display bloom, the reality five and watercolor
+    // are their packages' since #1916
+    for (name, package) in [
+        ("contour", "contour"),
+        ("kuwahara", "kuwahara"),
+        ("display_bloom", "display-bloom"),
+        ("matrix", "reality"),
+        ("blood", "reality"),
+        ("drunk", "reality"),
+        ("tron", "reality"),
+        ("underwater", "reality"),
+        ("watercolor", "watercolor"),
+        ("pencil", "pencil"),
+        ("ascii", "ascii"),
+    ] {
+        let s = style(name);
+        assert_eq!(s["source"], "package", "{name}");
+        assert_eq!(s["package"], package);
+    }
+    assert!(styles
+        .iter()
+        // Every style no package brings is the kernel's
+        .filter(|s| s["package"].is_null())
+        .all(|s| s["source"] == "builtin"));
 }
 
 #[test]

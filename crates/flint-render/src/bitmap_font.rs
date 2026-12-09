@@ -16,11 +16,12 @@
 //!
 //! The atlas's coverage goes up once as white RGBA whose alpha is the ink
 //! ([`BitmapFont::rgba`]), under [`BitmapFont::texture`] in the
-//! `TextureCache`, and each character becomes one [`Sprite2dInstanceGpu`], so
-//! whole strings batch into the sprite2d pipeline with no shader of their own.
+//! `TextureCache`, and each character becomes one [`Glyph`], a cell of the
+//! atlas placed in the world, which the sprite package draws as a 2D sprite
+//! (#1665), so whole strings batch with the sprites with no shader of their
+//! own.
 
 use crate::glyph_atlas::{GlyphAtlas, GlyphError, GlyphSetCache, BUILTIN_SET};
-use crate::sprite2d_pipeline::Sprite2dInstanceGpu;
 use flint_core::project::{shown, AssetKind, AssetScope};
 use flint_core::toml_util::{check_keys, toml_f32, KeyIssue, Shape};
 use flint_core::vfs;
@@ -156,7 +157,7 @@ impl BitmapFont {
         &self.atlas
     }
 
-    /// The atlas as the texture the sprite2d pipeline samples: white, with
+    /// The atlas as the texture the 2D sprites sample: white, with
     /// the coverage as alpha. `width * height * 4` bytes, `[w, h]`.
     pub fn rgba(&self) -> (Vec<u8>, [u32; 2]) {
         let pixels = self
@@ -185,28 +186,14 @@ impl BitmapFont {
         scale * self.aspect() * self.spacing
     }
 
-    /// Expand a text string into per-glyph sprite instances.
+    /// Lay a text string out as one [`Glyph`] a character.
     ///
     /// * `x, y` — baseline-left origin in world coordinates
     /// * `scale` — text height in world units
-    /// * `tint` — RGBA colour
-    /// * `layer` — sprite layer for z-ordering
-    /// * `align` — "left", "center", or "right"
+    /// * `align` — "left", "center", or "right" ([`TEXT_ALIGNS`])
     ///
     /// A character the font lacks draws nothing but still takes its cell.
-    /// Returns `Vec<(texture_name, layer, instance)>` ready to push into
-    /// `sprite2d_collected`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn layout_text(
-        &self,
-        text: &str,
-        x: f32,
-        y: f32,
-        scale: f32,
-        tint: [f32; 4],
-        layer: i32,
-        align: &str,
-    ) -> Vec<(String, i32, Sprite2dInstanceGpu)> {
+    pub fn layout_text(&self, text: &str, x: f32, y: f32, scale: f32, align: &str) -> Vec<Glyph> {
         let advance = self.glyph_advance(scale);
         let total_width = text.chars().count() as f32 * advance;
 
@@ -224,20 +211,32 @@ impl BitmapFont {
 
         for ch in text.chars() {
             if let Some(uv_rect) = self.glyph_uv(ch) {
-                let instance = Sprite2dInstanceGpu {
-                    pos_layer: [cursor_x + glyph_w * 0.5, y, 0.5, layer as f32 * 0.01],
-                    size: [glyph_w, glyph_h, 0.0, 0.0],
+                result.push(Glyph {
+                    center_x: cursor_x + glyph_w * 0.5,
+                    y,
+                    width: glyph_w,
+                    height: glyph_h,
                     uv_rect,
-                    tint,
-                    flags: [0.0, 0.0, 0.0, 0.0],
-                };
-                result.push((self.texture.clone(), layer, instance));
+                });
             }
             cursor_x += advance;
         }
 
         result
     }
+}
+
+/// One character of laid-out text (#1665): a cell of the font's atlas
+/// (in [`BitmapFont::texture`]) placed in the world, `center_x` its
+/// middle, `y` the baseline it sits on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glyph {
+    pub center_x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// `[u_min, v_min, u_max, v_max]` of its cell, 0..1.
+    pub uv_rect: [f32; 4],
 }
 
 /// The atlas of the glyph set `spec` names (`builtin`, a set name or a
@@ -483,18 +482,17 @@ mod tests {
     #[test]
     fn layout_text_count() {
         let font = test_font();
-        let glyphs = font.layout_text("Hi", 0.0, 0.0, 1.0, [1.0; 4], 0, "left");
+        let glyphs = font.layout_text("Hi", 0.0, 0.0, 1.0, "left");
         assert_eq!(glyphs.len(), 2);
-        assert!(glyphs.iter().all(|g| g.0 == font.texture));
     }
 
     #[test]
     fn a_missing_glyph_keeps_its_cell() {
         let font = test_font();
-        let glyphs = font.layout_text("A\u{FF}B", 0.0, 0.0, 1.0, [1.0; 4], 0, "left");
+        let glyphs = font.layout_text("A\u{FF}B", 0.0, 0.0, 1.0, "left");
         assert_eq!(glyphs.len(), 2);
         let advance = font.glyph_advance(1.0);
-        assert!((glyphs[1].2.pos_layer[0] - glyphs[0].2.pos_layer[0] - 2.0 * advance).abs() < 1e-5);
+        assert!((glyphs[1].center_x - glyphs[0].center_x - 2.0 * advance).abs() < 1e-5);
     }
 
     #[test]
@@ -503,12 +501,12 @@ mod tests {
         let advance = font.glyph_advance(1.0);
         let total_w = 3.0 * advance;
 
-        let glyphs = font.layout_text("ABC", 10.0, 5.0, 1.0, [1.0; 4], 0, "center");
+        let glyphs = font.layout_text("ABC", 10.0, 5.0, 1.0, "center");
         assert_eq!(glyphs.len(), 3);
 
         let glyph_w = 1.0 * (8.0 / 16.0); // scale * aspect
         let expected_first_x = 10.0 - total_w * 0.5 + glyph_w * 0.5;
-        assert!((glyphs[0].2.pos_layer[0] - expected_first_x).abs() < 1e-4);
+        assert!((glyphs[0].center_x - expected_first_x).abs() < 1e-4);
     }
 
     #[test]
@@ -517,211 +515,12 @@ mod tests {
         let advance = font.glyph_advance(1.0);
         let total_w = 2.0 * advance;
 
-        let glyphs = font.layout_text("AB", 10.0, 5.0, 1.0, [1.0; 4], 0, "right");
+        let glyphs = font.layout_text("AB", 10.0, 5.0, 1.0, "right");
         let glyph_w = 1.0 * (8.0 / 16.0);
         let expected_first_x = 10.0 - total_w + glyph_w * 0.5;
-        assert!((glyphs[0].2.pos_layer[0] - expected_first_x).abs() < 1e-4);
-    }
-
-    #[test]
-    fn anchor_origin_nine_point() {
-        // Verify all 9 anchor positions
-        let half_w = 8.0;
-        let half_h = 5.0;
-
-        let cases = [
-            ("top-left", (-half_w, half_h)),
-            ("top-center", (0.0, half_h)),
-            ("top-right", (half_w, half_h)),
-            ("center-left", (-half_w, 0.0)),
-            ("center", (0.0, 0.0)),
-            ("center-right", (half_w, 0.0)),
-            ("bottom-left", (-half_w, -half_h)),
-            ("bottom-center", (0.0, -half_h)),
-            ("bottom-right", (half_w, -half_h)),
-        ];
-
-        for (name, expected) in cases {
-            let (ax, ay) = anchor_origin(name, half_w, half_h);
-            assert!(
-                (ax - expected.0).abs() < 1e-6 && (ay - expected.1).abs() < 1e-6,
-                "anchor '{}': got ({}, {}), expected ({}, {})",
-                name,
-                ax,
-                ay,
-                expected.0,
-                expected.1
-            );
-        }
+        assert!((glyphs[0].center_x - expected_first_x).abs() < 1e-4);
     }
 }
 
-/// `sprite.mode`'s values (`schemas/components/sprite.toml` lists the same;
-/// a test holds the two together).
-pub const SPRITE_MODES: &[&str] = &["billboard", "sprite2d"];
-
-/// `screen_anchor.anchor`'s values, as [`anchor_origin`] matches them.
-pub const SCREEN_ANCHORS: &[&str] = &[
-    "top-left",
-    "top-center",
-    "top-right",
-    "center-left",
-    "center",
-    "center-right",
-    "bottom-left",
-    "bottom-center",
-    "bottom-right",
-];
-
-/// `ui_fill.direction`'s values, as [`apply_fill`] matches them.
-pub const FILL_DIRECTIONS: &[&str] = &[
-    "left_to_right",
-    "right_to_left",
-    "bottom_to_top",
-    "top_to_bottom",
-];
-
-/// `ui_text.align`'s values, as `BitmapFont::layout_text` matches them.
+/// `ui_text.align`'s values, as [`BitmapFont::layout_text`] matches them.
 pub const TEXT_ALIGNS: &[&str] = &["left", "center", "right"];
-
-/// Compute the screen-space origin for a named anchor point.
-///
-/// * `half_w` = `ortho_height * aspect_ratio / 2.0`
-/// * `half_h` = `ortho_height / 2.0`
-///
-/// Returns `(ax, ay)` relative to camera center.
-pub fn anchor_origin(anchor: &str, half_w: f32, half_h: f32) -> (f32, f32) {
-    match anchor {
-        "top-left" => (-half_w, half_h),
-        "top-center" => (0.0, half_h),
-        "top-right" => (half_w, half_h),
-        "center-left" => (-half_w, 0.0),
-        "center" => (0.0, 0.0),
-        "center-right" => (half_w, 0.0),
-        "bottom-left" => (-half_w, -half_h),
-        "bottom-center" => (0.0, -half_h),
-        "bottom-right" => (half_w, -half_h),
-        _ => (0.0, 0.0), // default to center
-    }
-}
-
-/// Apply ui_fill clipping to a sprite's UV rect and dimensions.
-///
-/// Returns `(new_uv_rect, new_width, new_height, x_offset, y_offset)`.
-/// The offsets compensate position so the visible portion stays aligned.
-pub fn apply_fill(
-    uv_rect: [f32; 4],
-    width: f32,
-    height: f32,
-    value: f32,
-    direction: &str,
-) -> ([f32; 4], f32, f32, f32, f32) {
-    let value = value.clamp(0.0, 1.0);
-
-    match direction {
-        "left_to_right" => {
-            let new_w = width * value;
-            let u_range = uv_rect[2] - uv_rect[0];
-            let new_u_max = uv_rect[0] + u_range * value;
-            let x_off = -(width - new_w) * 0.5;
-            (
-                [uv_rect[0], uv_rect[1], new_u_max, uv_rect[3]],
-                new_w,
-                height,
-                x_off,
-                0.0,
-            )
-        }
-        "right_to_left" => {
-            let new_w = width * value;
-            let u_range = uv_rect[2] - uv_rect[0];
-            let new_u_min = uv_rect[2] - u_range * value;
-            let x_off = (width - new_w) * 0.5;
-            (
-                [new_u_min, uv_rect[1], uv_rect[2], uv_rect[3]],
-                new_w,
-                height,
-                x_off,
-                0.0,
-            )
-        }
-        "bottom_to_top" => {
-            let new_h = height * value;
-            let v_range = uv_rect[3] - uv_rect[1];
-            let new_v_min = uv_rect[3] - v_range * value;
-            let y_off = -(height - new_h) * 0.5;
-            (
-                [uv_rect[0], new_v_min, uv_rect[2], uv_rect[3]],
-                width,
-                new_h,
-                0.0,
-                y_off,
-            )
-        }
-        "top_to_bottom" => {
-            let new_h = height * value;
-            let v_range = uv_rect[3] - uv_rect[1];
-            let new_v_max = uv_rect[1] + v_range * value;
-            let y_off = (height - new_h) * 0.5;
-            (
-                [uv_rect[0], uv_rect[1], uv_rect[2], new_v_max],
-                width,
-                new_h,
-                0.0,
-                y_off,
-            )
-        }
-        _ => (uv_rect, width, height, 0.0, 0.0),
-    }
-}
-
-#[cfg(test)]
-mod fill_tests {
-    use super::*;
-
-    #[test]
-    fn fill_left_to_right_half() {
-        let (uv, w, h, xo, yo) = apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 5.0, 0.5, "left_to_right");
-        assert!((w - 5.0).abs() < 1e-6);
-        assert!((h - 5.0).abs() < 1e-6);
-        assert!((uv[2] - 0.5).abs() < 1e-6);
-        assert!((xo - -2.5).abs() < 1e-6);
-        assert!((yo).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fill_right_to_left_half() {
-        let (uv, w, _h, xo, _yo) =
-            apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 5.0, 0.5, "right_to_left");
-        assert!((w - 5.0).abs() < 1e-6);
-        assert!((uv[0] - 0.5).abs() < 1e-6);
-        assert!((xo - 2.5).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fill_bottom_to_top_full() {
-        let (uv, w, h, xo, yo) = apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 5.0, 1.0, "bottom_to_top");
-        assert!((w - 10.0).abs() < 1e-6);
-        assert!((h - 5.0).abs() < 1e-6);
-        assert!((uv[1] - 0.0).abs() < 1e-6);
-        assert!((xo).abs() < 1e-6);
-        assert!((yo).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fill_top_to_bottom_quarter() {
-        let (uv, _w, h, _xo, yo) =
-            apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 8.0, 0.25, "top_to_bottom");
-        assert!((h - 2.0).abs() < 1e-6);
-        assert!((uv[3] - 0.25).abs() < 1e-6);
-        assert!((yo - 3.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn fill_clamps_value() {
-        let (_, w, _, _, _) = apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 5.0, 1.5, "left_to_right");
-        assert!((w - 10.0).abs() < 1e-6);
-        let (_, w2, _, _, _) = apply_fill([0.0, 0.0, 1.0, 1.0], 10.0, 5.0, -0.5, "left_to_right");
-        assert!((w2).abs() < 1e-6);
-    }
-}

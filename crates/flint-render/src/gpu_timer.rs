@@ -18,12 +18,17 @@
 //! scopes its own phases; hosts add theirs through
 //! [`SceneRenderer::gpu_timer_mut`](crate::SceneRenderer::gpu_timer_mut).
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
-/// Scopes one frame can hold; more in a frame are not timed.
-pub const MAX_SCOPES: u32 = 32;
+/// Scopes one frame can hold; more in a frame are not timed, and
+/// [`GpuTimer::refused`] names them. The fullest frame takes 35 (#1784:
+/// every built-in style, post effect and package render feature on, a
+/// feature at each encoder place and the player's `UI`;
+/// `tests/scope_budget.rs`), which overran the 32 this was. Each scope is
+/// two queries and 16 bytes of each read-back.
+pub const MAX_SCOPES: u32 = 64;
 
 /// Read-backs in flight at once. A frame that finds them all busy is not
 /// timed, so the figures come from at most every frame but never stall.
@@ -111,9 +116,11 @@ pub enum TimestampHealth {
     Unchecked,
     /// The last window's scopes read as times.
     Usable,
-    /// In the last window, `zero` of its `scopes` read exactly zero ticks
-    /// in every frame that timed them: at least two, and at least half.
-    Unusable { zero: u32, scopes: u32 },
+    /// Over `frames` frames (a window, or a whole run judged at once by
+    /// [`TimestampCheck::over`]), `zero` of the `scopes` read exactly zero
+    /// ticks in every frame that timed them: at least two, and at least
+    /// half.
+    Unusable { zero: u32, scopes: u32, frames: u32 },
 }
 
 impl TimestampHealth {
@@ -127,8 +134,12 @@ impl TimestampHealth {
     /// can be shown.
     pub fn why(self) -> Option<String> {
         match self {
-            TimestampHealth::Unusable { zero, scopes } => Some(format!(
-                "{zero} of {scopes} scopes read 0 ticks for {TIMESTAMP_WINDOW} frames"
+            TimestampHealth::Unusable {
+                zero,
+                scopes,
+                frames,
+            } => Some(format!(
+                "{zero} of {scopes} scopes read 0 ticks for {frames} frames"
             )),
             _ => None,
         }
@@ -155,6 +166,28 @@ impl TimestampCheck {
     /// toward zero but never reaches it). A frame's time is zero only when
     /// its two ticks are the same, so this is a test on raw ticks.
     pub fn observe(&mut self, frame: &GpuTimings) {
+        self.tally(frame);
+        if self.frames >= TIMESTAMP_WINDOW {
+            self.verdict = self.judge();
+            self.frames = 0;
+            self.scopes.clear();
+        }
+    }
+
+    /// The verdict over a whole run of frames at once, as one window of
+    /// however many there are (#1410): `flint render --gpu-time` keeps every
+    /// frame it drew, raw, so it judges them all rather than the last
+    /// [`TIMESTAMP_WINDOW`]. `Unchecked` when none was timed.
+    pub fn over(frames: &[GpuTimings]) -> TimestampHealth {
+        let mut check = Self::default();
+        for frame in frames {
+            check.tally(frame);
+        }
+        check.judge()
+    }
+
+    /// Fold one frame into the window under way.
+    fn tally(&mut self, frame: &GpuTimings) {
         if frame.passes.is_empty() {
             return;
         }
@@ -174,16 +207,23 @@ impl TimestampCheck {
             }
         }
         self.frames += 1;
-        if self.frames >= TIMESTAMP_WINDOW {
-            let scopes = self.scopes.len() as u32;
-            let zero = self.scopes.iter().filter(|s| s.2).count() as u32;
-            self.verdict = if zero >= 2 && zero * 2 >= scopes {
-                TimestampHealth::Unusable { zero, scopes }
-            } else {
-                TimestampHealth::Usable
-            };
-            self.frames = 0;
-            self.scopes.clear();
+    }
+
+    /// What the window under way says, however long it is.
+    fn judge(&self) -> TimestampHealth {
+        if self.frames == 0 {
+            return TimestampHealth::Unchecked;
+        }
+        let scopes = self.scopes.len() as u32;
+        let zero = self.scopes.iter().filter(|s| s.2).count() as u32;
+        if zero >= 2 && zero * 2 >= scopes {
+            TimestampHealth::Unusable {
+                zero,
+                scopes,
+                frames: self.frames,
+            }
+        } else {
+            TimestampHealth::Usable
         }
     }
 
@@ -214,7 +254,7 @@ struct Scope {
 }
 
 struct Readback {
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     labels: Vec<&'static str>,
     /// Queries copied in.
     count: u32,
@@ -237,7 +277,7 @@ struct Readback {
 /// Brackets a frame's work with GPU timestamps; see the module docs.
 pub struct GpuTimer {
     query_set: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
+    resolve: CountedBuffer,
     readbacks: Vec<Readback>,
     /// Nanoseconds per timestamp tick.
     period_ns: f32,
@@ -265,6 +305,13 @@ pub struct GpuTimer {
     traced: Option<std::collections::VecDeque<TracedGpuFrame>>,
     /// Whether the timestamps read as times at all (#1316).
     check: TimestampCheck,
+    /// The labels [`begin`](Self::begin) turned away this frame, past
+    /// [`MAX_SCOPES`] (#1784), and those the last frame resolved did
+    /// ([`refused`](Self::refused)).
+    refusing: Vec<&'static str>,
+    refused: Vec<&'static str>,
+    /// Whether a refusal has been warned of, once a timer.
+    warned: bool,
 }
 
 impl GpuTimer {
@@ -326,7 +373,20 @@ impl GpuTimer {
             frame_index: None,
             traced: None,
             check: TimestampCheck::default(),
+            refusing: Vec::new(),
+            refused: Vec::new(),
+            warned: false,
         })
+    }
+
+    /// The scopes the last frame [`resolve_into`](Self::resolve_into) (or
+    /// [`finish_frame`](Self::finish_frame)) ended asked for past
+    /// [`MAX_SCOPES`], by label, in the order they were asked: each went
+    /// untimed, and its pass in a frame's description reads `timed: false`
+    /// as a part that never had a scope does (#1784). Empty when the frame
+    /// had room for every part.
+    pub fn refused(&self) -> &[&'static str] {
+        &self.refused
     }
 
     /// Keep every frame's raw times from now on, or stop and drop them
@@ -410,6 +470,14 @@ impl GpuTimer {
     /// Open a scope named `label` at this point in `encoder`.
     pub fn begin(&mut self, encoder: &mut wgpu::CommandEncoder, label: &'static str) -> GpuScope {
         if self.scopes.len() as u32 >= MAX_SCOPES {
+            if !self.warned {
+                self.warned = true;
+                tracing::warn!(
+                    "GPU timer: the frame asked for more than {MAX_SCOPES} scopes, so '{label}' and \
+                     any after it go untimed"
+                );
+            }
+            self.refusing.push(label);
             return GpuScope(None);
         }
         let first = self.scopes.len() as u32 * 2;
@@ -487,6 +555,7 @@ impl GpuTimer {
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
     ) -> bool {
+        self.refused = std::mem::take(&mut self.refusing);
         self.poll(device);
         if self.scopes.is_empty() {
             return false;
@@ -972,7 +1041,11 @@ mod tests {
         let mali = (0..window).map(|i| mali_frame(6.0 + i as f32 * 0.01));
         assert_eq!(
             checked(mali),
-            TimestampHealth::Unusable { zero: 5, scopes: 7 }
+            TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: TIMESTAMP_WINDOW
+            }
         );
         let early = (0..window - 1).map(|_| mali_frame(6.0));
         assert_eq!(
@@ -980,12 +1053,58 @@ mod tests {
             TimestampHealth::Unchecked,
             "no verdict before a whole window"
         );
-        let why = TimestampHealth::Unusable { zero: 5, scopes: 7 }.why();
+        let why = TimestampHealth::Unusable {
+            zero: 5,
+            scopes: 7,
+            frames: 60,
+        }
+        .why();
         assert_eq!(
             why.as_deref(),
             Some("5 of 7 scopes read 0 ticks for 60 frames")
         );
         assert_eq!(TimestampHealth::Usable.why(), None);
+    }
+
+    /// `--gpu-time` judges every frame it drew as one window (#1410), of
+    /// whatever length: fewer than a window still gets a verdict, more
+    /// stays one verdict, and one frame that reads clears it.
+    #[test]
+    fn a_whole_run_is_judged_as_one_window_of_its_length() {
+        let few: Vec<GpuTimings> = (0..12).map(|_| mali_frame(6.0)).collect();
+        assert_eq!(
+            TimestampCheck::over(&few),
+            TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 12
+            }
+        );
+        assert_eq!(
+            TimestampCheck::over(&few).why().as_deref(),
+            Some("5 of 7 scopes read 0 ticks for 12 frames")
+        );
+        let many: Vec<GpuTimings> = (0..150).map(|_| mali_frame(6.0)).collect();
+        assert_eq!(
+            TimestampCheck::over(&many),
+            TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 150
+            },
+            "a run past a window is still one window, not its last"
+        );
+        let mut cleared = many.clone();
+        for p in &mut cleared[149].passes[2..] {
+            p.ms = 0.05;
+        }
+        assert_eq!(TimestampCheck::over(&cleared), TimestampHealth::Usable);
+        assert_eq!(TimestampCheck::over(&[]), TimestampHealth::Unchecked);
+        assert_eq!(
+            TimestampCheck::over(&[GpuTimings::default()]),
+            TimestampHealth::Unchecked,
+            "an untimed frame is no frame"
+        );
     }
 
     #[test]

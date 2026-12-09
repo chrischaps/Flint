@@ -8,8 +8,9 @@
 //! whose spec can't live keeps its model and takes the plain path, as a still
 //! tree, with a warning saying why.
 //!
-//! The mesh goes up through the same `load_skinned_model` a skinned GLB does,
-//! and each prop's bones through `update_bone_matrices`, so each one has its
+//! The mesh goes up through the same `load_feature_model` a skinned GLB does,
+//! and each prop's bones through the rig package's render half (its
+//! `RigFeature`, this crate's `[with.rig]` part, #1744), so each one has its
 //! own bone buffer. The buffer is the prop's skeleton instance: a pose reaches
 //! it as a whole palette from [`LivingRig::palette`], which holds scale the
 //! animation system's joint hierarchy can't, so props don't register a
@@ -43,7 +44,7 @@ pub use crate::{apply_preset, defaults_of, species_of, species_problems};
 /// reason as above, what's wrong with it is named and left out, here where
 /// `flint validate` fails on it.
 pub fn field_of(table: Option<&flint_procgen::WoozeDef>) -> Option<WoozeField> {
-    let (field, issues) = table?.field();
+    let (field, issues) = crate::WoozeTable::field(table?);
     for issue in issues {
         tracing::warn!("{issue}; going without it");
     }
@@ -127,15 +128,17 @@ pub fn upload_props(
         for echo in 0..props.prop(id).echo_count() {
             if let Some(first) = props.blend_echo(id, echo, frame) {
                 let opacity = props.prop(id).echo(echo).opacity;
-                renderer.write_entity_echo_bones(
-                    device,
-                    queue,
-                    entity,
-                    echo,
-                    opacity,
-                    first,
-                    &frame.bones,
-                );
+                if let Some(rig) = crate::rig_bones::bones(renderer) {
+                    rig.write_entity_echo_bones(
+                        device,
+                        queue,
+                        entity,
+                        echo,
+                        opacity,
+                        first,
+                        &frame.bones,
+                    );
+                }
                 writes += 1;
             }
         }
@@ -156,28 +159,39 @@ fn upload_prop(
     let mut writes = 0;
     {
         let blend = props.blend_prop(id, frame);
-        if let Some(count) = blend.echo_count {
-            renderer.set_entity_echo_count(blend.entity, count);
+        // The rig's render half takes them (#1744); a build without it
+        // draws no skinned mesh, so they go nowhere
+        let mut bones = crate::rig_bones::bones(renderer);
+        if let (Some(count), Some(b)) = (blend.echo_count, bones.as_mut()) {
+            b.set_entity_echo_count(blend.entity, count);
         }
         let lighten = props.prop(id).echo_blend() == flint_procgen::EchoBlend::Lighten;
-        renderer.set_entity_echo_lighten(blend.entity, lighten);
+        if let Some(b) = bones.as_mut() {
+            b.set_entity_echo_lighten(blend.entity, lighten);
+        }
         if let Some(first) = blend.first_bone {
-            renderer.write_entity_bones(device, queue, blend.entity, first, &frame.bones);
+            if let Some(b) = bones.as_mut() {
+                b.write_entity_bones(device, queue, blend.entity, first, &frame.bones);
+            }
             writes += 1;
         }
         if blend.shadow_changed {
-            renderer.write_entity_shadow_bones(device, queue, blend.entity, &frame.shadow_bones);
+            if let Some(b) = bones.as_mut() {
+                b.write_entity_shadow_bones(device, queue, blend.entity, &frame.shadow_bones);
+            }
             writes += 1;
         }
-        for (part, tint) in &frame.tints {
-            renderer.set_entity_part_tint(blend.entity, *part, *tint);
+        if let Some(b) = bones.as_mut() {
+            for (part, tint) in &frame.tints {
+                b.set_entity_part_tint(blend.entity, *part, *tint);
+            }
         }
         // The body's silhouette (#582); the cards keep their edges. A write of
         // what's there already changes nothing, so it can go every frame.
-        if let Some((_, rig)) = props.rig_of(id) {
+        if let (Some((_, rig)), Some(b)) = (props.rig_of(id), bones.as_mut()) {
             let softness = props.softness(id);
             for part in rig.body_parts() {
-                renderer.set_entity_part_softness(blend.entity, part, softness);
+                b.set_entity_part_softness(blend.entity, part, softness);
             }
         }
     }

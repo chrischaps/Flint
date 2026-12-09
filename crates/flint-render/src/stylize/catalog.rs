@@ -18,10 +18,14 @@ pub struct StyleListing {
     /// `"hdr"` (linear, before fog/bloom/tonemap) or `"display"` (after
     /// the composite, at output resolution).
     pub stage: &'static str,
-    /// `"builtin"`, `"game"` for a Rust style a game binary registered
-    /// ([`register`](super::register), #419), or `"user"` for a
+    /// `"builtin"`, `"package"` for a style package's (ADR 0143, #1915:
+    /// `package` names it), `"game"` for a Rust style a game binary
+    /// registered ([`register`](super::register), #419), or `"user"` for a
     /// `styles/<name>.shader.toml`.
     pub source: &'static str,
+    /// The package a `"package"` style came with (`invert`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<&'static str>,
     /// Where a scene sets it: `[post_process.styles.<name>]`.
     pub table: String,
     /// The component an entity takes the style with (per-entity styles).
@@ -128,11 +132,14 @@ pub fn listing_in(
         },
         source: if is_builtin(d.name) {
             "builtin"
+        } else if styles.package_of(d.name).is_some() {
+            "package"
         } else if styles.is_game_style(d.name) {
             "game"
         } else {
             "user"
         },
+        package: styles.package_of(d.name),
         table: format!("[post_process.styles.{}]", d.name),
         component: d.component.map(str::to_string),
         yields: d.yields,
@@ -291,20 +298,24 @@ mod tests {
     use crate::stylize::builtins;
 
     #[test]
-    fn lists_kuwahara_and_invert_with_stages_and_ranges() {
-        let all = catalog(&crate::stylize::StyleRegistry::new());
-        let kuwahara = all.iter().find(|s| s.name == "kuwahara").unwrap();
-        assert_eq!(kuwahara.stage, "hdr");
-        let radius = kuwahara.params.iter().find(|p| p.name == "radius").unwrap();
+    fn lists_hdr_swatch_and_invert_with_stages_and_ranges() {
+        let all = catalog(&crate::style_swatch::registry());
+        let hdr_swatch = all.iter().find(|s| s.name == "hdr_swatch").unwrap();
+        assert_eq!(hdr_swatch.stage, "hdr");
+        let radius = hdr_swatch
+            .params
+            .iter()
+            .find(|p| p.name == "radius")
+            .unwrap();
         assert_eq!((radius.min, radius.max, radius.default), (1.0, 8.0, 4.0));
         // Its table key since #298
         assert_eq!(radius.key, "radius");
-        assert_eq!(kuwahara.table, "[post_process.styles.kuwahara]");
+        assert_eq!(hdr_swatch.table, "[post_process.styles.hdr_swatch]");
         assert!(radius.integer);
-        let invert = all.iter().find(|s| s.name == "invert").unwrap();
+        let invert = all.iter().find(|s| s.name == "style_swatch").unwrap();
         assert_eq!(invert.stage, "display");
-        assert!(invert.params.iter().any(|p| p.name == "strength"));
-        assert_eq!(invert.table, "[post_process.styles.invert]");
+        assert!(invert.params.iter().any(|p| p.name == "amount"));
+        assert_eq!(invert.table, "[post_process.styles.style_swatch]");
     }
 
     #[test]
@@ -316,17 +327,16 @@ mod tests {
     }
 
     #[test]
-    fn kuwahara_lists_the_keys_style_takes() {
-        // Every listed key is one `--style kuwahara:` accepts
-        let kuwahara = catalog(&crate::stylize::StyleRegistry::new())
+    fn hdr_swatch_lists_the_keys_style_takes() {
+        // Every listed key is one `--style hdr_swatch:` accepts
+        let hdr_swatch = catalog(&crate::style_swatch::registry())
             .into_iter()
-            .find(|s| s.name == "kuwahara")
+            .find(|s| s.name == "hdr_swatch")
             .unwrap();
-        for p in &kuwahara.params {
-            let spec = format!("kuwahara:{}={}", p.name, p.default);
+        for p in &hdr_swatch.params {
+            let spec = format!("hdr_swatch:{}={}", p.name, p.default);
             assert!(
-                super::super::StyleSpec::parse(&spec, &crate::stylize::StyleRegistry::new())
-                    .is_ok(),
+                super::super::StyleSpec::parse(&spec, &crate::style_swatch::registry()).is_ok(),
                 "{spec}"
             );
         }
@@ -335,12 +345,12 @@ mod tests {
     #[test]
     fn a_colour_is_listed_once_by_its_key() {
         let ascii = listing(
-            &crate::stylize::StyleRegistry::new(),
-            super::super::builtin("ascii").unwrap(),
+            &crate::style_swatch::registry(),
+            &crate::style_swatch::GLYPH,
         );
-        // The tint, and the edge ink's colour (#351)
-        assert_eq!(ascii.colors.len(), 2);
-        assert_eq!(ascii.colors[1].key, "edge_color");
+        // The tint (ASCII's edge ink colour beside it, #351, is its
+        // package's to list since #1982)
+        assert_eq!(ascii.colors.len(), 1);
         let tint = &ascii.colors[0];
         assert_eq!(tint.key, "tint");
         assert_eq!(tint.default, [0.35, 1.0, 0.45]);
@@ -350,7 +360,7 @@ mod tests {
         );
         let g = ascii.params.iter().find(|p| p.name == "tint_g").unwrap();
         assert_eq!(g.color.as_deref(), Some("tint"));
-        let text = catalog_text(&crate::stylize::StyleRegistry::new());
+        let text = catalog_text(&crate::style_swatch::registry());
         assert!(text.contains("[0.35, 1, 0.45]  colour"), "{text}");
         assert!(!text.contains("  tint_r "), "{text}");
     }

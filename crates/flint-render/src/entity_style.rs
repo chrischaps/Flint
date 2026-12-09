@@ -47,7 +47,8 @@ fn per_entity<'s>(styles: &'s StyleRegistry, style: &str) -> Result<&'s StyleDes
             list()
         )),
         None => Err(format!(
-            "no style named `{style}`; styles an entity can take: {}",
+            "no style named `{style}`{}; styles an entity can take: {}",
+            styles.missing_clause(style),
             list()
         )),
     }
@@ -470,7 +471,7 @@ mod tests {
         let mut out = HashMap::new();
         resolve(
             world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             &PostProcessConfig::default(),
             &mut ids,
             &mut out,
@@ -486,33 +487,35 @@ mod tests {
 
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         assert_eq!(
-            entity_style(&world, &crate::stylize::StyleRegistry::new(), barrel),
-            Some("ascii")
+            entity_style(&world, &crate::style_swatch::registry(), barrel),
+            Some("glyph_swatch")
         );
         let (table, out) = ids(&world);
-        assert_eq!(out.get(&barrel).copied(), table.id("ascii"));
+        assert_eq!(out.get(&barrel).copied(), table.id("glyph_swatch"));
 
         assert!(clear_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel
         ));
         assert!(
-            !clear_entity_style(&mut world, &crate::stylize::StyleRegistry::new(), barrel),
+            !clear_entity_style(&mut world, &crate::style_swatch::registry(), barrel),
             "nothing left to clear"
         );
         assert_eq!(
-            entity_style(&world, &crate::stylize::StyleRegistry::new(), barrel),
+            entity_style(&world, &crate::style_swatch::registry(), barrel),
             None
         );
         assert!(ids(&world).1.is_empty());
-        assert!(world.entities_with_component("ascii_style").is_empty());
+        assert!(world
+            .entities_with_component("glyph_swatch_style")
+            .is_empty());
     }
 
     #[test]
@@ -521,14 +524,14 @@ mod tests {
         let barrel = world.spawn("barrel").unwrap();
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             12_i64.into(),
@@ -536,7 +539,7 @@ mod tests {
         .unwrap();
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ramp",
             "blocks".into(),
@@ -544,7 +547,7 @@ mod tests {
         .unwrap();
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "tint",
             toml::Value::Array(vec![1.0.into(), 0_i64.into(), 0.5.into()]),
@@ -554,13 +557,13 @@ mod tests {
         // (#492); in range says nothing
         let set = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "glow",
             9.0.into(),
         )
         .unwrap();
-        assert_eq!(set.style, "ascii");
+        assert_eq!(set.style, "glyph_swatch");
         assert_eq!(
             set.clamped.as_deref(),
             Some("glow=9 is outside its range 0..2; clamped to 2")
@@ -568,7 +571,7 @@ mod tests {
         let tint = toml::Value::Array(vec![2.0.into(), 0.5.into(), (-1.0).into()]);
         let set = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ink",
             1.5.into(),
@@ -579,14 +582,14 @@ mod tests {
         let crate_ = other.spawn("crate").unwrap();
         set_entity_style(
             &mut other,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             crate_,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         let set = set_style_param(
             &mut other,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             crate_,
             "tint",
             tint,
@@ -601,7 +604,7 @@ mod tests {
         );
         let set = set_style_param(
             &mut other,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             crate_,
             "blend",
             3_i64.into(),
@@ -617,8 +620,7 @@ mod tests {
         assert_eq!(v.options["ramp"], "blocks");
         assert_eq!(v.params["tint_g"], 0.0);
         assert_eq!(v.params["tint_b"], 0.5);
-        let max_glow = stylize::builtin("ascii")
-            .unwrap()
+        let max_glow = crate::style_swatch::GLYPH
             .params
             .iter()
             .find(|p| p.name == "glow")
@@ -629,7 +631,7 @@ mod tests {
         // Switching off is an opt-out, and on again keeps the settings
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "enabled",
             false.into(),
@@ -637,12 +639,12 @@ mod tests {
         .unwrap();
         let (table, out) = ids(&world);
         assert!(table.variant(out[&barrel]).unwrap().off);
-        assert!(!table.requests("ascii"));
+        assert!(!table.requests("glyph_swatch"));
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         let (table, out) = ids(&world);
@@ -655,7 +657,7 @@ mod tests {
         let barrel = world.spawn("barrel").unwrap();
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             8.0.into(),
@@ -664,15 +666,18 @@ mod tests {
         assert!(e.contains("set_entity_style first"), "{e}");
         let e = set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "kuwahara",
+            "hdr_swatch",
         )
         .unwrap_err();
-        assert!(e.contains("whole-frame") && e.contains("ascii"), "{e}");
+        assert!(
+            e.contains("whole-frame") && e.contains("glyph_swatch"),
+            "{e}"
+        );
         let e = set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "watercolour",
         )
@@ -680,14 +685,14 @@ mod tests {
         assert!(e.contains("no style named"), "{e}");
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             "big".into(),
@@ -696,7 +701,7 @@ mod tests {
         assert!(e.contains("a number"), "{e}");
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "colour",
             "tint".into(),
@@ -707,7 +712,7 @@ mod tests {
         assert!(e.contains("tint") && !e.contains("tint_r"), "{e}");
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "tint",
             "green".into(),
@@ -716,7 +721,7 @@ mod tests {
         assert!(e.contains("#rrggbb"), "{e}");
         // A failed edit leaves the component as it was
         assert_eq!(
-            world.get_component(barrel, "ascii_style"),
+            world.get_component(barrel, "glyph_swatch_style"),
             Some(&toml::Value::Table(toml::Table::new()))
         );
     }
@@ -731,16 +736,16 @@ mod tests {
         let bench = world.spawn("bench").unwrap();
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             bench,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         let blended = |world: &FlintWorld| {
@@ -748,7 +753,7 @@ mod tests {
                 (StyleIds::default(), HashMap::new(), HashMap::new());
             resolve_blended(
                 world,
-                &crate::stylize::StyleRegistry::new(),
+                &crate::style_swatch::registry(),
                 &PostProcessConfig::default(),
                 &mut ids,
                 &mut out,
@@ -766,7 +771,7 @@ mod tests {
             let b = step as f64 / 4.0;
             set_style_param(
                 &mut world,
-                &crate::stylize::StyleRegistry::new(),
+                &crate::style_swatch::registry(),
                 barrel,
                 "blend",
                 b.into(),
@@ -787,7 +792,7 @@ mod tests {
         // Clamped, and it must be a number
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "blend",
             3_i64.into(),
@@ -796,7 +801,7 @@ mod tests {
         assert!(blended(&world).2.is_empty());
         let e = set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "blend",
             "half".into(),
@@ -805,12 +810,12 @@ mod tests {
         assert!(e.contains("0 to 1"), "{e}");
         // A style_mask's blend counts too
         let mut mask = toml::Table::new();
-        mask.insert("style".into(), "ascii".into());
+        mask.insert("style".into(), "glyph_swatch".into());
         mask.insert("blend".into(), 0.25.into());
         world
             .set_component(bench, STYLE_MASK_COMPONENT, mask.into())
             .unwrap();
-        world.remove_component(bench, "ascii_style").unwrap();
+        world.remove_component(bench, "glyph_swatch_style").unwrap();
         assert_eq!(blended(&world).2[&bench], 0.25);
     }
 
@@ -825,20 +830,20 @@ mod tests {
             .unwrap();
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             bench,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         assert!(world.get_component(bench, STYLE_MASK_COMPONENT).is_none());
         assert_eq!(
-            entity_style(&world, &crate::stylize::StyleRegistry::new(), bench),
-            Some("ascii")
+            entity_style(&world, &crate::style_swatch::registry(), bench),
+            Some("glyph_swatch")
         );
     }
 
     fn drawn(world: &FlintWorld, config: &PostProcessConfig, id: EntityId) -> Option<String> {
-        drawn_style(world, &crate::stylize::StyleRegistry::new(), config, id).map(|d| d.style)
+        drawn_style(world, &crate::style_swatch::registry(), config, id).map(|d| d.style)
     }
 
     #[test]
@@ -853,59 +858,58 @@ mod tests {
 
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ramp",
             "blocks".into(),
         )
         .unwrap();
-        let own = drawn_style(
-            &world,
-            &crate::stylize::StyleRegistry::new(),
-            &config,
-            barrel,
-        )
-        .unwrap();
-        assert_eq!(own.variant, "ascii{ramp=blocks}");
+        let own = drawn_style(&world, &crate::style_swatch::registry(), &config, barrel).unwrap();
+        assert_eq!(own.variant, "glyph_swatch{ramp=blocks}");
         assert_eq!(own.root, Some(barrel));
         // The hoop inherits the barrel's style and its settings
         let inherited =
-            drawn_style(&world, &crate::stylize::StyleRegistry::new(), &config, hoop).unwrap();
+            drawn_style(&world, &crate::style_swatch::registry(), &config, hoop).unwrap();
         assert_eq!(inherited.root, Some(barrel));
         assert_eq!(inherited.variant, own.variant);
         assert_eq!(drawn(&world, &config, bench), None);
 
         // The scene's whole-frame style reaches the rest; an opt-out
         // keeps its entity out of it, and a scope of entities draws nothing
-        config.styles.set_enabled("kuwahara", true);
-        assert_eq!(drawn(&world, &config, bench).as_deref(), Some("kuwahara"));
-        config.styles.set_enabled("ascii", true);
-        assert_eq!(drawn(&world, &config, bench).as_deref(), Some("ascii"));
+        config.styles.set_enabled("hdr_swatch", true);
+        assert_eq!(drawn(&world, &config, bench).as_deref(), Some("hdr_swatch"));
+        config.styles.set_enabled("glyph_swatch", true);
+        assert_eq!(
+            drawn(&world, &config, bench).as_deref(),
+            Some("glyph_swatch")
+        );
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "enabled",
             false.into(),
         )
         .unwrap();
-        assert_eq!(drawn(&world, &config, hoop).as_deref(), Some("kuwahara"));
-        config.styles.set_option("ascii", "scope", "entities");
-        config.styles.set_enabled("kuwahara", false);
+        assert_eq!(drawn(&world, &config, hoop).as_deref(), Some("hdr_swatch"));
+        config
+            .styles
+            .set_option("glyph_swatch", "scope", "entities");
+        config.styles.set_enabled("hdr_swatch", false);
         assert_eq!(drawn(&world, &config, bench), None);
         config.enabled = false;
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         assert_eq!(drawn(&world, &config, barrel), None, "post is off");
@@ -920,29 +924,23 @@ mod tests {
         world.set_parent(hoop, barrel).unwrap();
         let mut config = PostProcessConfig::default();
         let read = |world: &FlintWorld, config: &PostProcessConfig, p: &str| {
-            style_setting(
-                world,
-                &crate::stylize::StyleRegistry::new(),
-                config,
-                hoop,
-                p,
-            )
+            style_setting(world, &crate::style_swatch::registry(), config, hoop, p)
         };
         assert_eq!(read(&world, &config, "cell"), None, "no style");
 
         set_entity_style(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
-            "ascii",
+            "glyph_swatch",
         )
         .unwrap();
         assert_eq!(read(&world, &config, "cell"), Some(8.0.into()), "default");
-        config.styles.set_param("ascii", "cell", 10.0);
+        config.styles.set_param("glyph_swatch", "cell", 10.0);
         assert_eq!(read(&world, &config, "cell"), Some(10.0.into()), "scene");
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "cell",
             99_i64.into(),
@@ -951,7 +949,7 @@ mod tests {
         assert_eq!(read(&world, &config, "cell"), Some(32.0.into()), "clamped");
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "ramp",
             "blocks".into(),
@@ -960,7 +958,7 @@ mod tests {
         assert_eq!(read(&world, &config, "ramp"), Some("blocks".into()));
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "tint",
             "#ff8000".into(),
@@ -978,7 +976,7 @@ mod tests {
         assert_eq!(read(&world, &config, "blend"), Some(1.0.into()));
         set_style_param(
             &mut world,
-            &crate::stylize::StyleRegistry::new(),
+            &crate::style_swatch::registry(),
             barrel,
             "blend",
             0.25.into(),

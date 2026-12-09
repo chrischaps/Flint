@@ -10,10 +10,13 @@
 //!
 //! **What a feature may import is this list, and nothing else.** It is the
 //! vertex side (the transform at group 0, the skinning products, wooze's
-//! noise), the lighting (#738: written once), the PBR surface and the two
-//! veils' texels. `the_lighting_is_written_once` and its siblings scan the
-//! feature crates too, so a feature that pastes `struct LightUniforms`
-//! fails. Every loop in a feature's WGSL must end on every input (#945): its
+//! noise), the lighting (#738: written once), the PBR surface, and the style
+//! frame's fragment contract: [`COVERAGE`]'s veil stages and [`ALBEDO`]'s
+//! albedo stage, which draw from the answers a module gives (`coverage_of`,
+//! `light_coverage_of`, `albedo_of`; #1914). `the_lighting_is_written_once`
+//! and its siblings scan the feature crates too, so a feature that pastes
+//! `struct LightUniforms` fails, and `scripts/package-names-check.py` rule 6
+//! fails a feature's shader that names a stage or texel of the frame's. Every loop in a feature's WGSL must end on every input (#945): its
 //! modules are trusted code, and loop bounding is off.
 //!
 //! Each piece is the file the core's own shaders are made of
@@ -34,24 +37,52 @@ pub const DIRECT_LIGHT: &str = include_str!("direct_light.wgsl");
 pub const LOCAL_LIGHTS: &str = include_str!("local_lights.wgsl");
 /// `aces_filmic`, the composite's tonemap.
 pub const TONEMAP: &str = include_str!("tonemap.wgsl");
-/// The PBR material (group 1) and every fragment stage of a mesh but its
-/// entry point.
+/// The PBR material (group 1), the lit surface (`shade`), and a mesh's
+/// answers to [`COVERAGE`] and [`ALBEDO`] (`coverage_of`,
+/// `light_coverage_of`, `albedo_of`): compose those two after it for a
+/// mesh's veil and albedo stages.
 pub const PBR_SURFACE: &str = include_str!("pbr_surface.wgsl");
 /// `TransformUniforms` at group 0 and `world_of` / `clip_of` /
 /// `world_normal_of`: the products every depth-matched pass repeats.
 pub const MESH_VERTEX: &str = include_str!("mesh_vertex.wgsl");
 /// `skin_transform` (a shader binds its own `bone_matrices`).
 pub const SKINNING: &str = include_str!("skinning.wgsl");
+/// A skinned mesh's vertex stage (#1744): `bone_matrices` at group 3,
+/// `SkinnedVertexInput` and `vs_skinned` into the surface's `VertexOutput`
+/// (needs [`MESH_VERTEX`], [`SKINNING`] and [`PBR_SURFACE`]): the stage
+/// every core pass redraws a skinned mesh through, so a feature's skinned
+/// pipelines put each vertex where those passes do.
+pub const SKINNED_VERTEX: &str = include_str!("skinned_vertex.wgsl");
 /// Shallow wooze's world-space noise (#215).
 pub const WOOZE_NOISE: &str = include_str!("wooze_noise.wgsl");
-/// The fog veil's texels (#513): `fog_veil_texel`, `fog_veil_light_texel`.
+/// The fog veil's texels (#513): `fog_veil_texel`, `fog_veil_light_texel`,
+/// which [`COVERAGE`]'s fog stages write (a feature calls neither itself).
 pub const FOG_VEIL: &str = include_str!("fog_veil.wgsl");
-/// The style veil's texel (#290): `style_veil_texel`. A `Coverage::Own`
-/// feature composes it with [`FOG_VEIL`] for its two veil stages.
+/// The veils' fragment stages (#290, #513, #1914): `fs_veil`,
+/// `fs_veil_light`, `fs_fog_veil`, `fs_fog_veil_light`, over the module's
+/// `VertexOutput` (with `clip_position`) and its answers `coverage_of(in)`
+/// and `light_coverage_of(in)`, each in [0, 1] (needs [`FOG_VEIL`]). The
+/// core's meshes and a `Coverage::Own` feature draw their veils through
+/// these, so what a veil pixel means is the style frame's, written once.
 pub const COVERAGE: &str = include_str!("coverage.wgsl");
+/// The style albedo's stage (#869, #1914): `fs_albedo`, over the module's
+/// `VertexOutput` and its answer `albedo_of(in) -> vec3<f32>`.
+pub const ALBEDO: &str = include_str!("albedo.wgsl");
+/// The frame's tear (#397, #746): `tear_mask_at(uv, aspect, tear)`, the
+/// mask the composite, the style mask, a style's `blend_source = "tear"`
+/// and the reality styles all cut along, with the noise under it (`hash2`,
+/// `value_noise`, `fbm`; the composite's grain hashes with `hash2`). The
+/// tear's `vec4` is `postprocess::tear_params`. Public since #1912, so a
+/// style that leaves the kernel (ADR 0143) still tears where the frame does.
+pub const TEAR_MASK: &str = include_str!("tear_mask.wgsl");
+
+/// The dithered handover at a distance (#1892): `lod_fade_amount` and
+/// `lod_dither`, which the core's faded instanced copies test one way and a
+/// feature's impostors the other, so a pixel is one side's or the other's.
+pub const LOD_FADE: &str = include_str!("lod_fade.wgsl");
 
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 13] = [
+pub const ALL: [(&str, &str); 17] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
@@ -62,9 +93,13 @@ pub const ALL: [(&str, &str); 13] = [
     ("pbr_surface.wgsl", PBR_SURFACE),
     ("mesh_vertex.wgsl", MESH_VERTEX),
     ("skinning.wgsl", SKINNING),
+    ("skinned_vertex.wgsl", SKINNED_VERTEX),
     ("wooze_noise.wgsl", WOOZE_NOISE),
     ("fog_veil.wgsl", FOG_VEIL),
     ("coverage.wgsl", COVERAGE),
+    ("albedo.wgsl", ALBEDO),
+    ("tear_mask.wgsl", TEAR_MASK),
+    ("lod_fade.wgsl", LOD_FADE),
 ];
 
 /// A feature's module: the prelude pieces it names, then its own WGSL, in
@@ -83,18 +118,35 @@ pub fn compose(parts: &[&str]) -> String {
 mod tests {
     use super::*;
 
-    /// A feature's module made of the lit pieces parses and validates.
+    /// A feature's module made of the lit pieces and the frame's stages
+    /// parses and validates: it answers the contract, and the stages are
+    /// [`COVERAGE`]'s and [`ALBEDO`]'s.
     #[test]
     fn a_composed_module_validates() {
         let own = r#"
+struct VertexOutput {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) shade: f32,
+};
 @vertex
-fn vs(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
-    return clip_of(world_of(vec4<f32>(p, 1.0)));
+fn vs(@location(0) p: vec3<f32>) -> VertexOutput {
+    var out: VertexOutput;
+    out.clip_position = clip_of(world_of(vec4<f32>(p, 1.0)));
+    out.shade = 0.5;
+    return out;
 }
 @fragment
-fn fs() -> @location(0) vec4<f32> {
-    let c = aces_filmic(lights.ambient_sky.rgb);
-    return vec4<f32>(c, 1.0) + fog_veil_texel(0.5, 0.5) * 0.0 + style_veil_texel(0.5) * 0.0;
+fn fs(in: VertexOutput) -> @location(0) vec4<f32> {
+    return vec4<f32>(aces_filmic(lights.ambient_sky.rgb), 1.0);
+}
+fn coverage_of(in: VertexOutput) -> f32 {
+    return in.shade;
+}
+fn light_coverage_of(in: VertexOutput) -> f32 {
+    return in.shade * 0.5;
+}
+fn albedo_of(in: VertexOutput) -> vec3<f32> {
+    return vec3<f32>(in.shade);
 }
 "#;
         let source = compose(&[
@@ -106,10 +158,26 @@ fn fs() -> @location(0) vec4<f32> {
             MESH_VERTEX,
             FOG_VEIL,
             COVERAGE,
+            ALBEDO,
             own,
         ]);
         let module = naga::front::wgsl::parse_str(&source)
             .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        let fragment: Vec<&str> = module
+            .entry_points
+            .iter()
+            .filter(|e| e.stage == naga::ShaderStage::Fragment)
+            .map(|e| e.name.as_str())
+            .collect();
+        for stage in [
+            "fs_veil",
+            "fs_veil_light",
+            "fs_fog_veil",
+            "fs_fog_veil_light",
+            "fs_albedo",
+        ] {
+            assert!(fragment.contains(&stage), "{stage} missing: {fragment:?}");
+        }
         naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::default(),

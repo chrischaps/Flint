@@ -9,7 +9,12 @@
 //! passes as spreads (`GpuTimer::tally`, in the shape `flint render
 //! --gpu-time-json` writes, `GpuSpread::to_json`), the hitch counts, and the
 //! machine (adapter, backend, present mode, size, build profile, commit), so
-//! `scripts/perf-compare.py` can refuse to compare unlike runs.
+//! `scripts/perf-compare.py` can refuse to compare unlike runs. A run with
+//! pass knobs (#1317) names them in `pass_knobs` (#1429), which the compare
+//! refuses to put beside a run without them, and the GPU memory at the exit
+//! is `gpu_memory`, the `[perf] GPU memory at exit` line's figures, which is
+//! printed from it ([`GpuMemory::words`]). `sound` is what became of the
+//! sounds the run asked for (#2076), the `[sound]` lines' figures.
 //!
 //! The field names are held by `the_report_keeps_its_field_names`: a reader
 //! keys on them, so a change is a `version` bump.
@@ -20,6 +25,7 @@
 use super::frame_history::FrameHistory;
 use super::pacing::Spread;
 use super::perf::Phase;
+use flint_core::sound::SoundReport;
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -48,14 +54,26 @@ pub(crate) struct RunTotals {
     /// By the history's script index (`FrameHistory::script_names`)
     script_sum: Vec<f64>,
     script_max: Vec<f32>,
+    /// Each frame's wall time, begin to begin, summed (#1414)
+    frame_ms_sum: f64,
+    /// The frames the hitch detector judged hitches, and their wall time
+    hitch_frames: u64,
+    hitch_ms_sum: f64,
     /// The newest frame already added
     seen: Option<u64>,
 }
 
 impl RunTotals {
     /// Add the frames closed since the last call (one, in the player)
-    /// whose game time is at least `from`.
-    pub(crate) fn add_closed(&mut self, history: &FrameHistory, from: f64) {
+    /// whose game time is at least `from`. `is_hitch` says which frames the
+    /// detector judged hitches: it judges each frame as it closes, before
+    /// this is called, so a frame is never added before it was judged.
+    pub(crate) fn add_closed(
+        &mut self,
+        history: &FrameHistory,
+        from: f64,
+        is_hitch: impl Fn(u64) -> bool,
+    ) {
         let frames = history.frames();
         let Some(newest) = frames.back() else {
             return;
@@ -71,6 +89,11 @@ impl RunTotals {
                 continue;
             }
             self.frames += 1;
+            self.frame_ms_sum += f.ms as f64;
+            if is_hitch(f.index) {
+                self.hitch_frames += 1;
+                self.hitch_ms_sum += f.ms as f64;
+            }
             for (i, &ms) in f.phases.iter().enumerate() {
                 self.phase_sum[i] += ms as f64;
                 self.phase_max[i] = self.phase_max[i].max(ms);
@@ -124,6 +147,106 @@ impl RunTotals {
             scripts,
         }
     }
+
+    /// The run's throughput (#1414): the mean frame over the frames the
+    /// totals hold, the mean without the hitch frames, and the perf line's
+    /// GPU-bound guess (#1318) made over the run instead of ten seconds.
+    /// `display` is what the guess needs beyond the frames: the present
+    /// mode, the refresh, whether a pacer set the rate, the GPU's own time
+    /// where its timestamps read, and whether the OS held the presents.
+    /// `None` before a frame was added.
+    pub(crate) fn throughput(&self, cpu: &Cpu, display: Display) -> Option<Throughput> {
+        if self.frames == 0 {
+            return None;
+        }
+        let mean_ms = self.frame_ms_sum / self.frames as f64;
+        let steady = self.frames - self.hitch_frames;
+        let steady_ms =
+            (steady > 0).then(|| (self.frame_ms_sum - self.hitch_ms_sum) / steady as f64);
+        let t = super::perf::throughput_of(&super::perf::FramesSeen {
+            ms: mean_ms as f32,
+            work_ms: cpu.work_ms as f32,
+            present: display.present,
+            refresh_ms: display.refresh_ms,
+            paced: display.paced,
+            gpu_ms: display.gpu_ms,
+        })?;
+        Some(Throughput {
+            mean_ms,
+            frames: self.frames,
+            steady_ms,
+            hitch_frames: self.hitch_frames,
+            held_by_os: display.held_by_os,
+            // A hidden window's throttled presents miss the refresh with
+            // little work in them, which the guess alone takes for the GPU
+            gpu_bound: t
+                .gpu_bound
+                .filter(|_| !display.held_by_os)
+                .map(|g| GpuBound {
+                    guess: g.inputs(),
+                    work_ms: g.work_ms as f64,
+                    refresh_ms: g.refresh_ms.map(f64::from),
+                    gpu_ms: display.gpu_ms.map(f64::from),
+                }),
+        })
+    }
+}
+
+/// What the run's GPU-bound guess needs beyond its frames.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Display {
+    pub present: Option<wgpu::PresentMode>,
+    /// The refresh period, ms, under vsync pacing
+    pub refresh_ms: Option<f32>,
+    /// A `--fps` / `?fps=` pacer set the frames' rate
+    pub paced: bool,
+    /// The OS held most presents (#1200, `OsPacing::is_held`: a window
+    /// hidden or behind others under vsync)
+    pub held_by_os: bool,
+    /// The GPU's mean time a frame, ms (`[perf] avg GPU`), where the
+    /// adapter's timestamps read; a GPU busy under half the frame vetoes
+    /// the flag
+    pub gpu_ms: Option<f32>,
+}
+
+/// The run's mean frame and whether it read GPU-bound (#1414): the perf
+/// line's `mean N ms a frame` and `GPU-bound (guess: ...)` (#1318), over
+/// every frame after the start. Where the GPU holds the frames this is the
+/// GPU's time a frame, which a phone whose timestamps read zero has no
+/// other way to give (#568).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Throughput {
+    /// The wall time between frames' begins, the run's mean, ms
+    pub mean_ms: f64,
+    /// The frames it is over: the history's, after the start
+    pub frames: u64,
+    /// The mean without the frames judged hitches, ms; `None` when every
+    /// frame was one. A 389 ms hitch moved one 10 s window of the tavern
+    /// from 6.98 to 7.79 ms (#1318)
+    pub steady_ms: Option<f64>,
+    pub hitch_frames: u64,
+    /// The OS held most of the run's presents (#1200: the exit report's
+    /// `frames held by the OS` line), so the mean is the OS's, and no
+    /// GPU-bound guess is made
+    pub held_by_os: bool,
+    /// Set when the frames read GPU-bound, with what the guess was made
+    /// from; `null` for a paced, CPU-bound, refresh-held or OS-held run
+    pub gpu_bound: Option<GpuBound>,
+}
+
+/// Why the run read GPU-bound: the perf line's guess, word for word, and
+/// its two numbers.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct GpuBound {
+    /// `unpaced, player 2.10 ms, refresh 8.33 ms` or `..., no vsync`
+    pub guess: String,
+    /// The mean frame's own work, ms: `cpu.work_ms`
+    pub work_ms: f64,
+    /// The refresh the frames missed, ms; `null` without vsync
+    pub refresh_ms: Option<f64>,
+    /// The GPU timestamps' mean a frame, which agreed, ms; `null` where
+    /// the adapter's timestamps read nothing (the case the flag is for)
+    pub gpu_ms: Option<f64>,
 }
 
 /// What the `[perf]` lines of `--exit-after` say, gathered once.
@@ -140,6 +263,9 @@ pub(crate) struct ExitNumbers {
     pub gpu: Option<GpuMean>,
     /// What the renderer created and wrote on the GPU, a frame's mean (#1091)
     pub gpu_objects: GpuObjects,
+    /// What the renderer holds on the GPU as the run ends (#1091, #1429);
+    /// `None` with no renderer
+    pub gpu_memory: Option<GpuMemory>,
 }
 
 /// The GPU objects the renderer created and what it wrote, a frame's mean
@@ -160,6 +286,89 @@ pub(crate) struct GpuObjects {
     /// Buffer and texture writes, and their KB
     pub writes: f64,
     pub write_kb: f64,
+}
+
+/// The GPU memory the renderer holds, in MB (2^20 bytes), by the classes
+/// `flint_render::gpu_counts::GpuMemory` walks and its live buffer totals
+/// by class (#1403: every buffer flint-render and its packages hold, the
+/// web's too), and the device's own totals where wgpu tracks them (Vulkan,
+/// DX12; not the web). The exit line, `--perf`'s `gpu mem` part and the
+/// report's `gpu_memory` are all [`GpuMemory::words`] of one of these, so
+/// they say one thing (#1429).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub(crate) struct GpuMemory {
+    /// Every texture class together
+    pub textures_mb: f64,
+    pub scene_targets_mb: f64,
+    pub style_targets_mb: f64,
+    pub shadow_maps_mb: f64,
+    pub model_textures_mb: f64,
+    pub glyph_atlases_mb: f64,
+    /// Every buffer flint-render holds (#1403), then by class: vertex and
+    /// index data, storage, uniforms, staging (mappable), the rest
+    pub buffers_mb: f64,
+    pub geometry_buffers_mb: f64,
+    pub storage_buffers_mb: f64,
+    pub uniform_buffers_mb: f64,
+    pub staging_buffers_mb: f64,
+    pub other_buffers_mb: f64,
+    /// The meshes' vertex, index and bone buffers, walked: part of
+    /// `geometry_buffers_mb`
+    pub meshes_mb: f64,
+    /// wgpu-hal's live buffer and texture memory, `None` where it has none
+    pub device_buffers_mb: Option<f64>,
+    pub device_textures_mb: Option<f64>,
+}
+
+impl GpuMemory {
+    pub(crate) fn of(m: &flint_render::gpu_counts::GpuMemory, device: Option<(u64, u64)>) -> Self {
+        let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
+        Self {
+            textures_mb: mb(m.textures()),
+            scene_targets_mb: mb(m.scene_targets),
+            style_targets_mb: mb(m.style_targets),
+            shadow_maps_mb: mb(m.shadow_maps),
+            model_textures_mb: mb(m.model_textures),
+            glyph_atlases_mb: mb(m.glyph_atlases),
+            buffers_mb: mb(m.buffers.total()),
+            geometry_buffers_mb: mb(m.buffers.geometry),
+            storage_buffers_mb: mb(m.buffers.storage),
+            uniform_buffers_mb: mb(m.buffers.uniform),
+            staging_buffers_mb: mb(m.buffers.staging),
+            other_buffers_mb: mb(m.buffers.other),
+            meshes_mb: mb(m.mesh_buffers),
+            device_buffers_mb: device.map(|(b, _)| mb(b)),
+            device_textures_mb: device.map(|(_, t)| mb(t)),
+        }
+    }
+
+    /// `textures 84.2 MB (scene 40.1 style 8.0 shadow 16.0 model 20.1
+    /// glyph 0.0) buffers 9.1 MB (geometry 6.2 storage 0.5 uniform 0.4
+    /// staging 0.0 other 0.0) meshes 3.1 MB device 12.0/96.3 MB`
+    pub(crate) fn words(&self) -> String {
+        let mut words = format!(
+            "textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) \
+             buffers {:.1} MB (geometry {:.1} storage {:.1} uniform {:.1} staging {:.1} other {:.1}) \
+             meshes {:.1} MB",
+            self.textures_mb,
+            self.scene_targets_mb,
+            self.style_targets_mb,
+            self.shadow_maps_mb,
+            self.model_textures_mb,
+            self.glyph_atlases_mb,
+            self.buffers_mb,
+            self.geometry_buffers_mb,
+            self.storage_buffers_mb,
+            self.uniform_buffers_mb,
+            self.staging_buffers_mb,
+            self.other_buffers_mb,
+            self.meshes_mb
+        );
+        if let (Some(buffers), Some(textures)) = (self.device_buffers_mb, self.device_textures_mb) {
+            words.push_str(&format!(" device {buffers:.1}/{textures:.1} MB"));
+        }
+        words
+    }
 }
 
 /// The F2 overlay's draw figures, a frame's mean.
@@ -187,8 +396,8 @@ impl ExitNumbers {
     }
 
     /// The `[perf]` lines after the first (which carries fields of its own
-    /// and is said by `print_exit_report`): dt, present, draws, GPU. `note`
-    /// follows the GPU time (`gpu_vsync_note`).
+    /// and is said by `print_exit_report`): dt, present, draws, GPU objects,
+    /// GPU time, GPU memory. `note` follows the GPU time (`gpu_vsync_note`).
     pub(crate) fn lines(&self, note: &str) -> Vec<String> {
         let mut lines = Vec::new();
         if let Some(dt) = &self.dt {
@@ -213,6 +422,9 @@ impl ExitNumbers {
                 g.mean_ms, g.frames
             ));
         }
+        if let Some(m) = &self.gpu_memory {
+            lines.push(format!("[perf] GPU memory at exit: {}", m.words()));
+        }
         lines
     }
 }
@@ -224,6 +436,11 @@ pub(crate) struct PerfReport {
     pub version: u32,
     pub written_by: &'static str,
     pub scene: String,
+    /// What `--skip-pass` / `--repeat-pass` did to the frame (#1317), as
+    /// `PassKnobs::describe` words it (`repeating SSAO x4`); absent for a
+    /// run that drew the game's frame (#1429)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass_knobs: Option<String>,
     pub machine: Machine,
     /// The first `[perf]` line: frames after the start, their mean
     pub run: Run,
@@ -234,9 +451,18 @@ pub(crate) struct PerfReport {
     pub draws: Draws,
     /// The GPU objects created and writes, a frame's mean (#1091)
     pub gpu_objects: GpuObjects,
+    /// The GPU memory at the exit, the `[perf] GPU memory at exit` line's
+    /// figures (#1429); `null` with no renderer
+    pub gpu_memory: Option<GpuMemory>,
     pub cpu: Cpu,
+    /// The run's mean frame and whether it read GPU-bound (#1414); `null`
+    /// before a frame was added
+    pub throughput: Option<Throughput>,
     pub gpu: Option<Gpu>,
     pub hitches: Hitches,
+    /// What became of the sounds the run asked for (#2076); `null` in a run
+    /// that opened none
+    pub sound: Option<SoundReport>,
 }
 
 /// Where the run ran: what makes two reports comparable or not.
@@ -384,15 +610,19 @@ impl PerfReport {
             version: VERSION,
             written_by: "flint-player",
             scene,
+            pass_knobs: None,
             machine,
             run,
             frame: numbers.present.as_ref().map(SpreadJson::from),
             dt: numbers.dt.as_ref().map(SpreadJson::from),
             draws: numbers.draws,
             gpu_objects: numbers.gpu_objects,
+            gpu_memory: numbers.gpu_memory,
             cpu: RunTotals::default().cpu(&[]),
+            throughput: None,
             gpu: None,
             hitches: Hitches::default(),
+            sound: None,
         }
     }
 }
@@ -448,7 +678,50 @@ impl super::PlayerApp {
                     write_kb: avg(g.write_bytes + g.texture_write_bytes) / 1024.0,
                 }
             },
+            gpu_memory: match (&self.scene_renderer, &self.render_context) {
+                (Some(r), Some(ctx)) => Some(GpuMemory::of(
+                    &r.gpu_memory(),
+                    flint_render::gpu_counts::device_memory(&ctx.device),
+                )),
+                _ => None,
+            },
         })
+    }
+
+    /// The pass knobs the run drew with, in `PassKnobs::describe`'s words
+    /// (#1429): the renderer's, else the launch's; `None` for none. The
+    /// report, the perf line, F2 and a trace all say these (#1412).
+    pub(super) fn pass_knob_words(&self) -> Option<String> {
+        let knobs = match &self.scene_renderer {
+            Some(r) => r.pass_knobs(),
+            None => self.launch.pass_knobs.as_ref(),
+        }?;
+        Some(knobs.describe()).filter(|words| !words.is_empty())
+    }
+
+    /// What the GPU-bound guess needs of the display, as the perf line
+    /// reads it (`perf_snapshot`): the present mode, the monitor's refresh
+    /// under vsync pacing, the pacer, the run's GPU time where the
+    /// timestamps can be read, and whether the OS held the run.
+    fn report_display(&self, numbers: &ExitNumbers) -> Display {
+        Display {
+            present: self
+                .render_context
+                .as_ref()
+                .map(|c| c.present_mode_in_use()),
+            refresh_ms: self
+                .core
+                .clock
+                .vsync_period()
+                .map(|secs| (secs * 1000.0) as f32),
+            paced: self.frame_rate_line().is_some(),
+            held_by_os: self.stats.watch.os_pacing.is_held(),
+            gpu_ms: numbers
+                .gpu
+                .filter(|_| self.gpu_timestamps_unusable().is_none())
+                .map(|g| g.mean_ms as f32)
+                .filter(|&ms| ms > 0.0),
+        }
     }
 
     /// The machine the run is on, as far as the player can say.
@@ -523,11 +796,16 @@ impl super::PlayerApp {
         };
         let scene = self.core.scene_path.clone();
         let mut report = PerfReport::new(numbers, scene, run, self.report_machine());
+        report.pass_knobs = self.pass_knob_words();
         if let Some(to) = &self.stats.report {
             report.cpu = to.totals.cpu(self.stats.perf.script_names());
+            report.throughput = to
+                .totals
+                .throughput(&report.cpu, self.report_display(numbers));
         }
         report.gpu = self.report_gpu(numbers);
         report.hitches = Hitches::of(&self.stats.watch);
+        report.sound = flint_package::sound::of(&self.core.resources).map(|s| s.report());
         report
     }
 
@@ -608,6 +886,20 @@ mod tests {
                 write_kb: 27.4,
                 ..Default::default()
             },
+            gpu_memory: Some(GpuMemory {
+                textures_mb: 113.94,
+                scene_targets_mb: 22.9,
+                shadow_maps_mb: 64.0,
+                model_textures_mb: 27.04,
+                buffers_mb: 8.6,
+                geometry_buffers_mb: 7.0,
+                storage_buffers_mb: 0.6,
+                uniform_buffers_mb: 1.0,
+                meshes_mb: 5.6,
+                device_buffers_mb: Some(9.1),
+                device_textures_mb: Some(125.3),
+                ..Default::default()
+            }),
         }
     }
 
@@ -623,6 +915,20 @@ mod tests {
             fps: 1000.0 / n.mean_ms(),
         };
         let mut r = PerfReport::new(&n, "a.scene.toml".into(), run, Machine::default());
+        r.pass_knobs = Some("repeating SSAO x4".into());
+        r.throughput = Some(Throughput {
+            mean_ms: 7.1,
+            frames: 280,
+            steady_ms: Some(6.98),
+            hitch_frames: 1,
+            held_by_os: false,
+            gpu_bound: Some(GpuBound {
+                guess: "unpaced, player 2.10 ms, no vsync".into(),
+                work_ms: 2.1,
+                refresh_ms: None,
+                gpu_ms: None,
+            }),
+        });
         r.gpu = Some(Gpu {
             mean_ms: 2.345,
             timed_frames: 118,
@@ -670,6 +976,7 @@ mod tests {
             "version",
             "written_by",
             "scene",
+            "pass_knobs",
             "machine",
             "machine.adapter",
             "machine.backend",
@@ -726,6 +1033,22 @@ mod tests {
             "gpu_objects.frames_creating",
             "gpu_objects.writes",
             "gpu_objects.write_kb",
+            "gpu_memory",
+            "gpu_memory.textures_mb",
+            "gpu_memory.scene_targets_mb",
+            "gpu_memory.style_targets_mb",
+            "gpu_memory.shadow_maps_mb",
+            "gpu_memory.model_textures_mb",
+            "gpu_memory.glyph_atlases_mb",
+            "gpu_memory.buffers_mb",
+            "gpu_memory.geometry_buffers_mb",
+            "gpu_memory.storage_buffers_mb",
+            "gpu_memory.uniform_buffers_mb",
+            "gpu_memory.staging_buffers_mb",
+            "gpu_memory.other_buffers_mb",
+            "gpu_memory.meshes_mb",
+            "gpu_memory.device_buffers_mb",
+            "gpu_memory.device_textures_mb",
             "cpu",
             "cpu.frames",
             "cpu.work_ms",
@@ -734,6 +1057,17 @@ mod tests {
             "cpu.phases[].mean_ms",
             "cpu.phases[].max_ms",
             "cpu.scripts",
+            "throughput",
+            "throughput.mean_ms",
+            "throughput.frames",
+            "throughput.steady_ms",
+            "throughput.hitch_frames",
+            "throughput.held_by_os",
+            "throughput.gpu_bound",
+            "throughput.gpu_bound.guess",
+            "throughput.gpu_bound.work_ms",
+            "throughput.gpu_bound.refresh_ms",
+            "throughput.gpu_bound.gpu_ms",
             "gpu",
             "gpu.mean_ms",
             "gpu.timed_frames",
@@ -754,6 +1088,7 @@ mod tests {
             "hitches.worst_ms",
             "hitches.worst_at_s",
             "hitches.worst_cause",
+            "sound",
         ];
         want.sort();
         assert_eq!(got, want);
@@ -835,6 +1170,65 @@ mod tests {
             r["gpu"]["timed_frames"]
         )));
         assert!((r["run"]["mean_ms"].as_f64().unwrap() - 2000.0 / 120.0).abs() < 1e-9);
+        // The GPU memory at exit (#1429): the line is the report's figures
+        let m = &r["gpu_memory"];
+        let f = |k: &str| m[k].as_f64().unwrap();
+        assert_eq!(
+            lines[5],
+            format!(
+                "[perf] GPU memory at exit: textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) buffers {:.1} MB (geometry {:.1} storage {:.1} uniform {:.1} staging {:.1} other {:.1}) meshes {:.1} MB device {:.1}/{:.1} MB",
+                f("textures_mb"),
+                f("scene_targets_mb"),
+                f("style_targets_mb"),
+                f("shadow_maps_mb"),
+                f("model_textures_mb"),
+                f("glyph_atlases_mb"),
+                f("buffers_mb"),
+                f("geometry_buffers_mb"),
+                f("storage_buffers_mb"),
+                f("uniform_buffers_mb"),
+                f("staging_buffers_mb"),
+                f("other_buffers_mb"),
+                f("meshes_mb"),
+                f("device_buffers_mb"),
+                f("device_textures_mb")
+            )
+        );
+        assert_eq!(
+            lines[5],
+            "[perf] GPU memory at exit: textures 113.9 MB (scene 22.9 style 0.0 shadow 64.0 model 27.0 glyph 0.0) buffers 8.6 MB (geometry 7.0 storage 0.6 uniform 1.0 staging 0.0 other 0.0) meshes 5.6 MB device 9.1/125.3 MB"
+        );
+    }
+
+    /// A run with no pass knobs has no `pass_knobs` key at all (#1429): the
+    /// compare reads its absence as the game's frame
+    #[test]
+    fn a_run_without_knobs_writes_no_knobs_key() {
+        let n = numbers();
+        let run = Run {
+            exit_after_s: None,
+            skip_s: 2.0,
+            frame_step_s: None,
+            frames: n.frames,
+            secs: n.secs,
+            mean_ms: n.mean_ms(),
+            fps: 1000.0 / n.mean_ms(),
+        };
+        let r = PerfReport::new(&n, "a.scene.toml".into(), run, Machine::default());
+        let v = serde_json::to_value(&r).unwrap();
+        assert!(v.get("pass_knobs").is_none(), "{v}");
+        assert!(v["gpu_memory"].is_object(), "{v}");
+    }
+
+    /// A device with no live totals (the web) leaves them out of the line
+    #[test]
+    fn the_memory_line_leaves_out_device_totals_it_has_not() {
+        let m = GpuMemory {
+            textures_mb: 1.0,
+            ..Default::default()
+        };
+        assert!(!m.words().contains("device"), "{}", m.words());
+        assert!(m.words().ends_with("meshes 0.0 MB"), "{}", m.words());
     }
 
     #[test]
@@ -849,12 +1243,151 @@ mod tests {
         }
         history.begin_frame_at(t0 + std::time::Duration::from_millis(60));
         let mut totals = RunTotals::default();
-        totals.add_closed(&history, 2.0);
+        totals.add_closed(&history, 2.0, |_| false);
         // Adding again adds nothing new
-        totals.add_closed(&history, 2.0);
+        totals.add_closed(&history, 2.0, |_| false);
         let cpu = totals.cpu(&[]);
         assert_eq!(cpu.frames, 4, "frames at game time 2, 3, 4 and 5");
         let render = cpu.phases.iter().find(|p| p.name == "render").unwrap();
         assert!(render.mean_ms > 3.0 && render.max_ms > 3.0, "{render:?}");
+    }
+
+    const FIFO_60: Display = Display {
+        present: Some(wgpu::PresentMode::Fifo),
+        refresh_ms: Some(1000.0 / 60.0),
+        paced: false,
+        held_by_os: false,
+        gpu_ms: None,
+    };
+    const IMMEDIATE: Display = Display {
+        present: Some(wgpu::PresentMode::Immediate),
+        refresh_ms: None,
+        paced: false,
+        held_by_os: false,
+        gpu_ms: None,
+    };
+
+    /// The totals of `n` frames after the start, `frame_ms` apart with
+    /// `work_ms` of each the player's (its render phase), and frame
+    /// `hitch` (when given) `hitch_ms` long and judged a hitch
+    fn run_of(n: u64, frame_ms: f64, work_ms: f64, hitch: Option<(u64, f64)>) -> RunTotals {
+        let mut history = FrameHistory::new(n as usize + 2);
+        let ms = |ms: f64| std::time::Duration::from_secs_f64(ms / 1000.0);
+        let mut at = web_time::Instant::now();
+        for i in 0..n {
+            history.begin_frame_at(at);
+            history.mark_at(Phase::Render, at + ms(work_ms));
+            history.game_time(10.0 + i as f64);
+            at += ms(match hitch {
+                Some((h, long)) if h == i => long,
+                _ => frame_ms,
+            });
+        }
+        history.begin_frame_at(at);
+        let mut totals = RunTotals::default();
+        let hitch_at = hitch.map(|(h, _)| h);
+        totals.add_closed(&history, 2.0, |i| Some(i) == hitch_at);
+        totals
+    }
+
+    fn throughput_of(totals: &RunTotals, display: Display) -> Throughput {
+        totals.throughput(&totals.cpu(&[]), display).unwrap()
+    }
+
+    /// #1414's first box: a run whose frames the GPU holds (unpaced, light
+    /// on the CPU, no vsync or missing the refresh) carries the mean and the
+    /// flag with the guess's inputs, the perf line's words
+    #[test]
+    fn a_gpu_bound_run_carries_its_mean_and_the_flag() {
+        let run = run_of(200, 7.0, 2.0, None);
+        let t = throughput_of(&run, IMMEDIATE);
+        assert!((t.mean_ms - 7.0).abs() < 0.01, "{t:?}");
+        assert_eq!(t.frames, 200);
+        let g = t.gpu_bound.as_ref().expect("GPU-bound");
+        assert!((g.work_ms - 2.0).abs() < 0.01, "{g:?}");
+        assert_eq!(g.refresh_ms, None);
+        assert_eq!(g.guess, "unpaced, player 2.00 ms, no vsync");
+        // Under vsync at 60 Hz, 25 ms frames miss the refresh: the GPU's
+        let t = throughput_of(&run_of(100, 25.0, 3.0, None), FIFO_60);
+        let g = t.gpu_bound.expect("GPU-bound under vsync");
+        assert_eq!(g.guess, "unpaced, player 3.00 ms, refresh 16.67 ms");
+        assert!((g.refresh_ms.unwrap() - 1000.0 / 60.0).abs() < 1e-3);
+        let v = serde_json::to_value(throughput_of(&run, IMMEDIATE)).unwrap();
+        assert!(v["gpu_bound"]["guess"].is_string(), "{v}");
+    }
+
+    /// #1414's second box: a paced, CPU-bound, refresh-held or OS-held run
+    /// has the mean and no flag
+    #[test]
+    fn a_paced_or_cpu_bound_run_has_the_mean_and_no_flag() {
+        let cpu_bound = throughput_of(&run_of(200, 7.0, 6.0, None), IMMEDIATE);
+        let paced = throughput_of(
+            &run_of(200, 7.0, 2.0, None),
+            Display {
+                paced: true,
+                ..IMMEDIATE
+            },
+        );
+        let held = throughput_of(&run_of(200, 1000.0 / 60.0, 2.0, None), FIFO_60);
+        // A window behind others under vsync: 400 ms presents with 3 ms of
+        // work in them miss the refresh, but the OS held them (#1200)
+        let hidden = throughput_of(
+            &run_of(20, 400.0, 3.0, None),
+            Display {
+                held_by_os: true,
+                ..FIFO_60
+            },
+        );
+        assert!(hidden.held_by_os);
+        // Frames held in `acquire` with the GPU busy 0.25 ms of 38: the
+        // timestamps say it wasn't the GPU (a real run on this laptop)
+        let idle_gpu = throughput_of(
+            &run_of(100, 38.0, 18.0, None),
+            Display {
+                gpu_ms: Some(0.25),
+                ..FIFO_60
+            },
+        );
+        let busy = throughput_of(
+            &run_of(100, 95.0, 44.0, None),
+            Display {
+                gpu_ms: Some(89.4),
+                ..IMMEDIATE
+            },
+        );
+        assert_eq!(busy.gpu_bound.unwrap().gpu_ms, Some(89.4f32 as f64));
+        let unseen = throughput_of(&run_of(20, 400.0, 3.0, None), FIFO_60);
+        assert!(
+            unseen.gpu_bound.is_some(),
+            "the guess alone takes it for the GPU"
+        );
+        for (what, t) in [
+            ("cpu-bound", cpu_bound),
+            ("paced", paced),
+            ("held", held),
+            ("hidden", hidden),
+            ("idle GPU", idle_gpu),
+        ] {
+            assert!(t.mean_ms > 6.9, "{what}: {t:?}");
+            assert!(t.gpu_bound.is_none(), "{what}: {t:?}");
+            let v = serde_json::to_value(&t).unwrap();
+            assert!(v["gpu_bound"].is_null(), "{what}: {v}");
+        }
+    }
+
+    /// The steady mean leaves the hitch's frame out; the mean keeps it, as
+    /// the perf line's does
+    #[test]
+    fn the_steady_mean_leaves_out_the_hitch_frames() {
+        let t = throughput_of(&run_of(100, 7.0, 2.0, Some((50, 389.0))), IMMEDIATE);
+        assert_eq!(t.hitch_frames, 1);
+        assert!(
+            (t.mean_ms - (99.0 * 7.0 + 389.0) / 100.0).abs() < 0.01,
+            "{t:?}"
+        );
+        assert!((t.steady_ms.unwrap() - 7.0).abs() < 0.01, "{t:?}");
+        // No frame yet: no throughput
+        let none = RunTotals::default();
+        assert!(none.throughput(&none.cpu(&[]), IMMEDIATE).is_none());
     }
 }

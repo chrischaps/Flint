@@ -19,6 +19,10 @@ toml = { workspace = true }
 # A `.spline.toml` is read through serde, so a mistake carries its line
 # and column (#750)
 serde = { workspace = true }
+# A water body's vertices are the ocean shader's vertex layout (#1741)
+bytemuck = { workspace = true }
+# A scene's spline that won't read is warned about (`scene_sweep`, #1651)
+tracing = { workspace = true }
 
 [lints]
 workspace = true

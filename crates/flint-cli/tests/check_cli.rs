@@ -3,8 +3,8 @@
 //! - `flint check <dir>` lists every problem in one run, as text grouped by
 //!   file and as one JSON document, with a non-zero exit: a scene that does
 //!   not parse, an unknown archetype, an unknown component, a `joint.parent`
-//!   that names no entity, a missing model (with the paths tried), a file a
-//!   script names that isn't there, a constraint the scene breaks and a
+//!   that names no entity, a missing model (with the paths tried), a sound a
+//!   script names that no scene finds (#975), a constraint the scene breaks and a
 //!   constraint whose query does not parse. The same project with those
 //!   mended exits 0.
 //! - `flint validate` on a project with no constraint files still loads and
@@ -232,7 +232,7 @@ fn every_problem_of_a_project_is_listed_in_one_run() {
         "warning[constraint] entity 'lantern': Lamp 'lantern' is too bright (constraint `lamps_are_not_blinding`)",
         "error[toml-parse]: TOML parse error at line 4",
         "error[bad-constraint] field 'query': constraint `lit_props_have_a_place`: `entities where archetype == 'prop' and lamp.brightness > 0` can't be evaluated",
-        "error[missing-file]: a string in this script names `audio/creak.ogg`",
+        "error[missing-file]: a string in this script names the sound `audio/creak.ogg`, which no scene finds",
     ] {
         assert!(out.contains(line), "no `{line}` in\n{out}");
     }
@@ -240,6 +240,12 @@ fn every_problem_of_a_project_is_listed_in_one_run() {
     assert!(out.contains("      hint: did you mean `prop`?"), "{out}");
     assert!(
         out.contains("      tried:\n        scenes/models/boat.glb\n        scenes/models/boat.gltf\n        models/boat.glb\n        models/boat.gltf\n"),
+        "{out}"
+    );
+    // and for the script's sound: the player's search from the scene's
+    // folder (#975), not every asset folder from the script's
+    assert!(
+        out.contains("      tried:\n        scenes/audio/creak.ogg\n        scenes/audio/audio/creak.ogg\n        audio/creak.ogg\n        audio/audio/creak.ogg\n"),
         "{out}"
     );
     assert!(
@@ -352,7 +358,9 @@ fn the_same_list_is_one_json_document() {
         .iter()
         .map(|p| p.as_str().unwrap())
         .collect();
-    assert_eq!(tried[0], "scripts/audio/creak.ogg");
+    // The sound is looked for as the player looks: from the scene's folder
+    // up (#975), so the first path is the scene's, not the script's
+    assert_eq!(tried[0], "scenes/audio/creak.ogg");
     assert!(tried.contains(&"audio/creak.ogg"), "{tried:?}");
 
     let broken = diagnostic(&doc, "constraint", Some("lantern"));
@@ -393,6 +401,94 @@ fn a_clean_project_exits_zero() {
         "{}",
         stdout(&o)
     );
+}
+
+/// `--load-report` times the check's own passes (#1402): a row for each
+/// pass that ran, rows and the unnamed time adding to the whole, the
+/// slowest scenes and scripts by name; the findings are the same as
+/// without it, and without it there is no `load`.
+#[test]
+fn the_load_report_times_the_checks_own_passes() {
+    let dir = clean("load_report");
+    std::fs::write(
+        dir.join("scenes/quay.scene.toml"),
+        "[scene]\nname = \"Quay\"\n\n[entities.post]\narchetype = \"prop\"\n",
+    )
+    .unwrap();
+
+    let plain = json(&flint(&dir, &["check", "--json"]));
+    assert!(plain.get("load").is_none(), "{plain}");
+
+    let o = flint(&dir, &["check", "--json", "--load-report"]);
+    assert_eq!(o.status.code(), Some(0), "{}{}", stdout(&o), stderr(&o));
+    let doc = json(&o);
+    assert_eq!(doc["diagnostics"], plain["diagnostics"]);
+    let load = &doc["load"];
+    assert_eq!(load["kind"], "check", "{load}");
+    let row = |pass: &str| {
+        load["passes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["pass"] == pass)
+            .unwrap_or_else(|| panic!("no `{pass}` row: {load}"))
+            .clone()
+    };
+    // A scene a span, for each pass a scene makes
+    for pass in ["parse + diagnose", "scene build", "assets", "constraints"] {
+        assert_eq!(row(pass)["count"], 2, "{pass}: {load}");
+    }
+    for pass in [
+        "project",
+        "schemas",
+        "references",
+        "script search",
+        "scripts",
+    ] {
+        row(pass);
+    }
+    let total = load["total_ms"].as_f64().unwrap();
+    let named: f64 = load["passes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["ms"].as_f64().unwrap())
+        .sum();
+    let unnamed = load["unnamed_ms"].as_f64().unwrap();
+    assert!(
+        total > 0.0 && (named + unnamed - total).abs() < 0.01,
+        "{load}"
+    );
+
+    let names = |key: &str| -> Vec<String> {
+        load[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let mut scenes = names("slowest_scenes");
+    scenes.sort();
+    assert_eq!(scenes, ["scenes/dock.scene.toml", "scenes/quay.scene.toml"]);
+    assert_eq!(names("slowest_scripts"), ["scripts/sign.rhai"]);
+
+    // The text is the report, then the table
+    let o = flint(&dir, &["check", "--load-report"]);
+    let text = stdout(&o);
+    assert!(
+        text.starts_with("checked 2 scenes and 4 files: no problems\n\ncheck .: "),
+        "{text}"
+    );
+    for line in [
+        "  pass ",
+        "  parse + diagnose ",
+        "  not named ",
+        "  slowest scenes: ",
+    ] {
+        assert!(text.contains(line), "no `{line}`:\n{text}");
+    }
+    assert!(text.contains("ms  scripts/sign.rhai"), "{text}");
 }
 
 /// A UI document with a bad `type` is an error naming the file and the
@@ -717,6 +813,106 @@ fn bundle_and_check_report_the_same_references() {
     let dir = clean("bundle_clean");
     let packed = flint(&dir, &["bundle", ".", "--dry-run"]);
     assert_eq!(packed.status.code(), Some(0), "{}", stderr(&packed));
+}
+
+/// #1680: which fields name a file is the schemas' to say (`kind =
+/// "files"`), so a component the engine never heard of is held to the
+/// project's search as a terrain's maps are: each miss once, with the paths
+/// tried, at any depth, in `check` and `bundle` alike. The scene's
+/// `missing-asset` and the bare-string pass's `missing-file` both said it
+/// before, unless the component was on a list in the check.
+#[test]
+fn a_file_field_of_any_schema_is_asked_of_the_search_and_said_once() {
+    let quilt = "[component.quilt]\n\n[component.quilt.fields]\n\
+         cloth = { type = \"asset\", kind = \"files\" }\n\
+         patches = { type = \"array\", element = { type = \"table\", \
+         fields = { image = { type = \"asset\", kind = \"files\" } } } }\n\
+         trim = { type = \"table\", fields = { \
+         image = { type = \"asset\", kind = \"files\" } } }\n";
+    let scene = "[scene]\nname = \"Dock\"\n\n\
+         [entities.bed.quilt]\ncloth = \"linen.png\"\n\
+         patches = [{ image = \"art/patch.png\" }, { image = \"art/torn.png\" }]\n\
+         trim = { image = \"lace.png\" }\n\n\
+         [entities.cot.quilt]\ncloth = \"linen.png\"\n\n\
+         [prefabs.spare]\ntemplate = \"spare\"\nprefix = \"spare\"\n";
+    let dir = project(
+        "file_fields",
+        &[
+            ("schemas/components/quilt.toml", quilt),
+            ("scenes/dock.scene.toml", scene),
+            ("art/patch.png", ""),
+            // Where no loader looks for a file named from a scene: the
+            // bare-string pass finds both, the search neither
+            ("textures/lace.png", ""),
+            ("terrain/linen.png", ""),
+            (
+                "prefabs/spare.prefab.toml",
+                "[prefab]\nname = \"spare\"\n\n\
+                 [entities.roll.quilt]\ncloth = \"lace.png\"\n",
+            ),
+        ],
+    );
+    let misses = |doc: &serde_json::Value| {
+        let mut found: Vec<(String, String, String)> = doc["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                let text = |key: &str| d[key].as_str().unwrap_or_default().to_string();
+                (text("code"), text("entity"), text("field"))
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let miss = |entity: &str, field: &str| {
+        (
+            "missing-asset".to_string(),
+            entity.to_string(),
+            field.to_string(),
+        )
+    };
+    let doc = json(&flint(&dir, &["check", "--json"]));
+    assert_eq!(
+        misses(&doc),
+        [
+            miss("bed", "cloth"),
+            miss("bed", "patches[1].image"),
+            miss("bed", "trim.image"),
+            // An instance is asked by the scene pass alone, which keeps its word
+            miss("spare_roll", "cloth"),
+        ],
+        "{doc:#}"
+    );
+    let cloth = diagnostic(&doc, "missing-asset", Some("bed"));
+    assert_eq!(
+        cloth["message"],
+        "file `linen.png` is not found (also named by 'cot')"
+    );
+    assert_eq!(
+        cloth["tried"],
+        serde_json::json!(["scenes/linen.png", "linen.png"])
+    );
+
+    // A bundle's check names the same ones: the prefab's instance is the
+    // schema pass's, which a bundle doesn't run
+    let packed = flint(&dir, &["bundle", ".", "--dry-run"]);
+    assert_eq!(packed.status.code(), Some(1), "{}", stdout(&packed));
+    let said = missing_lines(&stderr(&packed));
+    assert_eq!(said.len(), 3, "{said:#?}");
+    assert!(
+        said.iter().all(|l| l.starts_with("error[missing-asset]")),
+        "{said:#?}"
+    );
+
+    // The files there, both pass
+    for file in ["linen.png", "lace.png", "art/torn.png"] {
+        std::fs::write(dir.join(file), "").unwrap();
+    }
+    let o = flint(&dir, &["check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stdout(&o));
+    let o = flint(&dir, &["bundle", ".", "--dry-run"]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
 }
 
 /// #1060: a project's `[project.diagnostics] allow` reaches the bundle's

@@ -1,0 +1,31 @@
+# Watercolor over Kuwahara (#1973): the two chain, HDR brush pools then
+# display-stage paint, which was the kuwahara package's list's
+# (`kuwahara-with-rig`), its golden moved byte for byte. It runs only in a
+# build with watercolor, Kuwahara and the rig (the props bench's YBot).
+#
+#   cargo run --bin flint -- goldens packages/watercolor/goldens/watercolor-with-kuwahara.goldens.toml
+
+[suite]
+name = "watercolor-with-kuwahara"
+package = "watercolor"
+# Kuwahara under the paint, and the props bench's skinned YBot
+with = ["kuwahara", "rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# Over Kuwahara: the two chain (HDR brush pools, then display-stage paint)
+[[case]]
+name = "watercolor-kuwahara"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "kuwahara:radius=4", "--style", "watercolor:layers=3"]
+tolerance = { level = 8, share = 0.005, mean = 0.3 }

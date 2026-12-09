@@ -1,0 +1,50 @@
+# The pencil package's goldens (#1980, ADR 0143): cases that were the sprite package's list's,
+# their goldens moved byte for byte. A case is the package's when it draws
+# pencil: by a scene's `[post_process.styles.pencil]`, a `pencil_style`
+# component or a `style_mask` naming pencil (a prefab override's too), its
+# own `--style pencil`, or a look the package ships (`--look graphite`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scene draws billboard sprites, the sprite package's, so the list
+# runs only in a build with both. The scene is this folder's: only these
+# cases load it.
+#
+#   cargo run --bin flint -- goldens packages/pencil/goldens/pencil-with-sprite.goldens.toml
+
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
+[suite]
+name = "pencil-with-sprite"
+package = "pencil"
+with = ["sprite", "ascii"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A styled billboard is masked (#1011): the middle wisp asks for ASCII, so
+# the mask draws its quad cut out by the same alpha the scene cut it by,
+# and only the wisp's shape turns to glyphs, over a pencil stone. The plain
+# wisp in front cuts through it by its depth. Before, the mask walked no
+# billboard and the wisp stayed a sprite. The mask, at 1x and 4x, then the
+# picture
+[[case]]
+name = "style-mask-billboard"
+scene = "packages/pencil/goldens/scenes/style_mask_billboard.scene.toml"
+args = ["--no-grid", "--debug-mode", "style"]
+
+[[case]]
+name = "style-mask-billboard-msaa4"
+scene = "packages/pencil/goldens/scenes/style_mask_billboard.scene.toml"
+args = ["--no-grid", "--debug-mode", "style", "--msaa", "4"]
+
+[[case]]
+name = "style-billboard-ascii"
+scene = "packages/pencil/goldens/scenes/style_mask_billboard.scene.toml"
+args = ["--no-grid"]

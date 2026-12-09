@@ -1,0 +1,42 @@
+# The pencil package's goldens (#1980, ADR 0143): cases that were the grass package's list's,
+# their goldens moved byte for byte. A case is the package's when it draws
+# pencil: by a scene's `[post_process.styles.pencil]`, a `pencil_style`
+# component or a `style_mask` naming pencil (a prefab override's too), its
+# own `--style pencil`, or a look the package ships (`--look graphite`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scene grows a meadow (a `grass_ground`), which is the grass
+# package's, so the list runs only in a build with both.
+#
+#   cargo run --bin flint -- goldens packages/pencil/goldens/pencil-with-grass.goldens.toml
+
+[suite]
+name = "pencil-with-grass"
+package = "pencil"
+with = ["grass"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# A meadow under rotoscope (#883): grass at density 40 out to 70 m, every
+# blade a depth step against the ground behind it. clutter = 1 (the look's)
+# fades a line where the lines round it already cover most of a disc, near
+# and wide, so the meadow is a sheet with its near edge and its horizon
+# line, and the bench, barrel, crate and lantern keep their outlines
+[[case]]
+name = "look-rotoscope-meadow"
+scene = "tests/fixtures/scenes/pencil_meadow.scene.toml"
+args = ["--no-grid", "--look", "rotoscope"]
+
+# The same with clutter off: the band #883 was filed for, every blade inked
+# and merged into one black fill from the near edge to the horizon
+[[case]]
+name = "look-rotoscope-meadow-clutter-off"
+scene = "tests/fixtures/scenes/pencil_meadow.scene.toml"
+args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:clutter=0"]

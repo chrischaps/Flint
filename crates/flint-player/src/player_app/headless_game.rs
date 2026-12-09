@@ -73,12 +73,21 @@ const fn noted(command: &'static str, why: &'static str) -> Skipped {
 pub const PRESENTATION_ONLY: &[Skipped] = &[
     quiet("play_sound"),
     quiet("play_sound_at"),
+    quiet("play_sound_on"),
+    quiet("set_sound_position"),
     quiet("stop_sound"),
+    quiet("stop_sounds"),
+    quiet("stop_sound_group"),
     quiet("set_sound_volume"),
+    quiet("set_sound_pitch"),
     quiet("set_bus_volume"),
     quiet("set_user_bus_volume"),
     quiet("set_bus_lowpass"),
+    quiet("set_bus_reverb"),
+    quiet("set_bus_echo"),
     quiet("set_audio_lowpass"),
+    quiet("play_audio"),
+    quiet("stop_audio"),
     quiet("set_touch_controls"),
     quiet("set_cursor_captured"),
     quiet("rumble"),
@@ -114,6 +123,7 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     noted("apply_force", "physics doesn't step in a capture"),
     noted("apply_torque_impulse", "physics doesn't step in a capture"),
     noted("apply_torque", "physics doesn't step in a capture"),
+    noted("set_gravity", "physics doesn't step in a capture"),
 ];
 
 /// What a capture asks of its scene's subsystems (#1252), handed to each
@@ -299,6 +309,15 @@ impl HeadlessGame {
         );
     }
 
+    /// The ground the capture's bind made (#1623: the terrain package's
+    /// scene binder hands it back), kept as the player keeps it (#1731), so
+    /// the terrain's subsystem gives the scripts the ground and
+    /// `terrain_height` reads what the player reads. Call it before
+    /// [`start_subsystems`](Self::start_subsystems), which builds them.
+    pub fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
+        self.core.keep_scene_ground(ground);
+    }
+
     /// The run's resources (ADR 0137 decision 2): what a package's render
     /// part reads and leaves for its subsystem (living's props, the
     /// capture's wooze field, #1558).
@@ -439,24 +458,28 @@ impl HeadlessGame {
         core.script
             .set_current_scene(&core.scene_path, &core.project);
         core.script.set_screen_size(screen.0, screen.1);
-        let _scope =
-            core.script
-                .state_scope(&mut core.state_machine, &mut core.store, &core.resources);
-        if let Err(e) = core.script.initialize(&mut core.world) {
-            tracing::warn!("Script init failed: {e:?}");
+        {
+            let _scope =
+                core.script
+                    .state_scope(&mut core.state_machine, &mut core.store, &core.resources);
+            if let Err(e) = core.script.initialize(&mut core.world) {
+                tracing::warn!("Script init failed: {e:?}");
+            }
         }
+        // As at the player's entry: a script's `set_player` (#1667)
+        core.settle_player();
     }
 
     /// The particles the scripts' commands reach, to load and step: the
     /// particles package's system, through the kernel's point (#1622);
     /// `None` in a run without the package. Until
     /// [`Self::set_particles_drawn`], what scripts emit is dropped with a note.
-    pub fn particles(&self) -> Option<&dyn flint_render::ParticleSource> {
+    pub fn particles(&self) -> Option<&dyn flint_package::particles::ParticleSource> {
         let point = crate::packages::registry().point::<flint_package::particles::Particles>()?;
         (point.of)(&self.core.resources)
     }
 
-    pub fn particles_mut(&mut self) -> Option<&mut dyn flint_render::ParticleSource> {
+    pub fn particles_mut(&mut self) -> Option<&mut dyn flint_package::particles::ParticleSource> {
         super::frame::particles_mut(&mut self.core.resources)
     }
 
@@ -465,7 +488,7 @@ impl HeadlessGame {
         &mut self,
     ) -> (
         &mut FlintWorld,
-        Option<&mut dyn flint_render::ParticleSource>,
+        Option<&mut dyn flint_package::particles::ParticleSource>,
     ) {
         (
             &mut self.core.world,
@@ -708,7 +731,9 @@ impl FrameHost for CaptureFrame<'_> {
                 renderer.set_lod_settings(s);
                 s = renderer.lod_settings();
                 // The quality keys they are (#1149), for get_quality()
-                game.core.script.set_quality_state(*renderer.quality());
+                game.core
+                    .script
+                    .set_quality_state(renderer.quality().clone());
             }
             game.core
                 .script

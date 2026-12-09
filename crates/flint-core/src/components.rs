@@ -4,7 +4,9 @@
 //! A feature crate owns the names of its own components (#754, #1330):
 //! `flint_geometry::components` (ocean, water body, splines),
 //! `flint_wooze::components` (shallow wooze), `flint_living::components`
-//! (living props) and `flint_music::components` (the music session), so
+//! (living props), `flint_music::components` (the music session) and
+//! `flint_sprite::components` (sprites, 2D text and their anchors, fills and
+//! parallax; #1852), so
 //! adding one rebuilds that crate's readers, not the engine. A player built
 //! without living props or music writes the names it says so by itself
 //! (`flint-player`'s `missing_features.rs`).
@@ -19,7 +21,6 @@ pub const MATERIAL: &str = "material";
 pub const MATERIAL_OVERRIDES: &str = "material_overrides";
 pub const MODEL: &str = "model";
 pub const BOUNDS: &str = "bounds";
-pub const SPRITE: &str = "sprite";
 pub const LIGHT: &str = "light";
 /// `visibility { visible = false }` keeps an entity and its descendants out of
 /// every draw, shadow, light and ray target (#628). See `FlintWorld::hidden_entities`.
@@ -36,14 +37,14 @@ pub const INTERACTABLE: &str = "interactable";
 // --- Animation ---
 pub const ANIMATOR: &str = "animator";
 pub const SKELETON: &str = "skeleton";
-pub const SPRITE_ANIMATOR: &str = "sprite_animator";
 pub const IK_TWO_BONE: &str = "ik_two_bone";
 
 // --- Physics ---
-pub const RIGIDBODY: &str = "rigidbody";
-pub const COLLIDER: &str = "collider";
+// `rigidbody` and `collider` are `flint_physics::components`', and
+// `character_controller` is `flint_first_person::components`' (#1688): the
+// kernel names none of them. `joint` stays while flint-script's
+// `set_joint_target` and `get_joint_target` read it.
 pub const JOINT: &str = "joint";
-pub const CHARACTER_CONTROLLER: &str = "character_controller";
 
 // --- Audio ---
 pub const AUDIO_SOURCE: &str = "audio_source";
@@ -53,8 +54,8 @@ pub const AUDIO_TRIGGER: &str = "audio_trigger";
 pub const PARTICLE_EMITTER: &str = "particle_emitter";
 pub const PARTICLE_EFFECT: &str = "particle_effect";
 
-// --- Terrain ---
-pub const TERRAIN: &str = "terrain";
+// --- Grass ---
+// `terrain` is `flint_terrain::components`' (#1680): the kernel names it nowhere.
 /// Compute grass on a game's own ground: a mask over a rectangle (ADR 0089).
 pub const GRASS_GROUND: &str = "grass_ground";
 
@@ -63,9 +64,3 @@ pub const BONE_PROBE: &str = "bone_probe";
 
 // --- Procedural sky ---
 pub const SKY: &str = "sky";
-
-// --- UI ---
-pub const SCREEN_ANCHOR: &str = "screen_anchor";
-pub const UI_TEXT: &str = "ui_text";
-pub const UI_FILL: &str = "ui_fill";
-pub const PARALLAX: &str = "parallax";

@@ -4,7 +4,7 @@
 //!
 //! - [`PACKAGE`]: what a launcher lists. It registers the living subsystem's
 //!   builder ([`subsystem::LivingSubsystem`]: the wooze field and its clock,
-//!   the shading boil, shallow wooze, woozy grass, the hand tuning and the
+//!   the shading boil, shallow wooze, the field's beat at the viewer, the hand tuning and the
 //!   A/B), its policy name, script modules and debug keys, the props as a
 //!   run resource, the scene settle of `[living]` / `[wooze]`, and its step
 //!   of procgen's load (the props, [`props::resolve`]). With the debug HUD
@@ -25,7 +25,6 @@ pub mod tuning;
 use flint_core::package::InUse;
 use flint_ecs::FlintWorld;
 use flint_package::{Package, Registry, SceneCtx, Subsystem};
-use flint_render::GrassConfig;
 
 /// A game state pauses the grove's clock by `living: "pause"` (#727). The
 /// kernel keeps the name in a build without the package, so a state that
@@ -144,7 +143,7 @@ impl Package for Living {
             .run_resources(|resources| {
                 resources.insert(crate::LivingProps::default());
             })
-            .settle_scene(flint_procgen::settle_scene);
+            .settle_scene(crate::settle_scene);
         // The props take their `living_prop` entities' names off procgen's
         // plain path at a scene's load (procgen's load steps, #1557): the
         // procgen package registers first, as living `[requires]` it
@@ -191,8 +190,9 @@ fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 /// The Living Props panel, for a scene with any `living_prop` entity
 /// (#218). The subsystem's drain mirrors the grove into it.
 #[cfg(feature = "debug-hud")]
-fn living_panel(world: &FlintWorld) -> Option<Box<dyn flint_debug_ui::DebugPanel>> {
-    (!world
+fn living_panel(scene: &flint_debug_ui::PanelScene) -> Option<Box<dyn flint_debug_ui::DebugPanel>> {
+    (!scene
+        .world
         .entities_with_component(crate::components::LIVING_PROP)
         .is_empty())
     .then(|| Box::new(crate::panel::LivingPropsDebugPanel::new()) as Box<_>)
@@ -201,16 +201,13 @@ fn living_panel(world: &FlintWorld) -> Option<Box<dyn flint_debug_ui::DebugPanel
 /// What a scene that uses living props hears in a project that leaves the
 /// package out: the line to add to `[packages]`.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
-    let grass = ctx.renderer.as_deref().and_then(|r| r.grass_config());
-    left_out_line(ctx.packages?, ctx.world, ctx.tables, grass)
+    left_out_line(ctx.packages?, ctx.world, ctx.tables)
 }
 
 /// What of living props a scene uses, in the order the line names them.
-pub fn uses(
-    world: &FlintWorld,
-    tables: &toml::Table,
-    grass: Option<&GrassConfig>,
-) -> Vec<&'static str> {
+/// Woozy grass is the grass package's to name (#1742): it sways on the
+/// field's beat only where living runs.
+pub fn uses(world: &FlintWorld, tables: &toml::Table) -> Vec<&'static str> {
     let has = |name: &str| !world.entities_with_component(name).is_empty();
     let mut uses = Vec::new();
     if has(crate::components::LIVING_PROP) {
@@ -225,19 +222,11 @@ pub fn uses(
     if has(flint_wooze::components::SHALLOW_WOOZE) {
         uses.push("shallow_wooze meshes");
     }
-    if grass.and_then(GrassConfig::wooze_comb).is_some() {
-        uses.push("woozy grass");
-    }
     uses
 }
 
 /// `flint_package::left_out_line` of living props: what [`uses`] finds
 /// stands still.
-pub fn left_out_line(
-    in_use: &InUse,
-    world: &FlintWorld,
-    tables: &toml::Table,
-    grass: Option<&GrassConfig>,
-) -> Option<String> {
-    flint_package::left_out_line(in_use, "living", &uses(world, tables, grass), "stand still")
+pub fn left_out_line(in_use: &InUse, world: &FlintWorld, tables: &toml::Table) -> Option<String> {
+    flint_package::left_out_line(in_use, "living", &uses(world, tables), "stand still")
 }

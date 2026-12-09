@@ -113,13 +113,15 @@ fn package_list(engine: &Path) {
     for m in manifests.iter().filter(|m| ours(m)) {
         writeln!(
             out,
-            "    crate::packages::Without {{ package: {:?}, components: {}, scene_tables: {}, archetypes: {}, does: {:?}, policies: {} }},",
+            "    crate::packages::Without {{ package: {:?}, components: {}, scene_tables: {}, archetypes: {}, fields: {}, does: {:?}, policies: {}, looks: {} }},",
             m.name,
             list(&m.components),
             list(&m.scene_tables),
             list(&m.archetypes),
+            list(&m.fields),
             m.does,
             list(&m.policies),
+            list(&m.looks),
         )
         .unwrap();
     }
@@ -158,9 +160,28 @@ fn main() {
         .unwrap_or_default();
     package_dirs.retain(|(name, d)| d.is_dir() && built(name));
     package_dirs.sort();
+    // Then each package's part with another this build has too (#1863:
+    // `packages/<name>/schemas/with/<other>`, the resolver's
+    // `with_parts`), after every package's own, under `<name>+<other>`, so
+    // a launcher that leaves out either loads none of it
+    let mut parts: Vec<(String, PathBuf)> = Vec::new();
+    for (name, dir) in &package_dirs {
+        let mut found: Vec<PathBuf> = std::fs::read_dir(dir.join("with"))
+            .map(|rd| rd.filter_map(|e| Some(e.ok()?.path())).collect())
+            .unwrap_or_default();
+        found.retain(|p| p.is_dir());
+        found.sort();
+        for part in found {
+            let other = part.file_name().unwrap().to_string_lossy().into_owned();
+            if package_dirs.iter().any(|(n, _)| *n == other) {
+                parts.push((format!("{name}+{other}"), part));
+            }
+        }
+    }
     let roots: Vec<(String, PathBuf)> =
         std::iter::once(("engine".to_string(), engine.join("schemas")))
             .chain(package_dirs)
+            .chain(parts)
             .collect();
     let mut out = String::new();
     for kind in ["components", "archetypes", "scene"] {

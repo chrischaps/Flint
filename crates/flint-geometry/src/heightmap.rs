@@ -106,8 +106,119 @@ impl Heightmap {
         self.heights = heights;
     }
 
-    fn get(&self, x: u32, z: u32) -> f32 {
+    /// The sample at column `x`, row `z`.
+    pub fn get(&self, x: u32, z: u32) -> f32 {
         self.heights[(z * self.width + x) as usize]
+    }
+}
+
+/// The samples just outside a tile's heightmap (#1888): one ring, its
+/// neighbours' in the range it was cut from, or its own edge's again where
+/// the range ends. What lets a tile's edge vertices take the normal the
+/// whole range has there, so two tiles that share an edge shade it alike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeightRing {
+    /// Column -1, rows -1 ..= depth: `depth + 2` samples.
+    pub minus_x: Vec<f32>,
+    /// Column `width`, rows -1 ..= depth: `depth + 2` samples.
+    pub plus_x: Vec<f32>,
+    /// Row -1, columns 0 .. width: `width` samples.
+    pub minus_z: Vec<f32>,
+    /// Row `depth`, columns 0 .. width: `width` samples.
+    pub plus_z: Vec<f32>,
+}
+
+impl HeightRing {
+    /// A ring of `heightmap`'s own edge again on every side: what a tile at
+    /// a range's border has beyond it, and what [`Heightmap::compute_normal`]
+    /// reads there by clamping.
+    pub fn of_edges(heightmap: &Heightmap) -> Self {
+        let (w, d) = (heightmap.width as i64, heightmap.depth as i64);
+        let at = |c: i64, r: i64| heightmap.get(c.clamp(0, w - 1) as u32, r.clamp(0, d - 1) as u32);
+        Self {
+            minus_x: (-1..=d).map(|r| at(0, r)).collect(),
+            plus_x: (-1..=d).map(|r| at(w - 1, r)).collect(),
+            minus_z: (0..w).map(|c| at(c, 0)).collect(),
+            plus_z: (0..w).map(|c| at(c, d - 1)).collect(),
+        }
+    }
+
+    /// Whether it fits a `width` x `depth` heightmap.
+    pub fn fits(&self, width: u32, depth: u32) -> bool {
+        let (w, d) = (width as usize, depth as usize);
+        self.minus_x.len() == d + 2
+            && self.plus_x.len() == d + 2
+            && self.minus_z.len() == w
+            && self.plus_z.len() == w
+    }
+}
+
+impl Heightmap {
+    /// The sample at column `c`, row `r`, either of which may be one step
+    /// outside the map (-1, or `width` / `depth`), where `ring` answers.
+    /// Further out is held at the ring.
+    fn ringed(&self, ring: &HeightRing, c: i64, r: i64) -> f32 {
+        let (w, d) = (self.width as i64, self.depth as i64);
+        let (c, r) = (c.clamp(-1, w), r.clamp(-1, d));
+        if c == -1 {
+            ring.minus_x[(r + 1) as usize]
+        } else if c == w {
+            ring.plus_x[(r + 1) as usize]
+        } else if r == -1 {
+            ring.minus_z[c as usize]
+        } else if r == d {
+            ring.plus_z[c as usize]
+        } else {
+            self.get(c as u32, r as u32)
+        }
+    }
+
+    /// Bilinear between columns `c`, `c + 1` and rows `r`, `r + 1`, `tx`
+    /// and `tz` of the way (each in [0, 1)), as [`sample`](Self::sample)
+    /// blends them.
+    fn ringed_bilinear(&self, ring: &HeightRing, c: i64, tx: f32, r: i64, tz: f32) -> f32 {
+        let h00 = self.ringed(ring, c, r);
+        let h10 = self.ringed(ring, c + 1, r);
+        let h01 = self.ringed(ring, c, r + 1);
+        let h11 = self.ringed(ring, c + 1, r + 1);
+        let h0 = h00 * (1.0 - tx) + h10 * tx;
+        let h1 = h01 * (1.0 - tx) + h11 * tx;
+        h0 * (1.0 - tz) + h1 * tz
+    }
+
+    /// The surface normal at (u, v) of a tile with `ring` around it
+    /// (#1888): central differences one sample either way, read from the
+    /// ring past the edge. The offsets are whole samples from the point, so
+    /// two tiles that share an edge read the same samples at the same
+    /// weights there and agree to the bit. A one-terrain scene keeps
+    /// [`compute_normal`](Self::compute_normal).
+    #[allow(clippy::too_many_arguments)]
+    pub fn ringed_normal(
+        &self,
+        ring: &HeightRing,
+        u: f32,
+        v: f32,
+        world_width: f32,
+        world_depth: f32,
+        height_scale: f32,
+    ) -> [f32; 3] {
+        let split = |t: f32, n: u32| -> (i64, f32) {
+            let f = t.clamp(0.0, 1.0) * (n - 1) as f32;
+            let i = f.floor();
+            (i as i64, f - i)
+        };
+        let (c, tx) = split(u, self.width);
+        let (r, tz) = split(v, self.depth);
+        let at =
+            |dc: i64, dr: i64| self.ringed_bilinear(ring, c + dc, tx, r + dr, tz) * height_scale;
+        let (h_left, h_right) = (at(-1, 0), at(1, 0));
+        let (h_down, h_up) = (at(0, -1), at(0, 1));
+        let step_x = world_width / (self.width - 1) as f32;
+        let step_z = world_depth / (self.depth - 1) as f32;
+        let dx = (h_right - h_left) / (2.0 * step_x);
+        let dz = (h_up - h_down) / (2.0 * step_z);
+        let len = (dx * dx + 1.0 + dz * dz).sqrt();
+        [-dx / len, 1.0 / len, -dz / len]
     }
 }
 

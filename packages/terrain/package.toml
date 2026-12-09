@@ -4,6 +4,10 @@
 # under it, and `terrain_height` for scripts. A standard package: on unless
 # a game writes `terrain = false`.
 #
+# Its grass is the grass package's part with it (#1863): the component's
+# `grass.*` fields, the recipe's `[grass]` (carried here unread) and the
+# live keys come from `packages/grass`.
+#
 # Its crate is in this folder: crates/flint-terrain. Without a feature it is
 # the heights, the bake and the spec (what physics' tests and procgen's
 # `terrain_v1` read); `render` builds a scene's terrain into a renderer;
@@ -38,6 +42,10 @@ crates = ["flint-terrain"]
 components = ["terrain"]
 archetypes = ["terrain"]
 script_modules = ["terrain"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "terrain_height", "terrain_live_fields", "terrain_normal", "terrain_slope", "terrain_surface"
+]
 commands = ["terrain-edit"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a

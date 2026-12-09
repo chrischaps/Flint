@@ -1,9 +1,10 @@
 //! A terrain made from its recipe at load (#1697).
 //!
 //! A `terrain` component may name its `.terrain.toml` (`spec`). The recipe
-//! is then the terrain's source: its `[geometry]`, `[textures]` and
-//! `[grass]` are the terrain's settings (a key written on the component
-//! wins: [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), and its
+//! is then the terrain's source: its `[geometry]` and `[textures]` are the
+//! terrain's settings (a key written on the component wins:
+//! [`TerrainConfig::from_spec`], [`TerrainConfig::over`]), its `[grass]`
+//! the grass package's to read (#1863), and its
 //! height layers and splat rules are baked through [`bake`](crate::bake)
 //! into the two maps the scene used to name as PNGs.
 //!
@@ -24,7 +25,7 @@
 
 use crate::bake::{height_samples, TerrainMaps};
 use crate::spec::{SpecIssue, TerrainSpec};
-use crate::{GrassConfig, Heightmap, HeightmapFiles, TerrainConfig};
+use crate::{Heightmap, HeightmapFiles, TerrainConfig};
 use flint_core::project::Project;
 use flint_core::ContentHash;
 use std::path::{Path, PathBuf};
@@ -369,6 +370,54 @@ pub enum SplatMap {
     File(String),
     /// Its recipe's bake.
     Baked(Arc<TerrainMaps>),
+    /// A tile's window of its range's bake (#1888).
+    Cut(Arc<flint_geometry::ground::SplatWeights>),
+}
+
+impl SplatMap {
+    /// Its layer weights with no GPU (#1819): the bake's bytes, or the
+    /// file's, found as the renderer finds it and decoded to RGBA8 (an
+    /// image with no alpha reads 255 there, as the texture does). `Err`
+    /// says why a file didn't read; `Ok(None)`: there is no splat map.
+    pub fn weights(
+        &self,
+        project: &Project,
+        scene_dir: &Path,
+    ) -> Result<Option<flint_geometry::ground::SplatWeights>, String> {
+        use flint_geometry::ground::SplatWeights;
+        match self {
+            SplatMap::None => Ok(None),
+            SplatMap::File(name) if name.is_empty() => Ok(None),
+            SplatMap::Baked(maps) => Ok(SplatWeights::new(
+                maps.resolution,
+                maps.resolution,
+                maps.splat.clone(),
+            )),
+            SplatMap::Cut(window) => Ok(Some((**window).clone())),
+            SplatMap::File(name) => {
+                let path = project
+                    .resolve(flint_core::project::AssetKind::Files, name, scene_dir)
+                    .map_err(|not_found| not_found.to_string())?;
+                let bytes =
+                    flint_core::vfs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
+                match image::ImageFormat::from_path(&path) {
+                    Ok(format) => reader.set_format(format),
+                    Err(_) => {
+                        reader = reader
+                            .with_guessed_format()
+                            .map_err(|e| format!("{}: {e}", path.display()))?
+                    }
+                }
+                let rgba = reader
+                    .decode()
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+                    .to_rgba8();
+                let (w, h) = rgba.dimensions();
+                Ok(SplatWeights::new(w, h, rgba.into_raw()))
+            }
+        }
+    }
 }
 
 /// A terrain's settings and maps, from its component over its recipe: all
@@ -376,11 +425,27 @@ pub enum SplatMap {
 #[derive(Debug, Clone)]
 pub struct MadeTerrain {
     pub config: TerrainConfig,
-    pub grass: GrassConfig,
     pub heightmap: Heightmap,
     pub splat: SplatMap,
     /// The recipe it was made from, when it names one.
     pub recipe: Option<Recipe>,
+    /// Its place in its range, when it is a tile of one (#1888).
+    pub tile: Option<crate::tile::MadeTile>,
+}
+
+impl MadeTerrain {
+    /// Where it stands: the entity's transform's position, plus a tile's
+    /// offset from its range's corner (#1888).
+    pub fn position(&self, transform: [f32; 3]) -> [f32; 3] {
+        match &self.tile {
+            Some(tile) => [
+                transform[0] + tile.offset[0],
+                transform[1],
+                transform[2] + tile.offset[1],
+            ],
+            None => transform,
+        }
+    }
 }
 
 /// The recipe a `terrain` component names (`spec`), found by the project's
@@ -431,15 +496,42 @@ pub fn made_from(
     project: &Project,
     scene_dir: &Path,
 ) -> Result<MadeTerrain, String> {
-    let (base, grass_base) = match &recipe {
-        Some(recipe) => (
-            TerrainConfig::from_spec(&recipe.source, scene_dir),
-            recipe.source.spec.grass.clone().unwrap_or_default(),
-        ),
-        None => (TerrainConfig::default(), GrassConfig::default()),
+    let base = match &recipe {
+        Some(recipe) => TerrainConfig::from_spec(&recipe.source, scene_dir),
+        None => TerrainConfig::default(),
     };
-    let config = TerrainConfig::over(view, base);
-    let grass = GrassConfig::over(view, &grass_base);
+    let mut config = TerrainConfig::over(view, base);
+
+    // A tile of a range (#1888): its share of the range's bake
+    if let Some(tile) = crate::tile::tile_key(view) {
+        let tile = tile?;
+        let Some(made) = &recipe else {
+            return Err(
+                "names a `tile` but no `spec`: a tile is cut from its recipe's range".into(),
+            );
+        };
+        if !config.heightmap_path.is_empty() || !config.splat_map_path.is_empty() {
+            return Err(
+                "a tile is cut from its recipe's bake: it takes no `heightmap` or `splat_map`"
+                    .into(),
+            );
+        }
+        let tiles = made.source.spec.geometry.tiles();
+        let maps = &made.maps;
+        // Each sample quantized as the PNG would (`png_heights`), only the
+        // tile's: a range's whole copy was the range's size a tile (#1889)
+        let (heightmap, splat, range) =
+            crate::tile::cut(maps, &|i| png_height(maps.heights[i]), tiles, tile)
+                .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
+        let offset = tile_place(&mut config, tiles, tile);
+        return Ok(MadeTerrain {
+            config,
+            heightmap,
+            splat: SplatMap::Cut(Arc::new(splat)),
+            recipe,
+            tile: Some(crate::tile::MadeTile { range, offset }),
+        });
+    }
 
     let heightmap = if !config.heightmap_path.is_empty() {
         let path = project.file_or_beside("terrain heightmap", &config.heightmap_path, scene_dir);
@@ -459,11 +551,71 @@ pub fn made_from(
     };
     Ok(MadeTerrain {
         config,
-        grass,
         heightmap,
         splat,
         recipe,
+        tile: None,
     })
+}
+
+/// A tile's size and place in its range of `tiles` x `tiles` (#1888):
+/// `config`'s width and depth become the tile's, and the offset from the
+/// range's corner to the tile's is returned.
+fn tile_place(config: &mut TerrainConfig, tiles: u32, tile: [u32; 2]) -> [f32; 2] {
+    config.width /= tiles as f32;
+    config.depth /= tiles as f32;
+    [tile[0] as f32 * config.width, tile[1] as f32 * config.depth]
+}
+
+/// Where a terrain lies in plan, from its component and its recipe's
+/// settings, with nothing baked (#1889): what streaming measures the
+/// camera's distance to before deciding to bake it. `position` is its
+/// entity's transform's. Reads the recipe's file (a parse, no bake); `Err`
+/// as [`made_from`] would say it, for a tile its range can't hold.
+pub fn footprint(
+    view: &flint_ecs::ComponentView<'_>,
+    project: &Project,
+    scene_dir: &Path,
+    position: [f32; 3],
+) -> Result<crate::stream::Footprint, String> {
+    let source = spec_path(view, project, scene_dir)
+        .map(|path| SpecSource::read(&path?))
+        .transpose()?;
+    let base = match &source {
+        Some(source) => TerrainConfig::from_spec(source, scene_dir),
+        None => TerrainConfig::default(),
+    };
+    let mut config = TerrainConfig::over(view, base);
+    let mut offset = [0.0; 2];
+    if let Some(tile) = crate::tile::tile_key(view) {
+        let tile = tile?;
+        let Some(source) = &source else {
+            return Err(
+                "names a `tile` but no `spec`: a tile is cut from its recipe's range".into(),
+            );
+        };
+        let tiles = source.spec.geometry.tiles();
+        crate::tile::tile_samples(source.spec.geometry.resolution, tiles)?;
+        if tile[0] >= tiles || tile[1] >= tiles {
+            return Err(format!(
+                "tile [{}, {}] is outside its range of {tiles} x {tiles}",
+                tile[0], tile[1]
+            ));
+        }
+        offset = tile_place(&mut config, tiles, tile);
+    }
+    let (x, z) = (position[0] + offset[0], position[2] + offset[1]);
+    Ok(crate::stream::Footprint {
+        min: [x, z],
+        max: [x + config.width, z + config.depth],
+    })
+}
+
+/// One height as a heightmap PNG holds it: quantized to 16 bits as
+/// [`height_samples`] does and read back, what [`TerrainMaps::png_heights`]
+/// makes of each (`png_height_is_png_heights` holds the two together).
+pub fn png_height(h: f32) -> f32 {
+    ((h.clamp(0.0, 1.0) * 65535.0) as u16) as f32 / 65535.0
 }
 
 impl TerrainMaps {
@@ -577,6 +729,22 @@ height_min = 0.5
         assert_eq!((how, &*read), (Baked::Disk, &*made));
         assert_eq!(*made, crate::bake(&s, s.seed.value));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn png_height_is_png_heights() {
+        let maps = crate::bake(&spec(SMALL), 9);
+        let one: Vec<f32> = maps.heights.iter().map(|&h| png_height(h)).collect();
+        assert_eq!(one, maps.png_heights());
+        for h in [-0.5, 0.0, 0.3, 1.0, 2.0, f32::NAN] {
+            assert_eq!(png_height(h).to_bits(), {
+                let m = TerrainMaps {
+                    heights: vec![h],
+                    ..maps.clone()
+                };
+                m.png_heights()[0].to_bits()
+            });
+        }
     }
 
     #[test]

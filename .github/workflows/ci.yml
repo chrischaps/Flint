@@ -1,7 +1,7 @@
-# Flint's CI. No GPU here, and AudioManager::new() / Gilrs::new() can fail
-# headless, so most of the native test suite stays local for now (`cargo
-# test`). The GPU tests, render goldens and the CLI's --json contract
-# (json_cli, #1268) run on a software adapter (#314).
+# Flint's CI. Every default member's unit tests run on Linux with no GPU
+# (`unit`, #1520); most integration tests stay local for now (`cargo test`).
+# The GPU tests, render goldens and the CLI's --json contract (json_cli,
+# #1268) run on a software adapter (#314).
 name: CI
 
 on:
@@ -69,6 +69,49 @@ jobs:
       - name: cargo clippy --all-targets
         run: cargo clippy --all-targets --keep-going
 
+  # Every default member's unit tests (#1520). Until this job nothing ran
+  # them: clippy builds the tests and runs none, so a lib test went red on
+  # main and stayed red unseen (#1404's pinned count, #1517's diagnostics).
+  # `--lib` is each crate's own `#[cfg(test)]` modules; the integration tests
+  # (tests/*.rs) are not here, the GPU job runs the ones that need flint
+  # built. No GPU here: the tests that want an adapter skip without one, and
+  # the GPU job runs them on WARP, where a skip fails. The runner does have
+  # Mesa's GL (llvmpipe), a downlevel device that can't make the renderer's
+  # textures (VIEW_FORMATS) or its PBR pipeline (textureLoad of a depth
+  # texture in GLSL): on it 43 GPU tests ran and failed, as they would on a
+  # browser's WebGL. `WGPU_BACKEND=noop` asks for a backend no build links,
+  # so no adapter is found and they skip, as on any box without a GPU.
+  # `--no-fail-fast`: one run names every crate's failures, not the first's.
+  # Run it locally with `cargo test --lib --no-fail-fast`.
+  #
+  # Left out: no test. A test that can't hold here is fixed or skips by its
+  # own rule (no adapter, no sound card), never filtered out of this line.
+  unit:
+    name: unit tests (--lib)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      WGPU_BACKEND: noop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: unit-tests
+          cache-on-failure: true
+
+      # A default build links sound, gamepads, keyboard layouts and the file
+      # dialogs, as clippy's does
+      - name: Build headers
+        timeout-minutes: 15
+        run: bash scripts/linux-build-deps.sh
+
+      - name: cargo test --lib --no-fail-fast
+        run: cargo test --lib --no-fail-fast
+
   # The web player (docs/design/web.md, epic #94). A target nobody builds
   # rots within a few PRs: this keeps flint-player compiling for wasm32 and
   # denies the std time calls that compile there but panic at run time.
@@ -127,7 +170,9 @@ jobs:
       # package's manifest (packages/<name>/package.toml, #1331), checked in
       # the headless build. A lib test: the command tree is flint-cli's own.
       # It is the build with no package at all (#1333), so `absent::` holds
-      # each left-out command to exit 2 naming its package. Quoted: `: ` in
+      # each left-out command to exit 2 naming its package. The unit job runs
+      # flint-cli's lib tests on the default build (every package), which has
+      # no `absent::` and another command tree, so this stays. Quoted: `: ` in
       # a plain YAML value starts a mapping, and unquoted these two lines
       # broke the whole file, so from c3dfc8c7 to #1525 no job ran at all.
       - name: 'cargo test -p flint-cli --no-default-features --lib package:: absent::'
@@ -166,6 +211,21 @@ jobs:
       # Same binary: `packages` has vehicle, and a playtest draws nothing.
       - name: vehicle test track lap
         run: python3 packages/vehicle/examples/test_track/playtests/lap_check.py --flint target/debug/flint
+
+      # The terrain package's example (#1826): a ball rolled down the
+      # Mountain's 2 km slope must reach the glade and be stopped by a
+      # trunk, twice, the two reports byte-identical (each bakes the recipe
+      # afresh). Then the package's examples index holds its folder. Same
+      # binary: `packages` has terrain and physics.
+      - name: terrain mountain roll
+        run: python3 packages/terrain/examples/mountain/playtests/roll_check.py --flint target/debug/flint
+      # The Range (#1893): a ball rolled down a face of the 6 km range into
+      # the forest, on tiles streaming in round the camera that chases it,
+      # stopped by a trunk, twice, the reports byte-identical
+      - name: terrain range roll
+        run: python3 packages/terrain/examples/range/playtests/roll_check.py --flint target/debug/flint
+      - name: terrain examples index
+        run: target/debug/flint examples --dir packages/terrain/examples --check
 
   # The package matrix (#1336, epic #1328): flint-player and flint-cli built
   # with no package, the standard set alone (what a game listing none of the
@@ -305,6 +365,16 @@ jobs:
       # the device), and flint_render::wait_for_gpu gives every wait this
       # one. The longest whole test here held the device 15 s
       FLINT_GPU_WAIT_TIMEOUT: "120"
+      # The web player's features and limits on WARP (#1357): wgpu holds
+      # every device here to WebGPU's set (gpu_select::instance_flags reads
+      # it), so a feature only native GPUs have (immediates, subgroups,
+      # binding arrays, timestamps inside passes, LoadOp::DontCare) fails
+      # this job instead of a browser. Measured before landing: all 148
+      # golden cases' 311 PNGs byte-identical with and without it (RTX 5070
+      # Laptop, Vulkan). A native-only path adopted on purpose is gated on
+      # the device's features, so here it takes its web path; to test the
+      # native path too, give it a short second step with this set to 0
+      WGPU_STRICT_WEBGPU_COMPLIANCE: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -349,6 +419,23 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-render --test feature_seam
 
+      # The GPU timer's budget (#1784): the frame with every built-in style
+      # and every package's render feature on fits its MAX_SCOPES, nothing
+      # refused, every label once. Its own device, with timestamp queries
+      # (WebGPU's, so strict mode keeps them)
+      - name: cargo test -p flint-render --test scope_budget
+        if: success() || failure()
+        run: cargo test -p flint-render --test scope_budget
+
+      # The guard itself (#1357): under strict mode WARP offers nothing past
+      # WebGPU's features, a device asked for every native-only one gets
+      # none, the draw times are gated off, LoadOp::DontCare is refused,
+      # and a frame draws with no validation error. The goldens' adapter
+      # line says `strict WebGPU` too
+      - name: cargo test -p flint-render --test strict_webgpu
+        if: success() || failure()
+        run: cargo test -p flint-render --test strict_webgpu
+
       # Even when the GPU tests failed: one regression should show in both,
       # and the goldens' numbers are the cross-adapter record
       - name: cargo test -p flint-cli --test render_goldens
@@ -364,13 +451,14 @@ jobs:
       # variants are DXC's, and FXC's kuwahara sits 1.1% of pixels away
       # (the tolerance is 0.3%). Each case is compared with the WARP golden
       # DXC was blessed against, so a case here must draw alike under both
+      # (the four are the rig's since #1811: their props draw a skinned YBot)
       - name: Goldens on FXC (WGPU_DX12_COMPILER=fxc)
         if: success() || failure()
         env:
           WGPU_DX12_COMPILER: fxc
         shell: bash
         run: >
-          target/debug/flint.exe goldens crates/flint-cli/tests/golden/stylize.goldens.toml
+          target/debug/flint.exe goldens packages/rig/goldens/rig.goldens.toml
           --case invert --case edges-view --case pencil-full --case watercolor
           --require-gpu --out-dir target/tmp/stylize-goldens-fxc
 
@@ -394,6 +482,40 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-cli --test schema_cli
 
+      # A terrain made from its recipe (#1697) drawn as its baked maps draw,
+      # and `flint check` holding the two together. Here for the same reason
+      # as the two steps above. Before #1840 no CI job ran it, and its check
+      # was red on main from #1804 (a broken recipe said twice), unseen
+      - name: cargo test -p flint-cli --test terrain_spec_cli
+        if: success() || failure()
+        run: cargo test -p flint-cli --test terrain_spec_cli
+
+      # The kernel's goldens on a build with no package (#1745): every case
+      # of crates/flint-cli/tests/golden/stylize.goldens.toml, and every
+      # package's list skipped, saying so. The render_goldens step above ran
+      # every list on the all-on build with --require-packages. Last, as it
+      # rebuilds target/debug/flint.exe without the packages (flint-render
+      # and below are the same build, so it relinks the CLI and player).
+      # Phase 4a's gate (#1746): flint-render has no render feature in it
+      # here, and the player builds that way too, beside the CLI that draws
+      # the kernel's cases. scripts/package-names-check.py (the rustfmt job)
+      # holds flint-render's source to naming none. Phase 4b's gate (#1917):
+      # no style package is in either, so the kernel's cases draw with the
+      # style frame alone, and the built flint lists the frame's two views
+      # and no other style (rule 7 of the names check holds the source)
+      - name: Kernel goldens with no package (--no-default-features)
+        if: success() || failure()
+        shell: bash
+        run: |
+          cargo build -p flint-cli --bin flint --no-default-features
+          cargo build -p flint-player --bin flint-player --no-default-features
+          target/debug/flint.exe goldens --require-gpu \
+            --out-dir target/tmp/kernel-goldens 2>&1 | tee target/kernel-goldens.txt
+          grep -q "^  list  the kernel's" target/kernel-goldens.txt
+          ! grep -q "^  list  \`" target/kernel-goldens.txt
+          target/debug/flint.exe render --list-styles --json > target/kernel-styles.json
+          python -c "import json; names = sorted(s['name'] for s in json.load(open('target/kernel-styles.json'))); assert names == ['edges_view', 'mask_view'], names; print('the kernel registers', names)"
+
       - name: Goldens summary
         if: always()
         shell: bash
@@ -401,6 +523,8 @@ jobs:
           python scripts/goldens-summary.py target/tmp/stylize-goldens/report.json >> "$GITHUB_STEP_SUMMARY"
           echo "#### The FXC step (WGPU_DX12_COMPILER=fxc)" >> "$GITHUB_STEP_SUMMARY"
           python scripts/goldens-summary.py target/tmp/stylize-goldens-fxc/report.json >> "$GITHUB_STEP_SUMMARY"
+          echo "#### The kernel's cases with no package (#1745)" >> "$GITHUB_STEP_SUMMARY"
+          python scripts/goldens-summary.py target/tmp/kernel-goldens/report.json >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload renders and diffs
         if: always()
@@ -425,7 +549,14 @@ jobs:
   # that touches the schemas, the script API or the scene format with no
   # fragment and no `Changelog: none (reason)` line in a commit message, a
   # malformed fragment, or a CHANGELOG.md grown past 3 KB. Run it locally with
-  # `bash scripts/changelog-check.sh`; `bash scripts/changelog-test.sh` tests it.
+  # `bash scripts/changelog-check.sh`.
+  #
+  # Then `bash scripts/changelog-test.sh` (#1605): its checks of changelog.sh
+  # and changelog-check.sh in a throwaway repository, on every PR (seconds,
+  # git and awk alone), since the Changelog workflow runs whatever changelog.sh
+  # a merge leaves on main. It runs even when the check fails, so a branch
+  # learns both at once. Its first line names the runner's awk: the test was
+  # written under gawk, and Ubuntu's default may be mawk.
   changelog:
     name: changelog
     if: github.event_name == 'pull_request'
@@ -442,3 +573,8 @@ jobs:
       - name: scripts/changelog-check.sh
         run: bash scripts/changelog-check.sh "origin/${{ github.base_ref }}"
 
+      - name: scripts/changelog-test.sh
+        if: ${{ !cancelled() }}
+        run: |
+          readlink -f "$(command -v awk)"
+          bash scripts/changelog-test.sh

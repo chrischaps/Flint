@@ -17,12 +17,20 @@ impl PlayerApp {
     /// The settings startup asks for: the MSAA and render-scale fields, the
     /// quality keys' environment aliases (`QualitySettings::from_env`:
     /// `FLINT_SHADOWS=0` A/Bs the shadow pass headlessly, `FLINT_LOD_SCALE`
-    /// the distance levers), then `quality_overrides`, which win.
+    /// the distance levers), then `quality_overrides`, which win. The
+    /// render features' keys (`<package>.<key>`, #1783) are the renderer's,
+    /// so a feature key is known only once it exists (else it's warned of).
     fn startup_quality(&self) -> QualitySettings {
+        let features = self
+            .scene_renderer
+            .as_ref()
+            .map(|r| r.quality().features.clone())
+            .unwrap_or_default();
         let mut q = QualitySettings {
             render_scale: self.launch.render_scale.scale,
             render_scale_auto: self.launch.render_scale.dynamic,
             msaa: self.launch.msaa_sample_count,
+            features,
             ..QualitySettings::from_env()
         };
         for e in q.apply_str(&self.launch.quality_overrides) {
@@ -61,7 +69,8 @@ impl PlayerApp {
         }
         self.launch.render_scale.scale = q.render_scale;
         self.launch.render_scale.dynamic = q.render_scale_auto;
-        let mut applied = q;
+        let (render_scale, render_scale_auto) = (q.render_scale, q.render_scale_auto);
+        let mut applied = q.clone();
         if let (Some(context), Some(renderer)) = (&self.render_context, &mut self.scene_renderer) {
             // The scale is update_render_scale's to set (with the pixel
             // ratio cap and the dynamic step); keep the one drawn now so
@@ -71,13 +80,13 @@ impl PlayerApp {
                 ..q
             };
             applied = QualitySettings {
-                render_scale: q.render_scale,
-                render_scale_auto: q.render_scale_auto,
+                render_scale,
+                render_scale_auto,
                 ..renderer.set_quality(&context.device, &r)
             };
         }
+        self.core.script.set_quality_state(applied.clone());
         self.quality.settings = applied;
-        self.core.script.set_quality_state(applied);
     }
 
     /// A script's `set_quality` from this frame, applied before the frame
@@ -89,7 +98,9 @@ impl PlayerApp {
                 self.apply_quality(q);
             } else {
                 // Asked for what's in force; just hand the state back.
-                self.core.script.set_quality_state(self.quality.settings);
+                self.core
+                    .script
+                    .set_quality_state(self.quality.settings.clone());
             }
         }
     }
@@ -99,7 +110,7 @@ impl PlayerApp {
     /// apply the settings again over the resized chain.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(super) fn reapply_quality(&mut self) {
-        let q = self.quality.settings;
+        let q = self.quality.settings.clone();
         self.apply_quality(q);
     }
 

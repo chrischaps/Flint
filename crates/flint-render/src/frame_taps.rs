@@ -28,7 +28,7 @@
 //!
 //! **What the copies cost on the GPU** (#1160): each copy is bracketed by
 //! two timestamps of the capture's own query set (`CopyTimer`), not the
-//! frame's [`GpuTimer`](crate::GpuTimer), whose 32 scopes a frame belong to
+//! frame's [`GpuTimer`](crate::GpuTimer), whose scopes (`MAX_SCOPES`) belong to
 //! the passes; a capture makes 17-29 copies. Each pair is resolved in the
 //! frame's encoder right after its copy, so no submission is added (#139),
 //! and read back with the images. A device without `TIMESTAMP_QUERY`
@@ -37,7 +37,7 @@
 //! [`SceneRenderer::capture_next_frame`]: crate::SceneRenderer::capture_next_frame
 
 use crate::frame_capture::{ImageDescription, LoggedPass};
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use web_time::Instant;
@@ -144,8 +144,8 @@ const PAIR: u64 = 2 * wgpu::QUERY_SIZE as u64;
 /// into 16 bytes of `readback`, which is mapped with the images.
 struct CopyTimer {
     queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    resolve: CountedBuffer,
+    readback: CountedBuffer,
     /// Copies timed so far this frame.
     used: u32,
 }
@@ -233,7 +233,7 @@ struct Tap {
     /// Bytes per row in the buffer (aligned) and per row of texels.
     padded_row: u32,
     row: u32,
-    buffer: wgpu::Buffer,
+    buffer: CountedBuffer,
     /// Its slot in the capture's `CopyTimer`, when it was timed.
     timed: Option<u32>,
 }

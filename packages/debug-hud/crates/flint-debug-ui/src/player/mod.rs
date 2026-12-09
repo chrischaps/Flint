@@ -11,8 +11,8 @@ mod layout;
 
 use crate::widgets::{band_legend, hitch_counters, FrameGraph};
 use crate::{
-    CameraDebugPanel, CameraPanelConfig, ComponentPanel, GrassDebugPanel, OceanDebugPanel,
-    OceanPanelConfig, RenderDebugPanel, StylesDebugPanel, RENDER_DEBUG_PANEL,
+    CameraDebugPanel, CameraPanelConfig, ComponentPanel, RenderDebugPanel, StylesDebugPanel,
+    RENDER_DEBUG_PANEL,
 };
 use flint_core::world_line::WorldLine;
 use flint_package::hud::{Cards, DebugHud, GraphView, HudScene, HudUi, Toggle, WorldView};
@@ -51,26 +51,16 @@ pub struct Hud {
 
 impl DebugHud for Hud {
     fn scene_panels(&mut self, panels: &mut DebugPanels, mut scene: HudScene) {
-        // The last scene's go (grass, ocean, particles, styles...);
+        // The last scene's go (the packages', styles, a game's...);
         // Rendering & Effects (F4) and the game's own belong to the player
         // and are kept, open or closed as they were (#268)
         panels.retain(|p| p.outlives_scene());
-        if let Some(grass) = scene.grass.take() {
-            let panel = GrassDebugPanel::new(
-                grass.config,
-                std::path::PathBuf::from(scene.scene_path),
-                grass.entity,
-            )
-            .with_component(grass.component);
-            panels.push(Box::new(panel));
-        }
-        panels.extend(ocean_panel(&scene));
         // A game's controllers, from their schemas (#744)
         component_panels(panels, &scene);
         panels.extend(camera_panel(&scene));
-        // The packages' own: the particles package's Particles panel
-        // (#1622), where debug-hud made it before, then the Living Props
-        // panel (#218)
+        // The packages' own, made at the kernel's `ScenePanels` point in
+        // their registration order (the Particles panel, #1622, the Living
+        // Props, #218, the sea's, #1837, ...)
         panels.extend(std::mem::take(&mut scene.packages));
         // The F3 Styles panel (#268) when the scene uses a style: a
         // `[post_process.styles]` table, or an entity with a `style_mask`
@@ -150,7 +140,7 @@ impl DebugHud for Hud {
     fn toggle(&mut self, panels: &mut DebugPanels, which: Toggle) -> Option<bool> {
         let mut toggled = None;
         for panel in panels.iter_mut() {
-            // F3 is the scene's panels (grass, ocean, ...), not Rendering &
+            // F3 is the scene's panels (grass, a game's, ...), not Rendering &
             // Effects, which has its own key and would otherwise flip out
             // of phase with it
             let render = panel.name() == RENDER_DEBUG_PANEL;
@@ -168,24 +158,9 @@ impl DebugHud for Hud {
         view: &WorldView,
         out: &mut Vec<WorldLine>,
     ) {
-        // The Ocean Debug panel's CPU/GPU parity probe, when its box is
-        // ticked (#749): a cross pinned to the CPU's wave height ahead of
-        // the camera, on the clock the renderer's waves run on
+        // Each panel's own (a package's probe, #749, #1837)
         for panel in panels.iter_mut() {
-            let Some(ocean_panel) = panel.as_any_mut().downcast_mut::<OceanDebugPanel>() else {
-                continue;
-            };
-            if !ocean_panel.probe_shown() {
-                continue;
-            }
-            let Some(id) = view.world.get_id(ocean_panel.entity_name()) else {
-                continue;
-            };
-            let ocean = view.world.view(id, flint_geometry::components::OCEAN);
-            if !ocean.exists() {
-                continue;
-            }
-            out.extend(ocean_panel.probe_lines(&ocean, view.time, view.eye, view.forward));
+            panel.world_lines(view, out);
         }
     }
 
@@ -217,26 +192,6 @@ impl DebugHud for Hud {
             }
         });
     }
-}
-
-/// The ocean tuning panel, if the scene has an `ocean` component.
-fn ocean_panel(scene: &HudScene) -> Option<Box<dyn DebugPanel>> {
-    let world = scene.world;
-    let &id = world
-        .entities_with_component(flint_geometry::components::OCEAN)
-        .iter()
-        .next()?;
-    let name = world.get_name(id)?.to_string();
-    let ocean = world.view(id, flint_geometry::components::OCEAN);
-    if !ocean.exists() {
-        return None;
-    }
-    let config = OceanPanelConfig::from_component(&ocean);
-    Some(Box::new(OceanDebugPanel::new(
-        config,
-        std::path::PathBuf::from(scene.scene_path),
-        name,
-    )))
 }
 
 /// The camera tuning panel, if the scene has a `camera_tuning` component.

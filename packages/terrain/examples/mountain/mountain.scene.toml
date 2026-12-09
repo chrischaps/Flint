@@ -1,0 +1,131 @@
+# The Mountain (#1826): a 2 km slope with a bowl at its top, a glade below
+# and a forest around it, drawn with everything the backcountry epic (#1818)
+# gave the terrain: distance LOD (#1822), snow layers with their own normal
+# maps and roughness, the rock triplanar (#1823), the pines instanced (#1824)
+# and placed by the recipe (#1825), and past its edges a far ring of peaks
+# to the horizon (#1890). The slope a skiing prototype starts from, and the
+# scene a regression in any of them shows up in.
+#
+#   flint play packages/terrain/examples/mountain/mountain.scene.toml
+#   flint render packages/terrain/examples/mountain/mountain.scene.toml -o mountain.png --no-grid
+#
+# Played, the camera flies down the slope on a loop (scripts/flight.rhai),
+# which is what the frame-time number is measured on, and a red ball rolls
+# down the apron into the forest (scripts/ball.rhai), which the playtest
+# holds to reaching the glade and hitting a trunk. README.md has the
+# commands and the numbers.
+#
+# One sun, low on the left and a little behind the fall line: the
+# shoulders lit on one side and blue on the other, the bowl in long light,
+# the forest's crowns bright against the snow below.
+
+[scene]
+name = "The Mountain"
+version = "1.0"
+description = "A 2 km slope: a bowl, a glade and a scattered forest, on four snow layers (#1826)"
+
+# From the bowl's lip, looking down the fall line to the glade
+[camera]
+position = [-40.0, 880.0, 820.0]
+target = [10.0, 140.0, -520.0]
+fov = 45.0
+# Past the far ring's edge, 16 km off
+far = 20000.0
+
+# The light adapts as eyes do (#1891): the frame meters itself and the
+# exposure follows, up in the forest's shade, down on the sunlit apron,
+# and the brightest of the snow is always held under clipping, so the
+# powder's ripples and the crust's ridges still read. A meter puts the
+# middle of what it sees at middle grey, which would make snow grey, so
+# `exposure` is the compensation that says this is snow (3 is about the
+# fixed 0.9 this scene was tuned to by eye). The ceiling of 1 stop lets
+# the trees lift out of black but keep their shade: a forest still darker
+# than the open slope.
+[post_process]
+auto_exposure = true
+exposure = 3.0
+exposure_max = 1.0
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+# Thin enough that the far ring's range stands clear 15 km off, as on a
+# cold day, and fades into the sky's colour at its rim
+fog_density = 0.00005
+# No occlusion looked for past 2 km (#1890), where the 0.5 m radius is a
+# third of a pixel at 1080p and finds nothing: past it the far ring's snow
+# would cost SSAO a horizon's worth of work
+ssao_max_distance = 2000.0
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.85, 0.42, 0.3]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+# The ball the playtest rolls: 3 m across, on the apron, on the fall line,
+# 4 m over the snow (a dynamic body starts where the scene puts it). Damped
+# so it runs at about a skier's speed rather than a falling stone's, and
+# swept (`ccd`) so no trunk is thin enough to pass through
+[entities.ball]
+[entities.ball.transform]
+position = [0.0, 306.0, 150.0]
+[entities.ball.bounds]
+min = [-1.5, -1.5, -1.5]
+max = [1.5, 1.5, 1.5]
+shape = "sphere"
+[entities.ball.material]
+color = [0.78, 0.12, 0.10, 1.0]
+roughness = 0.4
+[entities.ball.rigidbody]
+body_type = "dynamic"
+mass = 200.0
+linear_damping = 0.06
+angular_damping = 0.2
+ccd = true
+[entities.ball.collider]
+shape = "sphere"
+size = [3.0, 3.0, 3.0]
+friction = 0.4
+[entities.ball.script]
+source = "ball.rhai"
+
+# The camera flight down the slope (scripts/flight.rhai), on a loop
+[entities.flight]
+[entities.flight.script]
+source = "flight.rhai"
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "mountain.terrain.toml"
+lod_distance = 160.0
+
+# The far ring (#1890): 32 km of mountains round the slope, out to the
+# horizon on every side, which no one skis. `far = true` draws it as one
+# mesh with a hole where the Mountain is, stitched to its border, and gives
+# it no collider, no forest and no shadow; its heights rise from the
+# Mountain's border to the recipe's over `far_blend`. `lod_distance` here
+# measures from the Mountain: every sample within 2 km, every second to
+# 4 km, every fourth to 8, every eighth past
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-16000, -150, -16000]
+[entities.peaks.terrain]
+spec = "peaks.terrain.toml"
+far = true
+far_blend = 1000.0
+lod_distance = 2000.0

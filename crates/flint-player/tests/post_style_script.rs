@@ -7,10 +7,20 @@ use flint_ecs::FlintWorld;
 use flint_player::{
     reset_post_style, set_post_style, set_post_style_param, StyleApplied, POST_STYLE_CHANGED,
 };
-use flint_render::{stylize, PostProcessConfig};
+use flint_render::PostProcessConfig;
 use flint_runtime::GameEvent;
 use flint_script::engine::ScriptEngine;
 use flint_script::ScriptHost;
+
+/// The kernel's styles and the invert package's (#1915), which the scripts
+/// here switch on and fade, as a player that lists the package does.
+fn styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_player::packages::base_styles(None);
+    styles
+        .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
+        .unwrap();
+    styles
+}
 
 /// The whole-frame style commands as the player's and a capture's hosts do
 /// them (#697): from their `ScriptHost` methods, against a config.
@@ -22,31 +32,15 @@ struct PostStyles<'a> {
 
 impl ScriptHost for PostStyles<'_> {
     fn set_post_style(&mut self, style: String, enabled: bool) {
-        let r = set_post_style(
-            self.config,
-            &flint_render::stylize::StyleRegistry::new(),
-            &style,
-            enabled,
-        );
+        let r = set_post_style(self.config, &styles(), &style, enabled);
         self.out.push(r);
     }
     fn set_post_style_param(&mut self, style: String, param: String, value: toml::Value) {
-        let r = set_post_style_param(
-            self.config,
-            &flint_render::stylize::StyleRegistry::new(),
-            &style,
-            &param,
-            value,
-        );
+        let r = set_post_style_param(self.config, &styles(), &style, &param, value);
         self.out.push(r);
     }
     fn reset_post_style(&mut self, style: String) {
-        let r = reset_post_style(
-            self.config,
-            &flint_render::stylize::StyleRegistry::new(),
-            self.authored,
-            &style,
-        );
+        let r = reset_post_style(self.config, &styles(), self.authored, &style);
         self.out.push(r);
     }
 }
@@ -130,8 +124,10 @@ fn a_script_sets_fades_and_clears_a_whole_frame_style() {
     authored.styles.set_enabled("invert", true);
     authored.styles.set_param("invert", "strength", 0.3);
     let mut config = authored.clone();
-    let kuwahara = stylize::builtin("kuwahara").unwrap();
-    let invert = stylize::builtin("invert").unwrap();
+    // Kuwahara is its package's since #1957: the player's base styles hold it
+    let styles = styles();
+    let kuwahara = styles.find("kuwahara").unwrap();
+    let invert = styles.find("invert").unwrap();
 
     let (events, failures) = frame(&mut engine, &mut world, &mut config, &authored);
     assert!(failures.is_empty(), "{failures:?}");

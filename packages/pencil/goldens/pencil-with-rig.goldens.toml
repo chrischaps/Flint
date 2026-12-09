@@ -1,0 +1,284 @@
+# The pencil package's goldens (#1980, ADR 0143): cases that were the rig's list's (the kernel's stylize list's before #1811),
+# their goldens moved byte for byte. A case is the package's when it draws
+# pencil: by a scene's `[post_process.styles.pencil]`, a `pencil_style`
+# component or a `style_mask` naming pencil (a prefab override's too), its
+# own `--style pencil`, or a look the package ships (`--look graphite`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scenes, the props benches, draw the skinned YBot too, which is the
+# rig's, so the list runs only in a build with both.
+#
+#   cargo run --bin flint -- goldens packages/pencil/goldens/pencil-with-rig.goldens.toml
+
+[suite]
+name = "pencil-with-rig"
+package = "pencil"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# --- ASCII in motion: the shimmer gate (#478) -------------------------------
+#
+# Sequence cases: no golden, a budget. Each draws 30 frames of the
+# ascii_motion clearing on one renderer under the #277 bench's slow orbit
+# and counts, from the style's own grid, the glyphs that flip and the ones
+# that flip back (A-B-A reversals, which is what shimmer is). It fails when
+# the mean a frame passes its budget. Measured 2026-11-13 at 640x360, RTX
+# 4070 under Vulkan (DX12 within 0.1):
+#
+#                      reversals/frame  flips/frame
+#   tone, history on        0.0             9.4      (ascii-motion-tone)
+#   tone, hysteresis = 0    2.2            24.1
+#   tone, temporal = off   10.5            39.9
+#   edges, history on       0.2            19.1      (ascii-motion-edges)
+#   edges, hysteresis = 0   3.5            41.7
+#   edges, temporal = off  18.8            76.7
+#
+# So a history that stops holding fails both cases on reversals and flips.
+#
+# 30 frames, not 60 (#961): a frame is about 1.3 s on CI's WARP, so the two
+# cases were 160 s of the job. The means a frame don't depend on the count
+# (RTX 4070, Vulkan, 2026-11-20; at 20 / 30 / 60 frames):
+#
+#                      reversals/frame       flips/frame
+#   tone, history on    0.00 0.00 0.00      6.1  7.9  9.4
+#   tone, hysteresis 0  2.39 2.32 2.21     23.6 24.2 24.1
+#   edges, history on   0.17 0.18 0.12     13.1 15.3 17.6
+#   edges, hysteresis 0 3.11 3.46 3.50     38.2 39.8 40.5
+#
+# WARP at 60 (CI, the first run that read them): tone 0.00 / 9.4, edges
+# 0.09 / 17.5, the RTX's numbers.
+# A budget is a deliberate number: raise one only with the reason, and the
+# new measurement, here.
+
+# --- per-entity ASCII -----------------------------------------------------
+
+
+# --- pencil sketch (#273) ---------------------------------------------------
+#
+# Strokes are thin, hard-edged and everywhere, so a GPU that rounds one
+# hash's float differently moves a stroke a pixel: the glyph tolerance.
+# The pencil bench's cask and crate carry style_mask "pencil"; the other
+# benches leave them plain (#386).
+
+# The whole frame: surface hatching, contours, paper (styles-mixed holds
+# that pencil leaves another style's pixels alone)
+[[case]]
+name = "pencil-full"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--style", "pencil"]
+
+# Another hand: a seed and screen hatching at one angle, at 2x (sizes in points)
+[[case]]
+name = "pencil-screen-seed-hidpi"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--style", "pencil:direction=screen,seed=7,angle=35", "--pixels-per-point", "2"]
+
+[[case]]
+name = "pencil-tensor"
+scene = "tests/fixtures/scenes/pencil_sketch.scene.toml"
+args = ["--no-grid", "--style", "pencil:direction=tensor,scope=screen"]
+
+# Strokes laid on the surfaces (#389): triplanar stripes in octaves of
+# metres, each picked by its on-screen spacing; the sky keeps the screen's
+[[case]]
+name = "pencil-world"
+scene = "tests/fixtures/scenes/pencil_sketch.scene.toml"
+args = ["--no-grid", "--style", "pencil:grid=world,scope=screen"]
+
+# Per-entity pencil_style variants (coloured, screen, object grid, blue
+# lead, an opt-out) as the demo scene authors them
+[[case]]
+name = "pencil-entities"
+scene = "tests/fixtures/scenes/pencil_sketch.scene.toml"
+args = ["--no-grid"]
+
+# Boiling lines: the post clock moves the seed, in whole steps
+[[case]]
+name = "pencil-boil"
+scene = "tests/fixtures/scenes/pencil_sketch.scene.toml"
+args = ["--no-grid", "--style", "pencil:boil=4,scope=screen", "--style-time", "1.3"]
+
+# Images from files (#390): tests/fixtures/scenes/papers/cold_press.png under the strokes,
+# and tests/fixtures/scenes/strokes/graphite.png's four strokes along each dash. The
+# pencil cases above name none, so passing unblessed is what pins "the
+# procedural paper is unchanged when none is named"
+[[case]]
+name = "pencil-paper-image"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--style", "pencil:paper_image=./papers/cold_press.png,grain=0.8"]
+
+[[case]]
+name = "pencil-stroke-image"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--style", "pencil:paper_image=./papers/cold_press.png,stroke_image=./strokes/graphite.png,stroke_rows=4,thickness=1.5"]
+
+# The strip on surfaces (#389 x #390): world strokes draw it too, the row
+# twice the stroke width in metres
+[[case]]
+name = "pencil-world-stroke-image"
+scene = "tests/fixtures/scenes/pencil_sketch.scene.toml"
+args = ["--no-grid", "--style", "pencil:grid=world,scope=screen,stroke_image=./strokes/graphite.png,stroke_rows=4,thickness=1.5"]
+
+# A paper each (#547): four props on four paper images in one frame (cold
+# press, cotton with the graphite strip, kraft, washi), a fifth on the
+# procedural paper, the images stacked as layers of one texture array.
+# The page case draws the whole frame too, its table naming no image, so
+# the ground stays procedural round the props' papers. A paper is texture,
+# not tone: main's one-paper-a-frame render is 0.39% past 48, mean 1.05,
+# inside the suite's limits, so these hold a tenth of them
+[[case]]
+name = "pencil-papers"
+scene = "tests/fixtures/scenes/pencil_papers.scene.toml"
+args = ["--no-grid"]
+tolerance = { level = 48, share = 0.001, mean = 0.5 }
+
+[[case]]
+name = "pencil-papers-page"
+scene = "tests/fixtures/scenes/pencil_papers.scene.toml"
+args = ["--no-grid", "--style", "pencil:scope=screen"]
+tolerance = { level = 48, share = 0.001, mean = 0.5 }
+
+# A reveal (#406): the style shows inside a ragged region and the live frame
+# around it, with a drawn edge between. Half-torn, the clearing is pencil
+# through a hole that rips out from the middle, and the edge's teeth are
+# the boil step at post time 0.6. At reveal 0 the style leaves the chain,
+# so the frame is the live one byte for byte; a panel is a straight frame
+# the screen's shape, the comic-panel cut
+[[case]]
+name = "pencil-reveal-tear-half"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "pencil:reveal=0.5", "--style-time", "0.6"]
+
+[[case]]
+name = "pencil-reveal-panel"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "pencil:reveal=0.4,reveal_shape=panel,reveal_edge=4"]
+
+# Torn paper (#876): the half tear again, with a rim of bare paper on the
+# drawn side of the line and the edge's shadow falling down and to the
+# right on the live side. Without the two keys it is pencil-reveal-tear-half
+# byte for byte
+[[case]]
+name = "pencil-reveal-torn-paper"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "pencil:reveal=0.5,reveal_rim=3,reveal_shadow=0.4", "--style-time", "0.6"]
+
+[[case]]
+name = "pencil-reveal-zero"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "pencil:reveal=0,reveal_shape=wipe"]
+matches = ["--no-grid"]
+
+# Drawn on (#879): under transition = "draw" a blend is a front, not a
+# mix. Half-way, the whole frame has about half of each outline, the
+# hatching a stroke at a time behind it and the paper's wash just begun,
+# over the live clearing, with no faint copy of the rest. At blend 1 the
+# drawing is whole: the same pixels as a pencil frame with no transition
+[[case]]
+name = "pencil-draw-half"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "pencil:transition=draw,blend=0.5"]
+
+[[case]]
+name = "pencil-draw-whole"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--style", "pencil:transition=draw"]
+matches = ["--no-grid", "--style", "pencil"]
+
+# Per entity: the cask half drawn by its own blend (the cross-fade passes
+# over it), the crate's blend following the tear, so it draws only where
+# the frame tears
+[[case]]
+name = "pencil-draw-entities-half"
+scene = "tests/fixtures/scenes/stylize_props_pencil_draw.scene.toml"
+args = ["--no-grid"]
+
+[[case]]
+name = "pencil-draw-entities-torn"
+scene = "tests/fixtures/scenes/stylize_props_pencil_draw.scene.toml"
+args = ["--no-grid", "--set", "post.tear=0.5"]
+
+[[case]]
+name = "look-graphite"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--look", "graphite"]
+
+# The pencil style's other hands (#391)
+[[case]]
+name = "look-coloured-pencil"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--look", "coloured_pencil"]
+
+[[case]]
+name = "look-blueprint"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--look", "blueprint"]
+
+[[case]]
+name = "look-charcoal"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--look", "charcoal"]
+
+# Ink-forward pencil on a blank sheet (#404): lines, one horizon (grazing = 1
+# spares the floor's depth steps), hatching only where the light falls off
+# (tone = "light", #887: the barrels' and crate's shadow sides, not their
+# dark paint). On the plain bench, so only the look draws. A still at time
+# 0, so the look's motion_hold = 12 holds nothing here
+[[case]]
+name = "look-rotoscope"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--look", "rotoscope"]
+
+# The same as an entities preset on the pencil bench: the cask and crate
+# blank paper with lines, the rest of the scene as it is
+[[case]]
+name = "look-rotoscope-entities"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:scope=entities"]
+
+# Tone from the light (#869): the picture over the style albedo, so the
+# brown floor in the sun is blank at the neutral brightness and only the
+# shadows are hatched: the barrels' undersides, the crate's shaded face and
+# what they cast. Under tone = "picture" brightness 0 hatches the whole floor.
+# The rotoscope look already says tone = "light", brightness = 0, so this
+# draws `look-rotoscope`'s frame byte for byte and shares its golden (#759:
+# one copy of an image); a look that stops saying so splits them again
+[[case]]
+name = "look-rotoscope-light"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+golden = "look-rotoscope.png"
+args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:tone=light,brightness=0"]
+
+# The same per entity, 4x: the variants take tone from the preset, and the
+# albedo is drawn against the scene's samples and resolved
+[[case]]
+name = "look-rotoscope-light-entities-msaa4"
+scene = "tests/fixtures/scenes/stylize_props_pencil.scene.toml"
+args = ["--no-grid", "--msaa", "4", "--look", "rotoscope", "--style", "pencil:scope=entities,tone=light,brightness=0"]
+
+# Nothing drawn reads as paper (#890): under a dark sky, tone = "light" (the
+# look's own) leaves the sky blank, as a traced drawing does, while the
+# YBot's shadow side is still hatched. Before #890 the sky kept the
+# picture's dark tone and was hatched all over
+[[case]]
+name = "look-rotoscope-dark-sky"
+scene = "tests/fixtures/scenes/pencil_dark_sky.scene.toml"
+args = ["--no-grid", "--look", "rotoscope"]
+
+# The same under tone = "picture": the sky is hatched, for a look that
+# wants one
+[[case]]
+name = "look-rotoscope-dark-sky-picture"
+scene = "tests/fixtures/scenes/pencil_dark_sky.scene.toml"
+args = ["--no-grid", "--look", "rotoscope", "--style", "pencil:tone=picture"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-pencil-rig.goldens.toml

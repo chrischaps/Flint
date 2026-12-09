@@ -1,0 +1,55 @@
+# The reality styles (#746, the composite's render modes 1-5 until then; a
+# package since #1971, epic #1909, ADR 0143): `matrix`, `blood`, `drunk`,
+# `tron` and `underwater`, Float's reality tears and its submerged eye, each
+# a display style with named, ranged params over one shared pass. A
+# standard package, on unless a game writes `reality = false`, and then the
+# game links none of their pipelines, its scenes' tables for them draw as
+# the plain scene, and a deprecated render mode draws its tear alone.
+#
+# Its crate is in this folder: crates/flint-reality. Its styles
+# (`flint_reality::STYLES`) are values the style frame draws (ADR 0141
+# section 15): no render feature and no subsystem. Their shaders are the
+# frame's public prelude (the tear's noise among it), the shared
+# `reality.wgsl` and each style's own file, and each keeps the chain place
+# the five had as built-ins (`default_order(0.5)`), first of the display
+# chain, as the composite drew them.
+#
+# The deprecated render modes' style half is here too (ADR 0143 decision
+# 4): which style a mode switches on, registered as
+# `flint_render::render_mode`'s `ModeStyles`. The kernel keeps `RenderMode`
+# (which the ocean reads) and the tear; the deprecated `--render-mode`
+# flags are listed below as this package's, since what they draw beyond
+# the tear is.
+
+[package]
+name = "reality"
+version = "0.1.0"
+tier = "standard"
+summary = "The reality styles: matrix, blood, drunk, tron and underwater, and the render modes' styles"
+engine = "^0.1"
+
+[build]
+features = ["reality"]
+
+[rust]
+player = "flint-reality"
+
+[provides]
+crates = ["flint-reality"]
+# The five styles' `[post_process.styles.<name>]` tables are fields of the
+# kernel's `post_process` table that this package gives their meaning:
+# `flint package used` names reality for them, and `flint check` says
+# `unlisted-package` when [packages] leaves it out
+fields = [
+    "post_process.styles.matrix", "post_process.styles.blood",
+    "post_process.styles.drunk", "post_process.styles.tron",
+    "post_process.styles.underwater",
+]
+# The deprecated render-mode flags (#746) draw this package's styles: a
+# golden case or a script line drawing through them uses it
+flags = ["render --render-mode", "render --mode-mix", "render --mode-params"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that draws one hears once that it draws as the plain scene.
+[without]
+does = "draws as the plain scene"

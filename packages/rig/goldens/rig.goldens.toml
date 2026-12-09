@@ -1,0 +1,60 @@
+# The rig package's goldens (#1811, #1746): the cases whose scene draws a
+# skinned model, the props prefab's YBot among them. A glTF with skins
+# draws only through GPU skinning, the rig's render feature since #1744, so
+# a build without the package draws no YBot and the kernel's list can't
+# hold them (crates/flint-cli/src/commands/golden_lists.rs holds where each
+# case belongs: `[provides] model_parts = ["skin"]` in
+# packages/rig/package.toml). They were the kernel's stylize list's, blessed
+# there: the bytes moved, not one pixel.
+#
+#   cargo run --bin flint -- goldens packages/rig/goldens/rig.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The scenes stay in tests/fixtures/scenes/, which other tests load too, and
+# the models they name resolve beside them there. The comments above each
+# case are the kernel list's, as they were.
+
+[suite]
+name = "rig"
+package = "rig"
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+
+# --- full-screen ASCII (#265) ---------------------------------------------
+
+
+# The shared geometry edges (#301) every edge-reading style sees: hue is
+# the direction across the edge, silhouettes solid, creases softer
+[[case]]
+name = "edges-view"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "edges_view"]
+
+# A user style reading them (tests/fixtures/scenes/styles/inkline.*, inputs = ["edges"])
+# beside edges_view in one frame: the pass runs once for both, and at
+# --render-scale 0.5 both read it by UV at the scene's smaller size
+[[case]]
+name = "edges-inkline-scale05"
+scene = "tests/fixtures/scenes/pbr_test.scene.toml"
+args = ["--no-grid", "--render-scale", "0.5", "--style", "edges_view", "--style", "inkline"]
+# The tear's cases that draw a reality style (ascii-tear-matrix, the
+# deprecated render mode's, ascii-tear-calm, tear-default-params) and the
+# reality styles' own are the reality package's since #1971:
+# packages/reality/goldens/reality-with-rig.goldens.toml
+
+# The pencil package's cases (#1980) are its lists:
+# packages/pencil/goldens/pencil-with-rig.goldens.toml
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-rig.goldens.toml

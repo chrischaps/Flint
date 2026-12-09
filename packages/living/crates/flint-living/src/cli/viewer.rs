@@ -1,19 +1,20 @@
 //! The scene viewer's share of the wooze field (#214, #215, #252, #1558):
 //! the scene's field and the clocks the viewer keeps on it, the shading
-//! boil's, shallow wooze's and woozy grass's, as the living subsystem keeps
+//! boil's, shallow wooze's and the beat at the viewer (woozy grass's), as the living subsystem keeps
 //! them, registered as `flint_viewer::field_clocks::SceneFields`.
 
+use crate::WoozeTable;
 use flint_core::field_frame::{BoilFrame, ShallowWoozeDraw};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_viewer::field_clocks::{Clocks, SceneField, SceneFields};
-use flint_wooze::shallow::{GrassWooze, ShallowWooze};
+use flint_wooze::shallow::{ShallowWooze, ViewerBeat};
 use flint_wooze::{BoilClock, WoozeField};
 
 /// The point living fills.
 pub fn fields() -> SceneFields {
     SceneFields {
-        settle: flint_procgen::settle_scene,
+        settle: crate::settle_scene,
         field_of,
         clocks: || Box::<FieldClocks>::default(),
     }
@@ -37,16 +38,18 @@ struct FieldClocks {
     boil_time: f64,
     /// This frame's boil drawing, for the frame's inputs.
     frame_boil: BoilFrame,
-    /// Shallow wooze's and woozy grass's clocks (#215, #252), on the same
-    /// field clock as the boil.
+    /// Shallow wooze's clocks and the beat at the viewer (#215, #252), on
+    /// the same field clock as the boil.
     shallow: ShallowWooze,
-    grass: GrassWooze,
+    beat: ViewerBeat,
+    /// Whether the scene has a field, so the beat is lent.
+    woozy: bool,
 }
 
 impl Clocks for FieldClocks {
     fn restart_meshes(&mut self) {
         self.shallow = Default::default();
-        self.grass = Default::default();
+        self.beat = Default::default();
     }
 
     fn tick(
@@ -54,18 +57,18 @@ impl Clocks for FieldClocks {
         field: Option<&SceneField>,
         world: &FlintWorld,
         eye: [f32; 3],
-        grass_comb: Option<(f32, f32)>,
         boil_on: u32,
         dt: f64,
     ) {
-        self.frame_boil = match field.and_then(|field| field.downcast_ref::<WoozeField>()) {
+        let field = field.and_then(|field| field.downcast_ref::<WoozeField>());
+        self.woozy = field.is_some();
+        self.frame_boil = match field {
             Some(field) => {
                 self.boil_time += dt;
                 let sample = field.sample(eye, self.boil_time);
                 self.boil_clock.tick(dt, &sample);
                 self.shallow.advance(world, field, self.boil_time, dt);
-                self.grass
-                    .advance(grass_comb, field, eye, self.boil_time, dt);
+                self.beat.advance(field, eye, self.boil_time, dt);
                 self.boil_clock.frame(&sample, boil_on)
             }
             None => Default::default(),
@@ -76,12 +79,10 @@ impl Clocks for FieldClocks {
         self.frame_boil
     }
 
-    fn grass_time(&self) -> Option<f32> {
-        self.grass.sway_time()
-    }
-
-    fn grass_comb(&self) -> Option<ShallowWoozeDraw> {
-        self.grass.comb()
+    fn lend<'a>(&'a self, features: &mut flint_render::feature::FeatureInputs<'a>) {
+        if self.woozy {
+            features.give(&self.beat);
+        }
     }
 
     fn shallow_draws(&self) -> &[(EntityId, ShallowWoozeDraw)] {

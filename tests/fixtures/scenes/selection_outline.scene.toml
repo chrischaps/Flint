@@ -1,20 +1,23 @@
-# Selection outline bench (#602): one of each kind of thing a person picks
-# in `flint edit`, laid out so each can be selected and its outline judged.
+# Selection outline bench (#602), the kernel's (#1853): one of each kind of
+# thing a person picks in `flint edit` that a build with no package draws,
+# laid out so each can be selected and its outline judged.
 #
 #   static mesh ........ barrel           (glTF, one primitive)
 #   multi-primitive .... lantern          (glTF, several primitives)
-#   skinned ............ ybot             (bind pose in a still render)
 #   transparent ........ glass            (alpha-blended box)
-#   billboard .......... wisp             (camera-facing sprite, alpha cut-out)
 #   off-centre pivot ... beam             (box whose pivot is one end)
 #   flat ............... rug              (a thin box lying on the ground)
 #   mesh-less parent ... cart             (children: cart_bed, cart_wheel_l, cart_wheel_r)
 #   occluded ........... crate            (half behind the glass and the barrel)
+#   draws nothing ...... sun              (a light)
 #
 #   cargo run --bin flint -- render tests/fixtures/scenes/selection_outline.scene.toml --no-grid --select cart -o cart.png
 #
-# The goldens in crates/flint-cli/tests/golden/selection.goldens.toml pin the
-# outline on several of these.
+# The kernel's goldens (crates/flint-cli/tests/golden/stylize.goldens.toml)
+# pin the outline on several of these. The skinned YBot and the billboard
+# wisp are packages' (the rig's, the sprite's), so they are on the sprite
+# package's bench, packages/sprite/goldens/scenes/selection_outline.scene.toml:
+# this is that bench without them, every other entity where it stands there.
 
 [scene]
 name = "Selection Outline"
@@ -92,17 +95,6 @@ base_color_b = 0.95
 opacity = 0.35
 roughness = 0.05
 
-[entities.ybot]
-archetype = "character"
-[entities.ybot.transform]
-position = [0.5, 0, -1.0]
-rotation = [0, -15, 0]
-scale = [0.9, 0.9, 0.9]
-[entities.ybot.model]
-asset = "./models/YBotWithIdle.glb"
-[entities.ybot.skeleton]
-skin = "Armature"
-
 [entities.lantern]
 archetype = "furniture"
 [entities.lantern.transform]
@@ -110,14 +102,6 @@ position = [2.2, 0, -1.4]
 scale = [0.07, 0.07, 0.07]
 [entities.lantern.model]
 asset = "./models/Lantern.glb"
-
-[entities.wisp]
-[entities.wisp.transform]
-position = [3.7, 0.2, -0.8]
-[entities.wisp.sprite]
-texture = "./textures/wisp_sprite.png"
-width = 0.8
-height = 1.2
 
 # ── Front row ─────────────────────────────────────────────────
 

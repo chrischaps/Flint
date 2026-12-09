@@ -35,7 +35,38 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         ctx.world,
         &mut say,
     );
+    // The sheets the kinds' clips name, beside the scene's textures (which
+    // the host loaded before this builder ran): a clip on a sheet of its
+    // own draws from it on its first frame (#1657)
+    if let (Some(renderer), Some((device, queue)), Some(config)) =
+        (ctx.renderer.as_deref_mut(), ctx.gpu, ctx.model_config)
+    {
+        load_textures(&animation.system, renderer, device, queue, config);
+    }
     Some(Box::new(animation))
+}
+
+/// Every texture the kinds' clips draw from, to the renderer, found as the
+/// scene's own textures are: the player's load and a capture's first
+/// upload. One already uploaded is skipped.
+pub(super) fn load_textures(
+    system: &AnimationSystem,
+    renderer: &mut flint_render::SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    config: &flint_render::model_loader::ModelLoadConfig,
+) {
+    let names = system.textures();
+    if names.is_empty() {
+        return;
+    }
+    flint_render::model_loader::load_textures_named(
+        names.iter().map(String::as_str),
+        renderer,
+        device,
+        queue,
+        config,
+    );
 }
 
 /// A scene's animation: the clips and their playback, and the scripts'
@@ -45,6 +76,8 @@ pub struct Animation {
     tweens: FieldTweens,
     /// What the registered kinds do with a model spawned later.
     late: Vec<super::LateModels>,
+    /// Where the kinds' skins go (#1744).
+    writers: Vec<super::WriteSkin>,
 }
 
 impl Animation {
@@ -68,6 +101,7 @@ impl Animation {
             late: kinds
                 .map(|k| k.0.iter().filter_map(|k| k.late).collect())
                 .unwrap_or_default(),
+            writers: kinds.map(ClipKinds::writers).unwrap_or_default(),
         };
         animation
             .system
@@ -89,6 +123,26 @@ impl Animation {
             return;
         }
         self.system.update(ctx.world, ctx.clock.delta_time).ok();
+
+        // A clip event passed, of any kind: `on_animation_event(clip,
+        // event)`, before the ends, as a one-shot passes its last event
+        // and then ends (#1656)
+        let events: Vec<(EntityId, String, String)> = self
+            .system
+            .drain_clip_events()
+            .into_iter()
+            .map(|e| (e.entity_id, e.clip_name, e.event))
+            .collect();
+        if !events.is_empty() {
+            for (entity, clip, event) in &events {
+                // `RUST_LOG=script=debug` lists them, as it does cues (#716)
+                tracing::debug!(
+                    target: "script",
+                    "[animation] {entity:?} '{clip}' event '{event}'"
+                );
+            }
+            ctx.script.call_animation_events(ctx.world, &events);
+        }
 
         // A one-shot's end, of any kind: `on_animation_end(clip)`
         let ends: Vec<(EntityId, String)> = self
@@ -127,22 +181,30 @@ impl Animation {
     fn pose(&mut self, ctx: &mut StageCtx) {
         if let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) {
             flint_core::scope!("upload_bones");
-            upload(&self.system, renderer, device, queue);
+            upload(&self.system, &self.writers, renderer, device, queue);
         }
         self.system.pose(ctx.world);
     }
 }
 
-/// Every skinned entity's bones, as the kinds hold them, to the renderer.
+/// Every skinned entity's bones, as the kinds hold them, to the renderer,
+/// through the kinds' writers (#1744: the rig's render half). None: no
+/// package draws skinned meshes, and nothing goes up.
 pub(super) fn upload(
     system: &AnimationSystem,
+    writers: &[super::WriteSkin],
     renderer: &mut flint_render::SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) {
+    if writers.is_empty() {
+        return;
+    }
     system.skins(&mut |id, asset, matrices| {
         if let Some(matrices) = matrices {
-            renderer.update_bone_matrices(device, queue, id, asset, matrices);
+            for write in writers {
+                write(renderer, device, queue, id, asset, matrices);
+            }
         }
     });
 }

@@ -1,0 +1,5 @@
+[component.bone]
+description = "Makes an entity a joint of its rig (#1625): the bones under a rig's root make a skeleton of entities, which clips pose and whose pose is written back onto the bones' transforms, so what hangs from a bone moves with it. Its rest is the transform the scene writes."
+
+[component.bone.fields]
+name = { type = "string", default = "", description = "The name clips key the bone by; empty is the entity's own name" }

@@ -1,0 +1,65 @@
+# The ocean package's goldens (#1898): its cases, their goldens and the
+# scenes only they load, beside the package. Each case's scene has an
+# `ocean` (and the lake's `water_body`s, the hulls' `ocean_contact`s), which
+# a build without the package neither reads nor draws, so the kernel's list
+# can't hold them (crates/flint-cli/src/commands/golden_lists.rs holds where
+# each case belongs). The scenes are frozen copies of the examples' water
+# scenes; their textures are the fixtures' (tests/fixtures/scenes/textures/).
+#
+#   cargo run --bin flint -- goldens packages/ocean/goldens/ocean.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# Each frame is the waves at the look clock's 0 s, so the sea is the same
+# every run.
+
+[suite]
+name = "ocean"
+package = "ocean"
+root = "../../.."
+width = 640
+height = 360
+# The scenes are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# Tighter than the kernel's list's (level 48, share 2%: room for ASCII
+# glyphs flipping), since nothing here is styled and each frame renders the
+# same to the byte. Measured with a break planted in each (#1898, RTX 4070):
+# the ocean never asking for its grab put 1.40% of the shoreline past 24
+# and 0.81% of the water bodies, and the hulls left out of the contact
+# foam 0.67% of theirs. Each fails this by three times or more; the kernel's
+# tolerance passed all but the shoreline, and that only on its mean. WARP
+# draws the water a little differently from a GPU (0.25% of the shoreline
+# past 24, a texel's noise across the waves), so the shoreline has a
+# `.warp.png` blessed from CI's stylize-goldens-warp artifact. The water
+# bodies (0.16% past 24, mean 0.43) and contact foam (0.01%, 0.45) pass
+# WARP on this one golden, and WARP draws the same pixels every run
+[tolerance]
+level = 24
+share = 0.002
+mean = 0.5
+
+# The open sea and its refraction grab (#1741): small harbour waves lapping
+# a quay wall, a slipway and three piers, each ringed in the shoreline band.
+# The band is measured from the grab's depth, so a frame whose grab never
+# ran draws open water to the stone with no foam, and the water no longer
+# shows the sea bed through it
+[[case]]
+name = "ocean-shoreline"
+scene = "packages/ocean/goldens/scenes/shoreline.scene.toml"
+args = ["--no-grid"]
+
+# Water on any mesh (ADR 0094): a still green tarn on a terrace above the
+# sea, a river falling into it from the plateau and its outflow falling on
+# to the sea, each body at its own level in its own tint, the falls white
+[[case]]
+name = "ocean-water-bodies"
+scene = "packages/ocean/goldens/scenes/water_bodies.scene.toml"
+args = ["--no-grid"]
+
+# Contact foam (#749): three hulls posed three ways (Euler yaw, under a
+# parent, a quaternion), each ringed with foam square to where it is drawn
+[[case]]
+name = "ocean-contact-foam"
+scene = "packages/ocean/goldens/scenes/contact_foam.scene.toml"
+args = ["--no-grid"]

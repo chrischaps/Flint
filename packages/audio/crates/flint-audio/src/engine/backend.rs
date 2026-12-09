@@ -14,7 +14,7 @@
 //! protocol (`Command::encode` and `Mixer::command` match every command,
 //! and `every_op_reads_back` checks the reader).
 
-use crate::bus::Bus;
+use crate::bus::{Bus, Echo, Reverb};
 use crate::clocked::ClockedMixer;
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
@@ -23,7 +23,7 @@ use kira::sound::static_sound::StaticSoundData;
 use kira::Decibels;
 use web_time::Instant;
 
-use super::MixCounts;
+use super::{MixCounts, MixLevels};
 
 /// One sound to start: the engine's decoded copy of it when it keeps one,
 /// and how it plays. `db` already has the master volume in it.
@@ -99,9 +99,20 @@ pub(crate) trait MixerBackend {
     /// exist from the start, open; this comes for each other bus, in
     /// number order.
     fn add_bus(&mut self, bus: Bus, parent: Option<Bus>, db: Decibels, lowpass: f32) -> Result<()>;
+    /// Let go of the bus made last (#2078: a scene's, as it goes): what
+    /// still plays on it plays to its end, and its number is free.
+    fn drop_bus(&mut self, bus: Bus);
     fn set_bus_volume(&mut self, bus: Bus, db: Decibels, tween_secs: f64);
+    /// The main track's volume, over every bus and stem bus (#2071: a
+    /// script's `set_bus_volume("master", ..)`, and a run's mute).
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64);
     /// A bus's own low-pass cutoff, Hz (#1218).
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64);
+    /// A bus's own reverb and echo (#2077): their mix moves over
+    /// `tween_secs`, the rest changes at once. Every bus has both, at a mix
+    /// of 0 until this.
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64);
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64);
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64);
 
     fn create_listener(&mut self, pos: glam::Vec3, orientation: glam::Quat) -> Result<()>;
@@ -137,6 +148,23 @@ pub(crate) trait MixerBackend {
     fn clock_now(&self, epoch: Instant) -> Option<f64>;
     /// How long after it is mixed a sound is heard, seconds, if known.
     fn output_latency(&self) -> Option<f64>;
+    /// How loud the main track and each bus have been lately (#2068): what
+    /// was mixed since the last read here, the last report remote. A meter
+    /// with nothing new keeps its level; with no mixer, all is silence.
+    fn read_levels(&mut self, levels: &mut MixLevels);
+
+    /// Mix `secs` more of game time: a mixer on the game clock (a stepped
+    /// run's, #2070) renders it now; one with a device runs itself.
+    fn advance(&mut self, secs: f64);
+    /// The game seconds a mixer on the game clock has mixed; `None` for one
+    /// on the wall clock (a device, the browser's) and for none.
+    fn game_clock(&self) -> Option<f64>;
+    /// Keep every sample mixed from now on, for [`take_mix`](Self::take_mix)
+    /// (#2067): only a mixer on the game clock can, since only its samples
+    /// are the same every run. Says whether it does.
+    fn keep_mix(&mut self) -> bool;
+    /// The samples kept since [`keep_mix`](Self::keep_mix), handed over.
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix>;
 
     /// The mixer content with its own clock and stem buses starts on (a
     /// music suite, #1216), or why there is none here.
@@ -180,8 +208,12 @@ impl MixerBackend for Silent {
     fn add_bus(&mut self, _: Bus, _: Option<Bus>, _: Decibels, _: f32) -> Result<()> {
         Ok(())
     }
+    fn drop_bus(&mut self, _: Bus) {}
     fn set_bus_volume(&mut self, _: Bus, _: Decibels, _: f64) {}
+    fn set_main_volume(&mut self, _: Decibels, _: f64) {}
     fn set_bus_lowpass(&mut self, _: Bus, _: f32, _: f64) {}
+    fn set_bus_reverb(&mut self, _: Bus, _: Reverb, _: f64) {}
+    fn set_bus_echo(&mut self, _: Bus, _: Echo, _: f64) {}
     fn set_filter_cutoff(&mut self, _: f32, _: f64) {}
     fn create_listener(&mut self, _: glam::Vec3, _: glam::Quat) -> Result<()> {
         Ok(())
@@ -216,6 +248,20 @@ impl MixerBackend for Silent {
         Some(epoch.elapsed().as_secs_f64())
     }
     fn output_latency(&self) -> Option<f64> {
+        None
+    }
+    fn read_levels(&mut self, levels: &mut MixLevels) {
+        levels.main = Default::default();
+        levels.buses.fill(Default::default());
+    }
+    fn advance(&mut self, _: f64) {}
+    fn game_clock(&self) -> Option<f64> {
+        None
+    }
+    fn keep_mix(&mut self) -> bool {
+        false
+    }
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
         None
     }
     fn host(&mut self) -> std::result::Result<&mut dyn ClockedMixer, Unhosted> {

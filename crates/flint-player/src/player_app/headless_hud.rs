@@ -10,7 +10,7 @@
 //! clock of 0 (egui's own animations never move a still).
 
 use super::fonts::{font_definitions, script_families, text_measurer, ProjectFonts};
-use super::hud_render::render_draw_commands;
+use super::hud_render::{render_draw_commands, sprite_image};
 use super::text_halo::TextHalos;
 use flint_core::project::{AssetKind, AssetScope};
 use flint_script::context::{DrawCommand, DrawItem, TextMeasurer};
@@ -61,6 +61,12 @@ impl HeadlessHud {
     ) -> Self {
         let format = format.remove_srgb_suffix();
         let ctx = egui::Context::default();
+        // egui's limit is the device's, as the window's and the offscreen
+        // player's are: egui's own default of 2048 refused a title sprite
+        // the window draws (#1838). Kept by every pass, whose input leaves
+        // it unset.
+        let max_texture_side = device.limits().max_texture_dimension_2d as usize;
+        ctx.input_mut(|i| i.max_texture_side = max_texture_side);
         let defs = font_definitions(&ProjectFonts::find(&scope.project, &scope.scene_dir));
         let fonts = script_families(&defs);
         ctx.set_fonts(defs);
@@ -152,12 +158,8 @@ impl HeadlessHud {
             };
             match loaded {
                 Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        rgba.as_raw(),
-                    );
+                    let max_side = self.ctx.input(|i| i.max_texture_side);
+                    let image = sprite_image(name, img.to_rgba8(), max_side);
                     let handle = self
                         .ctx
                         .load_texture(name, image, egui::TextureOptions::LINEAR);

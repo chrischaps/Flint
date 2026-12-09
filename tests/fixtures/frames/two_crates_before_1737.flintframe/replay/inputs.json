@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "frame": {
+    "time": 0.0,
+    "dt": 0.016666668,
+    "look_time": null,
+    "grass_time": 0.0,
+    "grass_wooze": null,
+    "shallow_wooze": [],
+    "boil_seed": 0,
+    "boil_amount": 0.0,
+    "boil_step": 0.0,
+    "pixels_per_point": 1.0,
+    "view_2d_offset": [
+      0.0,
+      0.0
+    ],
+    "view_2d_ortho_height": 0.0,
+    "view_2d_aspect_ratio": 1.7777778,
+    "particles": false,
+    "world_lines": [],
+    "grass_benders": [],
+    "contact_velocities": {},
+    "ocean_tint": null,
+    "style_field": []
+  },
+  "renderer": {
+    "styles": {},
+    "post_process_debug": "PostProcessConfig {\n    exposure: 1.0,\n    vignette_enabled: false,\n    vignette_intensity: 0.3,\n    vignette_smoothness: 2.0,\n    chromatic_aberration: 0.0,\n    radial_blur: 0.0,\n    bloom_enabled: true,\n    bloom_intensity: 0.04,\n    bloom_threshold: 1.0,\n    bloom_soft_threshold: 0.5,\n    ssao_enabled: true,\n    ssao_radius: 0.5,\n    ssao_intensity: 1.0,\n    ssao_bias: 0.025,\n    ssao_samples: 64,\n    dof_strength: 0.0,\n    dof_focus_distance: 10.0,\n    dof_focus_range: 5.0,\n    fog_enabled: false,\n    fog_color: [\n        0.7,\n        0.75,\n        0.82,\n    ],\n    fog_density: 0.02,\n    fog_start: 5.0,\n    fog_end: 100.0,\n    fog_height_enabled: false,\n    fog_height_falloff: 0.1,\n    fog_height_origin: 0.0,\n    fog_height_density: 0.0,\n    fog_tint_color: [\n        0.42,\n        0.5,\n        0.65,\n    ],\n    fog_tint_strength: 0.0,\n    fog_tint_start: 100.0,\n    fog_tint_end: 1000.0,\n    volumetric_enabled: false,\n    volumetric_samples: 32,\n    volumetric_density: 1.0,\n    volumetric_max_distance: 100.0,\n    volumetric_decay: 0.98,\n    desaturate: 0.0,\n    grade_lift: [\n        0.0,\n        0.0,\n        0.0,\n    ],\n    grade_gamma: [\n        1.0,\n        1.0,\n        1.0,\n    ],\n    grade_gain: [\n        1.0,\n        1.0,\n        1.0,\n    ],\n    film_grain: 0.0,\n    dither_enabled: false,\n    dither_intensity: 0.03,\n    dither_style: 0,\n    fxaa: false,\n    edge_depth: 0.6,\n    edge_normal: 2.5,\n    boil_on: 2,\n    motion_hold: 0.0,\n    tear: 0.0,\n    tear_scale: 3.0,\n    tear_iris: false,\n    enabled: true,\n    ground_fog_density: 0.0,\n    ground_fog_color: [\n        0.8,\n        0.82,\n        0.86,\n    ],\n    ground_fog_falloff: 0.5,\n    ground_fog_steps: 24,\n    boil: BoilFrame {\n        seed: 0,\n        amount: 0.0,\n        step: 0.0,\n    },\n    styles: StyleSettings {\n        styles: {},\n    },\n}",
+    "quality": {
+      "bloom": "true",
+      "draw_distance_scale": "1",
+      "fog": "true",
+      "lod_scale": "1",
+      "msaa": "1",
+      "post_process": "true",
+      "render_scale": "1",
+      "render_scale_auto": "false",
+      "shadow_cascades": "3",
+      "shadow_distance": "200",
+      "shadow_resolution": "96",
+      "shadows": "true",
+      "ssao": "true",
+      "ssao_samples": "64",
+      "volumetric": "true"
+    },
+    "msaa": 1,
+    "render_scale": 1.0,
+    "debug_mode": "Pbr",
+    "selected": null,
+    "grid": false,
+    "motion_hold": {
+      "time": 0.0,
+      "rates": {},
+      "matrices": [],
+      "bones": []
+    },
+    "skinning": [],
+    "asset_bones": {},
+    "part_tints": {},
+    "part_softness": {},
+    "echo_lighten": [],
+    "style_history": []
+  },
+  "particles": []
+}

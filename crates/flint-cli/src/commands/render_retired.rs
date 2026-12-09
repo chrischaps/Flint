@@ -316,7 +316,9 @@ mod tests {
             assert_eq!(written, &old);
             assert!(e.to_string().contains(new.as_str()), "{old}: {e}");
             let args = parse(new).unwrap_or_else(|e| panic!("{old} -> {new}: {e}"));
-            let styles = flint_render::stylize::StyleRegistry::new();
+            // The CLI's base registry: a retired flag's style may be a
+            // package's (contour's, Kuwahara's, #1957)
+            let styles = crate::base_styles();
             super::super::render_post::check(&args, &styles)
                 .and_then(|()| super::super::render_post::post_process_config(&args, None, &styles))
                 .unwrap_or_else(|e| panic!("{old} -> {new}: {e}"));

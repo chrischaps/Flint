@@ -51,6 +51,9 @@ pub struct LaunchOptions {
     /// Frames the CPU may queue ahead of the display, 1 to 3
     /// (`--frame-latency`); `None` is `FLINT_FRAME_LATENCY`'s, else 2.
     pub frame_latency: Option<u32>,
+    /// HDR output (`--hdr-output`, #1356); `None` is `FLINT_HDR_OUTPUT`'s,
+    /// else off. Read when the window opens.
+    pub hdr_output: Option<flint_render::HdrWish>,
     /// Pace the game clock to the monitor's refresh under vsync
     /// (`--no-pacing` is `Some(false)`); `None` is `FLINT_PACING`'s, else on.
     pub pacing: Option<bool>,
@@ -97,6 +100,10 @@ pub struct LaunchOptions {
     /// opens already this many game seconds in, over its `[scene] prewarm`
     /// (0 turns the scene's off). `scene_prewarm.rs`.
     pub prewarm: Option<f64>,
+    /// `--debug-mode` (#1770, the web's `?debug_mode=`): a shading mode,
+    /// handed to the renderer when it is made, or a package's debug view,
+    /// shown from the first frame (`ShownViews`; the F3 panel turns it off).
+    pub debug_mode: Option<flint_package::debug_view::DebugChoice>,
     /// `--look` (#435): a look (a name or a `.look.toml` path) merged over
     /// every scene's `[post_process]` as it loads, as `flint render --look`
     /// does. Found again at each load, after that scene's user styles.
@@ -145,6 +152,9 @@ pub struct LaunchOptions {
     /// to an entity the player spawns in every scene it enters (`playtest`,
     /// then `playtest_2` ...), loaded beside the scene's own scripts.
     pub test_scripts: Vec<std::path::PathBuf>,
+    /// `--sound-out FILE` (#2067): the stepped run's mix, kept from its
+    /// first sample and written there as a WAV at the exit.
+    pub sound_out: Option<std::path::PathBuf>,
     /// `--inspect-listen` (#713): the loopback socket that answers queries
     /// about the live world, handed to its subsystem at the start.
     #[cfg(not(target_arch = "wasm32"))]
@@ -166,6 +176,7 @@ impl Default for LaunchOptions {
             pass_knobs: None,
             vsync: None,
             frame_latency: None,
+            hdr_output: None,
             pacing: None,
             procgen_mode: ProcGenMode::Immediate,
             render_scale: Default::default(),
@@ -177,6 +188,7 @@ impl Default for LaunchOptions {
             touch_device: false,
             hold_at: None,
             prewarm: None,
+            debug_mode: None,
             look: None,
             style_specs: Vec::new(),
             style_time: None,
@@ -189,6 +201,7 @@ impl Default for LaunchOptions {
             load_report: false,
             headless_screen: None,
             test_scripts: Vec::new(),
+            sound_out: None,
             #[cfg(not(target_arch = "wasm32"))]
             inspect: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -211,6 +224,7 @@ impl std::fmt::Debug for LaunchOptions {
             pass_knobs,
             vsync,
             frame_latency,
+            hdr_output,
             pacing,
             procgen_mode,
             render_scale,
@@ -222,6 +236,7 @@ impl std::fmt::Debug for LaunchOptions {
             touch_device,
             hold_at,
             prewarm,
+            debug_mode,
             look,
             style_specs,
             style_time,
@@ -234,6 +249,7 @@ impl std::fmt::Debug for LaunchOptions {
             load_report,
             headless_screen,
             test_scripts,
+            sound_out,
             #[cfg(not(target_arch = "wasm32"))]
             inspect,
             #[cfg(not(target_arch = "wasm32"))]
@@ -247,6 +263,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("pass_knobs", pass_knobs)
             .field("vsync", vsync)
             .field("frame_latency", frame_latency)
+            .field("hdr_output", hdr_output)
             .field("pacing", pacing)
             .field("procgen_mode", procgen_mode)
             .field("render_scale", render_scale)
@@ -258,6 +275,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("touch_device", touch_device)
             .field("hold_at", hold_at)
             .field("prewarm", prewarm)
+            .field("debug_mode", debug_mode)
             .field("look", look)
             .field("style_specs", style_specs)
             .field("style_time", style_time)
@@ -269,7 +287,8 @@ impl std::fmt::Debug for LaunchOptions {
             .field("save_seed", save_seed)
             .field("load_report", load_report)
             .field("headless_screen", headless_screen)
-            .field("test_scripts", test_scripts);
+            .field("test_scripts", test_scripts)
+            .field("sound_out", sound_out);
         #[cfg(not(target_arch = "wasm32"))]
         s.field("inspect", &inspect.is_some())
             .field("world_dump", &world_dump.is_some());
@@ -351,7 +370,8 @@ pub(super) struct PostOverrides {
     pub(super) held_mode_params: [f32; 4],
     /// What the mode overwrote, put back the frame the script stops asking
     /// (a dead or hot-reloaded script must never freeze a tear over the
-    /// world), and the ocean tint it draws (`flint_render::render_mode`).
+    /// world), and the mode it drew, lent to the render features
+    /// (`flint_render::render_mode`: the ocean package tints its sea by it).
     pub(super) mode_shim: flint_render::render_mode::RenderModeShim,
     /// Rendering & Effects panel's "freeze script post overrides" switch
     /// (ADR 0053): while true the per-frame script/ladder override stamp is
@@ -398,10 +418,11 @@ impl PostOverrides {
         self.mode_shim.stamp(config, mode);
     }
 
-    /// The ocean tint the render mode draws (blood, the underside), for the
-    /// frame's inputs.
-    pub(super) fn ocean_tint(&self) -> Option<flint_render::OceanTint> {
-        self.mode_shim.ocean_tint()
+    /// The render mode drawn last, if any: lent to the frame's render
+    /// features (the ocean package's sea takes blood and the underside
+    /// from it, #1741).
+    pub(super) fn shown_mode(&self) -> Option<&flint_render::render_mode::RenderMode> {
+        self.mode_shim.shown()
     }
 }
 
@@ -589,6 +610,9 @@ pub(super) struct Outcome {
     /// read from and why (#723). The scene playing then is kept, and the run
     /// exits non-zero when it ends.
     pub(super) scene_failure: Option<String>,
+    /// Why `--sound-out`'s file wasn't written at the exit (#2067).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) sound_out_failure: Option<String>,
 }
 
 /// What the styles keep between frames.

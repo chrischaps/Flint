@@ -29,6 +29,7 @@ use flint_asset::HeldAssets;
 use flint_core::diagnostic::{self, codes, Diagnostic};
 use flint_core::project::{self, AssetKind, Project};
 use flint_core::vfs;
+use flint_schema::scene_rules::SceneRules;
 use flint_schema::{references, validate_component, validate_table, ReferenceKind, SchemaRegistry};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -330,11 +331,13 @@ fn diagnose_entities(
     } else if !scene.entities.is_empty() {
         let mut names: Vec<&String> = scene.entities.keys().collect();
         names.sort_unstable();
+        let rules = scene_rules(registry);
         for name in names {
             diagnose_entity(
                 name,
                 &scene.entities[name],
                 registry,
+                &rules,
                 lookup.as_deref_mut(),
                 &mut found,
             );
@@ -344,12 +347,24 @@ fn diagnose_entities(
     // out (#1581): the component loads, and nothing reads the field
     if let Some(in_use) = registry.packages() {
         found.extend(unlisted_fields(scene, in_use));
+        // A field the left-out package declares too (a terrain's
+        // `grass.*`, the grass package's schema part since #1863) is in no
+        // schema here: its `unlisted-package` names the fix, so it isn't
+        // also an `unknown-field` hinting at a schema layer
+        found.retain(|d| {
+            d.code != codes::UNKNOWN_FIELD
+                || !matches!((&d.component, &d.field), (Some(c), Some(f))
+                    if in_use
+                        .left_out_owner(flint_core::package::Kind::Field, &format!("{c}.{f}"))
+                        .is_some())
+        });
     }
     // A loop of parents needs the whole scene to see, and no schema
     if lookup.is_some() {
         found.extend(parent_cycles(scene));
-        // So does which entity is the player
-        found.extend(second_players(scene, registry));
+        // So does which entity a component read on one is read on (a
+        // package's `one` rule: first-person's player)
+        found.extend(second_readers(scene, registry));
     }
     if let Some(file) = file {
         for d in &mut found {
@@ -389,17 +404,46 @@ pub fn unlisted_fields(scene: &SceneFile, in_use: &flint_core::package::InUse) -
             };
             let mut fields: Vec<&String> = table.keys().collect();
             fields.sort_unstable();
+            // A family of keys (`terrain.grass.*`, #1896) is one use an
+            // entity: said once, at the first key written
+            let mut said: Vec<&str> = Vec::new();
             for field in fields {
                 let item = format!("{component}.{field}");
-                if let Some(package) = in_use.left_out_owner(Kind::Field, &item) {
-                    found.push(
-                        in_use
-                            .unlisted(Kind::Field, &item, &package.name)
-                            .entity(name.as_str())
-                            .component(component.as_str())
-                            .field(field.as_str()),
-                    );
+                let Some(package) = in_use.left_out_owner(Kind::Field, &item) else {
+                    continue;
+                };
+                let Some(entry) = package.provides.entry_for(Kind::Field, &item) else {
+                    continue;
+                };
+                if said.contains(&entry) {
+                    continue;
                 }
+                said.push(entry);
+                found.push(
+                    in_use
+                        .unlisted(Kind::Field, entry, &package.name)
+                        .entity(name.as_str())
+                        .component(component.as_str())
+                        .field(field.as_str()),
+                );
+            }
+        }
+    }
+    // A field of a scene table a left-out package gives its meaning (#1915:
+    // invert's `[post_process.styles.invert]`), once an entry
+    let tables = scene.scene_tables();
+    for package in &in_use.left_out {
+        for entry in package.provides.of(Kind::Field) {
+            let Some((table, field)) = flint_core::package::field_of(entry) else {
+                continue;
+            };
+            if flint_core::package::table_writes_field(entry, &tables) {
+                found.push(
+                    in_use
+                        .unlisted(Kind::Field, entry, &package.name)
+                        .table(table)
+                        .field(field.trim_end_matches(".*")),
+                );
             }
         }
     }
@@ -472,50 +516,75 @@ fn parent_cycles(scene: &SceneFile) -> Vec<Diagnostic> {
     found
 }
 
-/// `second-player` (#1212): the player is the first entity by name that
-/// carries a `character_controller`, written or from its archetype
-/// (`flint_physics::PhysicsSystem::initialize` walks the world's names in
-/// order and takes the first), and the controller of every other entity is
-/// never read: it doesn't walk, turn or jump. One warning on each of those,
-/// naming the player. A warning: the scene plays, with one player.
-fn second_players(scene: &SceneFile, registry: &SchemaRegistry) -> Vec<Diagnostic> {
-    use flint_core::components::CHARACTER_CONTROLLER;
-    let mut carrying: Vec<&str> = scene
-        .entities
-        .iter()
-        .filter(|(_, entity)| {
-            entity.components.contains_key(CHARACTER_CONTROLLER)
-                || entity
+/// The components whose own schemas give the scene pass rules
+/// (`[component.<name>.scene]`, #1688), in name order: a package says what
+/// is wrong with a scene's use of its components, and the pass knows the
+/// kinds of rule and no component. A left-out package brings no schemas,
+/// so no rules; a component of a package the host was built without is
+/// that package's one line ([`SchemaRegistry::built_without`]).
+fn scene_rules(registry: &SchemaRegistry) -> Vec<(&str, &SceneRules)> {
+    let mut rules = registry.scene_rules();
+    rules.retain(|(component, _)| {
+        !registry
+            .built_without()
+            .iter()
+            .any(|without| without.components.iter().any(|c| c == component))
+    });
+    rules
+}
+
+/// Whether `entity` carries `component`: written, or listed by its
+/// archetype.
+fn carries(
+    entity: &EntityDef,
+    archetype: Option<&flint_schema::ArchetypeSchema>,
+    component: &str,
+) -> bool {
+    entity.components.contains_key(component)
+        || archetype.is_some_and(|a| a.components.iter().any(|c| c == component))
+}
+
+/// A `one` rule's said (#1212's `second-player`, first-person's since
+/// #1688): one entity a scene reads the component, the first by name that
+/// carries it, written or from its archetype, and every other one's is never
+/// read. Said on each of those, naming the one read, at its code's listed
+/// severity.
+fn second_readers(scene: &SceneFile, registry: &SchemaRegistry) -> Vec<Diagnostic> {
+    let mut names: Vec<&str> = scene.entities.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    let mut found = Vec::new();
+    for (component, rules) in scene_rules(registry) {
+        let Some(one) = &rules.one else {
+            continue;
+        };
+        let Some((code, severity)) = one.listed() else {
+            continue;
+        };
+        let carrying: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| {
+                let entity = &scene.entities[*name];
+                let archetype = entity
                     .archetype
                     .as_deref()
-                    .and_then(|a| registry.get_archetype(a))
-                    .is_some_and(|a| a.components.iter().any(|c| c == CHARACTER_CONTROLLER))
-        })
-        .map(|(name, _)| name.as_str())
-        .collect();
-    carrying.sort_unstable();
-    let Some((player, others)) = carrying.split_first() else {
-        return Vec::new();
-    };
-    others
-        .iter()
-        .map(|&other| {
-            Diagnostic::warning(
-                codes::SECOND_PLAYER,
-                format!(
-                    "`{player}` is the player (the first entity by name with a \
-                     `character_controller`), so this one's controller is never read"
-                ),
-            )
-            .entity(other)
-            .component(CHARACTER_CONTROLLER)
-            .hint(format!(
-                "keep one `character_controller` in the scene; to make `{other}` the player, \
-                 take it off `{player}`. A character a script walks needs none: \
-                 `move_character(id, dx, dy, dz)` moves any collider"
-            ))
-        })
-        .collect()
+                    .and_then(|a| registry.get_archetype(a));
+                carries(entity, archetype, component)
+            })
+            .collect();
+        let Some((first, others)) = carrying.split_first() else {
+            continue;
+        };
+        let words =
+            |text: &str, other: &str| text.replace("{first}", first).replace("{entity}", other);
+        found.extend(others.iter().map(|&other| {
+            Diagnostic::new(severity, code, words(&one.message, other))
+                .entity(other)
+                .component(component)
+                .hint_opt(one.hint.as_deref().map(|hint| words(hint, other)))
+        }));
+    }
+    found
 }
 
 /// What to do about a table named after a kind of light: nothing reads it,
@@ -776,80 +845,95 @@ fn asset_noun(kinds: &[AssetKind]) -> String {
     nouns.join(" or ")
 }
 
-/// `needs-component` (#804): a `collider` on an entity with no `rigidbody`,
-/// written or given by its archetype. Physics hands a collider to Rapier only
-/// as part of its entity's body, so this one collides with nothing; the
-/// player says the same once it runs (`flint_physics`'
-/// `report_lone_colliders`, #685), and this says it before. A terrain or a
-/// spline mesh makes its own static trimesh, so it is not this. A warning,
-/// as the player's is: a script may add the body later.
-fn lone_collider(
+/// A `needs` rule's `needs-component` (#804; physics' `collider` with no
+/// `rigidbody` since #1688): the entity carries the rule's component,
+/// written or from its archetype, and neither the one it needs nor any that
+/// stands in for it (`unless`: a terrain or a spline mesh makes its own
+/// trimesh). The package that reads it says the same once the game runs
+/// (`flint_physics`' `report_lone_colliders`, #685); this says it before. A
+/// warning, as the player's is: a script may add the other later.
+fn unmet_needs(
     entity: &EntityDef,
     archetype: Option<&flint_schema::ArchetypeSchema>,
-) -> Option<Diagnostic> {
-    use flint_core::components as comp;
-    let has = |component: &str| {
-        entity.components.contains_key(component)
-            || archetype.is_some_and(|a| a.components.iter().any(|c| c == component))
-    };
-    let own_trimesh = has(comp::TERRAIN) || has("spline_mesh");
-    (has(comp::COLLIDER) && !has(comp::RIGIDBODY) && !own_trimesh).then(|| {
-        Diagnostic::warning(
-            codes::NEEDS_COMPONENT,
-            "a collider with no rigidbody collides with nothing",
-        )
-        .component(comp::COLLIDER)
-        .hint(
-            "add a `rigidbody` to the entity, `body_type = \"static\"` for scenery, or remove \
-             the collider",
-        )
-    })
-}
-
-/// `bad-enum-value` (#1220): a `collider.layer`, or an entry of
-/// `collider.mask`, that is neither `default` nor one of the project's
-/// `[project.physics] layers`, written or from the archetype. Physics says
-/// the same once the game runs (`flint_physics`' `groups_of`, #729), in the
-/// same words (`flint_core::collision_layers::unknown_layer`); this says it
-/// before. A value that is no string is the schema's `bad-type`, not this.
-fn unknown_layers(
-    entity: &EntityDef,
-    archetype: Option<&flint_schema::ArchetypeSchema>,
-    project: &Project,
+    rules: &[(&str, &SceneRules)],
 ) -> Vec<Diagnostic> {
-    use flint_core::collision_layers::{layer_names, unknown_layer, LayerUse};
-    use flint_core::components as comp;
-    let field = |key: &str| {
-        entity
-            .components
-            .get(comp::COLLIDER)
-            .and_then(|collider| collider.get(key))
-            .or_else(|| archetype.and_then(|a| a.get_default(comp::COLLIDER, key)))
-    };
-    let names = layer_names(&project.physics_layers);
-    let known = |name: &str| names.contains(&name);
+    let has = |component: &str| carries(entity, archetype, component);
     let mut found = Vec::new();
-    if let Some(layer) = field("layer").and_then(toml::Value::as_str) {
-        if !known(layer) {
-            found.push(unknown_layer(layer, &names, LayerUse::Layer).field("layer"));
+    for &(component, rules) in rules {
+        if !has(component) {
+            continue;
         }
-    }
-    let mask = field("mask").and_then(toml::Value::as_array);
-    for (i, entry) in mask.into_iter().flatten().enumerate() {
-        if let Some(layer) = entry.as_str().filter(|layer| !known(layer)) {
-            found.push(unknown_layer(layer, &names, LayerUse::Mask).field(format!("mask[{i}]")));
+        for need in &rules.needs {
+            if has(&need.component) || need.unless.iter().any(|c| has(c)) {
+                continue;
+            }
+            found.push(
+                Diagnostic::warning(codes::NEEDS_COMPONENT, need.message.clone())
+                    .component(component)
+                    .hint_opt(need.hint.clone()),
+            );
         }
     }
     found
-        .into_iter()
-        .map(|d| d.component(comp::COLLIDER))
-        .collect()
+}
+
+/// `bad-enum-value` (#1220): a value of a field a component's rules say
+/// names a collision layer (`layers`: physics' `collider.layer`, and each
+/// entry of its `mask`) that is neither `default` nor one of the project's
+/// `[project.physics] layers`, written or from the archetype. The package
+/// says the same once the game runs (`flint_physics`' `groups_of`, #729), in
+/// the same words (`flint_core::collision_layers::unknown_layer`); this says
+/// it before. A value that is no string is the schema's `bad-type`, not
+/// this.
+fn unknown_layers(
+    entity: &EntityDef,
+    archetype: Option<&flint_schema::ArchetypeSchema>,
+    rules: &[(&str, &SceneRules)],
+    project: &Project,
+) -> Vec<Diagnostic> {
+    use flint_core::collision_layers::{layer_names, unknown_layer, LayerUse};
+    let names = layer_names(&project.physics_layers);
+    let known = |name: &str| names.contains(&name);
+    let mut found = Vec::new();
+    for &(component, rules) in rules {
+        if rules.layers.is_empty() || !carries(entity, archetype, component) {
+            continue;
+        }
+        for key in &rules.layers {
+            let value = entity
+                .components
+                .get(component)
+                .and_then(|data| data.get(key.as_str()))
+                .or_else(|| archetype.and_then(|a| a.get_default(component, key)));
+            match value {
+                Some(toml::Value::String(layer)) if !known(layer) => found.push(
+                    unknown_layer(layer, &names, LayerUse::Layer)
+                        .component(component)
+                        .field(key.as_str()),
+                ),
+                Some(toml::Value::Array(entries)) => {
+                    for (i, entry) in entries.iter().enumerate() {
+                        if let Some(layer) = entry.as_str().filter(|layer| !known(layer)) {
+                            found.push(
+                                unknown_layer(layer, &names, LayerUse::Mask)
+                                    .component(component)
+                                    .field(format!("{key}[{i}]")),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    found
 }
 
 fn diagnose_entity(
     name: &str,
     entity: &EntityDef,
     registry: &SchemaRegistry,
+    rules: &[(&str, &SceneRules)],
     mut lookup: Option<&mut Lookup>,
     found: &mut Vec<Diagnostic>,
 ) {
@@ -891,13 +975,13 @@ fn diagnose_entity(
         }
     }
 
-    if let Some(d) = lone_collider(entity, archetype) {
-        found.push(d.entity(name));
-    }
+    // What the entity's components' own schemas say of their use (#1688)
+    let needs = unmet_needs(entity, archetype, rules);
+    found.extend(needs.into_iter().map(|d| d.entity(name)));
     // The layers are the project's, so a pass with no project (a chunk's)
     // leaves them to the game
     if let Some(lookup) = lookup.as_deref() {
-        let layers = unknown_layers(entity, archetype, lookup.project);
+        let layers = unknown_layers(entity, archetype, rules, lookup.project);
         found.extend(layers.into_iter().map(|d| d.entity(name)));
     }
 
@@ -1059,6 +1143,19 @@ gold = { type = "i32", default = 0 }
 "#,
         ),
     ];
+
+    /// Physics' and first-person's own schema files, whose
+    /// `[component.<name>.scene]` rules the pass runs (#1688): what these
+    /// tests hold is the packages' words, which their runtime halves say
+    /// too.
+    const COLLIDER: (&str, &str) = (
+        "schemas/components/collider.toml",
+        include_str!("../../../packages/physics/schemas/components/collider.toml"),
+    );
+    const CHARACTER_CONTROLLER: (&str, &str) = (
+        "schemas/components/character_controller.toml",
+        include_str!("../../../packages/first-person/schemas/components/character_controller.toml"),
+    );
 
     /// Run `body` over the test schemas plus `files`, with the registry of
     /// both schema directories and the project found from the scenes folder.
@@ -1986,11 +2083,12 @@ sequence = ""
 
     /// The ticket's fourth box (#804): a collider with no rigidbody, written
     /// or given by an archetype, is the warning the player gives once it
-    /// runs; a terrain makes its own trimesh and is not one.
+    /// runs; a terrain makes its own trimesh and is not one. Physics' own
+    /// schema says it (#1688).
     #[test]
     fn a_collider_with_no_rigidbody_is_reported_before_the_game_runs() {
         let schemas: &[(&str, &str)] = &[
-            ("schemas/components/collider.toml", "[component.collider]\n"),
+            COLLIDER,
             (
                 "schemas/components/rigidbody.toml",
                 "[component.rigidbody]\n",
@@ -2045,9 +2143,6 @@ archetype = "crate"
     /// checked alike.
     #[test]
     fn an_undeclared_collider_layer_or_mask_names_the_nearest() {
-        let collider = "[component.collider]\n\n[component.collider.fields]\n\
-                        layer = { type = \"string\" }\n\
-                        mask = { type = \"array\", element = \"string\" }\n";
         let scene = r#"
 [scene]
 name = "s"
@@ -2068,7 +2163,7 @@ archetype = "crate"
                 "flint.toml",
                 "[project.physics]\nlayers = [\"player\", \"pickup\"]\n",
             ),
-            ("schemas/components/collider.toml", collider),
+            COLLIDER,
             (
                 "schemas/archetypes/crate.toml",
                 "[archetype.crate]\ncomponents = [\"collider\"]\n\n\
@@ -2121,15 +2216,17 @@ archetype = "crate"
     /// `default`, so a scene naming a layer is told to declare it.
     #[test]
     fn a_layer_in_a_project_with_none_is_told_to_declare_it() {
-        let found = found_in(
-            r#"
+        let scene = r#"
 [scene]
 name = "s"
 
 [entities.hero.collider]
 layer = "player"
 mask = ["default"]
-"#,
+"#;
+        let found = with_scene(
+            &[COLLIDER, ("scenes/a.scene.toml", scene)],
+            |registry, project| diagnose(Path::new("scenes/a.scene.toml"), registry, project),
         );
         let layer: Vec<&Diagnostic> = found
             .iter()
@@ -2150,13 +2247,11 @@ mask = ["default"]
     /// archetype) are one player, the first by name, as physics picks it;
     /// the other is told so, naming the player. One alone is no warning,
     /// and neither is a chunk's pass, which has no whole scene to count.
+    /// First-person's own schema says it (#1688).
     #[test]
     fn a_second_character_controller_names_the_player() {
         let schemas: &[(&str, &str)] = &[
-            (
-                "schemas/components/character_controller.toml",
-                "[component.character_controller]\n",
-            ),
+            CHARACTER_CONTROLLER,
             (
                 "schemas/archetypes/player.toml",
                 "[archetype.player]\ncomponents = [\"transform\", \"character_controller\"]\n",
@@ -2205,6 +2300,102 @@ archetype = "player"
             chunk.iter().all(|d| d.code != codes::SECOND_PLAYER),
             "{chunk:?}"
         );
+    }
+
+    /// #1688: the pass knows the kinds of rule and no component. A game's
+    /// own component says its needs and its one-a-scene in its schema, in
+    /// its words; the same component with no `scene` table (its package
+    /// left out, or a layer that declares it bare) says nothing; and a
+    /// component of a package the host was built without is that
+    /// package's one line, not its rules.
+    #[test]
+    fn a_components_own_schema_says_its_rules_and_the_pass_names_none() {
+        let lantern = r#"
+[component.lantern]
+[component.lantern.fields]
+glow = { type = "f32", default = 1.0 }
+
+[[component.lantern.scene.needs]]
+component = "fuel"
+unless = ["sunlight"]
+message = "a lantern with no fuel stays dark"
+hint = "give it some fuel"
+
+[component.lantern.scene.one]
+code = "second-player"
+message = "`{first}` carries the lantern; `{entity}`'s is never lit"
+hint = "take it off `{entity}` or off `{first}`"
+"#;
+        let bare = "[component.lantern]\n[component.lantern.fields]\nglow = \"f32\"\n";
+        let scene = r#"
+[scene]
+name = "s"
+
+[entities.bram.lantern]
+[entities.bram.fuel]
+
+[entities.ash.lantern]
+
+[entities.cora.lantern]
+[entities.cora.sunlight]
+"#;
+        let fuel = ("game/schemas/components/fuel.toml", "[component.fuel]\n");
+        let sunlight = (
+            "game/schemas/components/sunlight.toml",
+            "[component.sunlight]\n",
+        );
+        let said = |schema: &str, built_without: bool| {
+            let files = [
+                ("game/schemas/components/lantern.toml", schema),
+                fuel,
+                sunlight,
+                ("scenes/a.scene.toml", scene),
+            ];
+            with_scene(&files, |registry, project| {
+                let mut registry = registry.clone();
+                if built_without {
+                    registry.set_built_without(vec![flint_core::package::BuiltWithout {
+                        package: "lamps".into(),
+                        components: vec!["lantern".into()],
+                        scene_tables: Vec::new(),
+                        archetypes: Vec::new(),
+                    }]);
+                }
+                diagnose(Path::new("scenes/a.scene.toml"), &registry, project)
+                    .iter()
+                    .map(|d| format!("{d} ({})", d.hint.as_deref().unwrap_or("")))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            said(lantern, false),
+            [
+                "warning[needs-component] entity 'ash' component 'lantern': a lantern with no \
+                 fuel stays dark (give it some fuel)",
+                "warning[second-player] entity 'bram' component 'lantern': `ash` carries the \
+                 lantern; `bram`'s is never lit (take it off `bram` or off `ash`)",
+                "warning[second-player] entity 'cora' component 'lantern': `ash` carries the \
+                 lantern; `cora`'s is never lit (take it off `cora` or off `ash`)",
+            ]
+        );
+        assert_eq!(said(bare, false), Vec::<String>::new());
+        assert_eq!(said(lantern, true), Vec::<String>::new());
+    }
+
+    /// A rule naming a code no list holds refuses its file, naming the
+    /// nearest code (#1688): a warning nobody could allow is a typo.
+    #[test]
+    fn a_rule_with_an_unknown_code_refuses_its_schema_file() {
+        let typo = "[component.lantern]\n[component.lantern.scene.one]\n\
+                    code = \"second-playr\"\nmessage = \"m\"\n";
+        let mut source = MemorySource::new();
+        source.insert("schemas/components/lantern.toml", typo);
+        let refused = vfs::scoped(Arc::new(source), || {
+            SchemaRegistry::load_from_directories(&["schemas"]).unwrap_err()
+        });
+        let said = refused.to_string();
+        assert!(said.contains("lantern.toml"), "{said}");
+        assert!(said.contains("did you mean `second-player`?"), "{said}");
     }
 
     /// The loaders say the same things: a reference to nothing doesn't stop

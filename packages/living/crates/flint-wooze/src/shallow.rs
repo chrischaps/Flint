@@ -1,6 +1,8 @@
-//! Shallow wooze's clocks (#215), and woozy grass's (#252): what a `shallow_wooze`
-//! component and `grass.wooze` ask of the renderer each frame, handed over as
-//! flint-render's `FrameInputs::shallow_wooze`, `grass_time` and `grass_wooze`.
+//! Shallow wooze's clocks (#215), and the field's beat where the viewer stands
+//! (#252, #1742): what a `shallow_wooze` component asks of the renderer each frame,
+//! handed over as flint-render's `FrameInputs::shallow_wooze`, and what woozy
+//! grass sways and is combed by, lent as a [`ViewerBeat`] that the grass
+//! package's `[with.living]` part reads.
 //! The player's living subsystem and the scene viewer each keep one of each
 //! (#739; they were the player's alone). They were `flint_render::shallow_wooze`
 //! until #1330: the renderer takes only their answers, plain data in
@@ -196,43 +198,29 @@ fn members_of(world: &FlintWorld) -> Vec<Member> {
     members
 }
 
-/// Woozy grass (#252): a grass field with `grass.wooze` sways on the wooze field's
-/// clock instead of the wall clock, and is combed each beat by the noise shallow
-/// wooze moves meshes by.
+/// The wooze field's beat where the viewer stands (#252; #1742): one clock for
+/// what sways round the viewer, read where they stand, like the shading boil's.
+/// Woozy grass (`grass.wooze`, the grass package's) sways on it instead of the
+/// wall clock and is combed each beat by the noise shallow wooze moves meshes
+/// by: the grass compute knows nothing of zones, and the grass a viewer sees is
+/// the grass round them. It counts beats as a [`ShallowClock`] does, so the
+/// meadow changes drawing on the same beat as a bench standing in it.
 ///
-/// One clock for the whole field, read where the viewer stands, like the shading
-/// boil's: the grass compute knows nothing of zones, and the grass a viewer sees is
-/// the grass round them. It counts beats as a [`ShallowClock`] does, so the meadow
-/// changes drawing on the same beat as a bench standing in it.
+/// The living subsystem (and the scene viewer's field clocks) keep one for a
+/// scene with a field and lend it through `FrameInputs::features`; the grass
+/// package's `[with.living]` part reads it, so living names no grass.
 #[derive(Debug, Clone, Default)]
-pub struct GrassWooze {
+pub struct ViewerBeat {
     clock: Option<ShallowClock>,
     /// Seconds of sway a beat is worth: the field's step where it started, so the
     /// sway keeps its authored speed on average and slows where the field does.
     seconds_per_beat: f64,
     now: Option<ShallowNow>,
-    /// The comb's `(amplitude, wavelength)` as of the last advance.
-    comb: (f32, f32),
 }
 
-impl GrassWooze {
-    /// Move on by `dt` at `time` with the viewer at `viewer`, if the grass asks
-    /// for it: `comb` is its authored `(amplitude, wavelength)`
-    /// (`flint_geometry::grass::GrassConfig::wooze_comb`). Grass that doesn't ask goes
-    /// back to the wall clock.
-    pub fn advance(
-        &mut self,
-        comb: Option<(f32, f32)>,
-        field: &WoozeField,
-        viewer: [f32; 3],
-        time: f64,
-        dt: f64,
-    ) {
-        let Some((amplitude, wavelength)) = comb else {
-            self.clock = None;
-            self.now = None;
-            return;
-        };
+impl ViewerBeat {
+    /// Move on by `dt` at `time` with the viewer at `viewer`.
+    pub fn advance(&mut self, field: &WoozeField, viewer: [f32; 3], time: f64, dt: f64) {
         let sample = field.sample(viewer, time);
         if self.clock.is_none() {
             self.seconds_per_beat = f64::from(sample.step.max(crate::STEP_MIN));
@@ -241,36 +229,25 @@ impl GrassWooze {
             .clock
             .get_or_insert_with(|| ShallowClock::starting(time - dt, &sample));
         self.now = Some(clock.advance(dt, &sample));
-        self.comb = (amplitude.max(0.0), wavelength.max(WAVELENGTH_MIN));
     }
 
-    /// The grass's clock (`FrameInputs::grass_time`), or `None` for the frame's.
-    /// It holds for the first part of each beat and glides over the rest, as a
-    /// tree's pose does, so the blades rest and then sweep on together.
+    /// The sway's clock: seconds, `None` before the first beat. It holds for the
+    /// first part of each beat and glides over the rest, as a tree's pose does,
+    /// so the blades rest and then sweep on together.
     pub fn sway_time(&self) -> Option<f32> {
         self.now
             .map(|now| ((now.index as f64 + f64::from(now.weight)) * self.seconds_per_beat) as f32)
     }
 
-    /// The grass's comb (`FrameInputs::grass_wooze`).
-    pub fn comb(&self) -> Option<ShallowWoozeDraw> {
+    /// The comb this beat of an authored `amplitude` and `wavelength` (woozy
+    /// grass's `grass.wooze_*`): the field's share of the amplitude, on the beat.
+    pub fn comb(&self, amplitude: f32, wavelength: f32) -> Option<ShallowWoozeDraw> {
         self.now.map(|now| ShallowWoozeDraw {
-            amplitude: self.comb.0 * now.amplitude,
-            wavelength: self.comb.1,
+            amplitude: amplitude.max(0.0) * now.amplitude,
+            wavelength: wavelength.max(WAVELENGTH_MIN),
             index: now.index,
             weight: now.weight,
         })
-    }
-}
-
-/// `grass.wooze` does nothing without a field, which would otherwise be a silent
-/// way for a meadow to keep the wall clock. `asks` is whether the grass asks
-/// for it (`GrassConfig::wooze_comb` is some).
-pub fn warn_grass_without_a_field(asks: bool, field: Option<&WoozeField>) {
-    if field.is_none() && asks {
-        tracing::warn!(
-            "grass.wooze is on and this scene has no [wooze] table, so the grass keeps the wall clock: give it one to opt in"
-        );
     }
 }
 
@@ -279,19 +256,11 @@ mod tests {
     use super::*;
     use crate::{WoozeSample, STEP_MIN};
 
-    /// Grass asking for the field, combed 0.2 m over 3 m.
-    fn woozy_grass() -> Option<(f32, f32)> {
-        Some((0.2, 3.0))
-    }
-
     #[test]
-    fn grass_that_doesnt_ask_keeps_the_wall_clock() {
-        let mut grass = GrassWooze::default();
-        grass.advance(None, &field(0.5), [0.0; 3], 0.1, 0.1);
-        assert_eq!(grass.sway_time(), None);
-        assert_eq!(grass.comb(), None);
-        grass.advance(None, &field(0.5), [0.0; 3], 0.2, 0.1);
-        assert_eq!(grass.sway_time(), None);
+    fn no_beat_before_the_first_advance() {
+        let beat = ViewerBeat::default();
+        assert_eq!(beat.sway_time(), None);
+        assert_eq!(beat.comb(0.2, 3.0), None);
     }
 
     #[test]
@@ -302,14 +271,13 @@ mod tests {
             glide: 0.5,
             ..WoozeSample::NEUTRAL
         });
-        let config = woozy_grass();
-        let mut grass = GrassWooze::default();
+        let mut grass = ViewerBeat::default();
         let dt = 1.0 / 60.0;
         let mut time = 0.0;
         let mut sway = Vec::new();
         for _ in 0..600 {
             time += dt;
-            grass.advance(config, &field, [0.0; 3], time, dt);
+            grass.advance(&field, [0.0; 3], time, dt);
             sway.push(grass.sway_time().unwrap());
         }
         // Held through the first part of a beat: from 0.05 s to 0.2 s in, nothing moves.
@@ -332,15 +300,14 @@ mod tests {
         let bench = at(&mut world, "bench", [0.0; 3]);
         wooze(&mut world, bench, "");
         let mut shallow = ShallowWooze::default();
-        let mut grass = GrassWooze::default();
-        let config = woozy_grass();
+        let mut grass = ViewerBeat::default();
         let dt = 1.0 / 60.0;
         let mut time = 0.0;
         for _ in 0..200 {
             time += dt;
             let bench_now = drawn(shallow.advance(&world, &field, time, dt), bench).unwrap();
-            grass.advance(config, &field, [0.0; 3], time, dt);
-            let comb = grass.comb().unwrap();
+            grass.advance(&field, [0.0; 3], time, dt);
+            let comb = grass.comb(0.2, 3.0).unwrap();
             assert_eq!(
                 (comb.index, comb.weight),
                 (bench_now.index, bench_now.weight)

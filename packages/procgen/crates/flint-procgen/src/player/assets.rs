@@ -1,7 +1,7 @@
 //! Procgen in the player's asset resolution (#32): **catalog > procgen > file**.
 //!
-//! At scene load every `model.asset` and `material`/`sprite` `texture` name
-//! is resolved in that order. A catalog entry (`ModelLoadConfig::overrides`)
+//! At scene load every `model.asset`, `mesh`/`convex` `collider.model`
+//! (#1768) and `material`/`sprite` `texture` name is resolved in that order. A catalog entry (`ModelLoadConfig::overrides`)
 //! wins outright. A name with a matching `*.procgen.toml` (`meta.name`) is
 //! generated through the [`ProcGenResolver`]'s cache and uploaded under that
 //! name, *before* the file loader runs, so the file loader finds it cached
@@ -33,6 +33,10 @@ use crate::{
 };
 use flint_core::components as comp;
 use flint_core::project::Project;
+
+/// Physics' component, by its name (`flint_physics::components::COLLIDER`):
+/// procgen makes a `mesh` collider's triangles and links no physics (#1688).
+const COLLIDER: &str = "collider";
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_package::assets::MadeMeshes;
@@ -172,11 +176,78 @@ pub fn collect_requests_of(
                 want(name, AssetKind::Model, position);
             }
         }
-        for comp_name in [comp::MATERIAL, comp::SPRITE] {
-            if let Some(tex) = world.view(id, comp_name).opt_str("texture") {
-                want(tex, AssetKind::Texture, position);
+        // A `mesh` or `convex` collider's own `model` (#1768): a spec only
+        // a collider names is made as one a model names, for its triangles
+        // (`Recording` keeps them for physics); nothing draws it
+        let collider = world.view(id, COLLIDER);
+        if matches!(collider.opt_str("shape"), Some("mesh" | "convex")) {
+            if let Some(name) = collider.opt_str("model") {
+                want(name, AssetKind::Model, position);
             }
         }
+        // Each texture a field its schemas type `asset` names (#1852)
+        for tex in world.asset_names(id, flint_core::project::AssetKind::Textures) {
+            want(tex, AssetKind::Texture, position);
+        }
+    }
+    requests
+}
+
+/// The names the `mesh` and `convex` colliders of `ids` take their
+/// triangles from (`None`: every entity), for a scene no renderer binds
+/// (#1769): each collider's `collider.model`, else its entity's
+/// `model.asset` (physics' own rule, `collider_mesh_requests`), when a spec
+/// makes it, the catalog doesn't name it and no triangles of it are made
+/// yet. A runtime model with no `collider.model` is a game's upload, never
+/// a spec's. Each name once, at the first entity that asks.
+pub fn collider_requests(
+    world: &FlintWorld,
+    ids: Option<&[EntityId]>,
+    config: &ModelLoadConfig,
+    resolver: &ProcGenResolver,
+    made: &flint_package::surfaces::MadeTriangles,
+) -> Vec<AssetRequest> {
+    let all;
+    let ids = match ids {
+        Some(ids) => ids,
+        None => {
+            all = world
+                .entities_with_component(COLLIDER)
+                .iter()
+                .copied()
+                .collect::<Vec<_>>();
+            &all
+        }
+    };
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut requests = Vec::new();
+    for &id in ids {
+        let collider = world.view(id, COLLIDER);
+        if !matches!(collider.opt_str("shape"), Some("mesh" | "convex")) {
+            continue;
+        }
+        let model = world.view(id, comp::MODEL);
+        let name = match collider.opt_str("model").filter(|m| !m.is_empty()) {
+            Some(own) => own,
+            None if model.bool("runtime", false) => continue,
+            None => match model.opt_str("asset") {
+                Some(asset) => asset,
+                None => continue,
+            },
+        };
+        if name.is_empty()
+            || config.overrides.contains_key(name)
+            || !resolver.has_spec(name)
+            || made.get(name).is_some()
+            || !seen.insert(name)
+        {
+            continue;
+        }
+        requests.push(AssetRequest {
+            name: name.to_string(),
+            kind: AssetKind::Model,
+            position: world.view(id, comp::TRANSFORM).vec3("position", [0.0; 3]),
+        });
     }
     requests
 }
@@ -391,7 +462,7 @@ impl GpuSink<'_> {
 
 impl AssetSink for GpuSink<'_> {
     fn has_mesh(&self, name: &str) -> bool {
-        self.renderer.mesh_cache().contains(name)
+        self.renderer.has_model(name)
     }
 
     fn has_file(&self, name: &str, kind: AssetKind) -> bool {
@@ -470,12 +541,23 @@ impl AssetSink for GpuSink<'_> {
         // never asks for one.
         let import = super::import_of(name, rig);
         self.renderer
-            .load_skinned_model(self.device, self.queue, name, &import);
+            .load_feature_model(self.device, self.queue, name, &import);
     }
 
+    /// A living rig's pose, to the rig package's render half (the
+    /// `[with.rig]` part, #1744); without it no skinned mesh draws.
     fn upload_bones(&mut self, entity: EntityId, name: &str, palette: &[[[f32; 4]; 4]]) {
-        self.renderer
-            .update_bone_matrices(self.device, self.queue, entity, name, palette);
+        #[cfg(feature = "rig")]
+        flint_rig::render::upload_skin(
+            self.renderer,
+            self.device,
+            self.queue,
+            entity,
+            name,
+            palette,
+        );
+        #[cfg(not(feature = "rig"))]
+        let _ = (entity, name, palette);
     }
 
     fn upload_image(&mut self, name: &str, image: &ImageData) {
@@ -568,6 +650,34 @@ impl AssetSink for GpuSink<'_> {
                     .is_ok()
             }
         }
+    }
+}
+
+/// [`AssetSink`] for a scene nothing draws (#1769): it uploads nothing, so
+/// under [`Recording`] only the triangles of what a spec made are kept.
+/// The file loader's search still says whether a failed spec has a file to
+/// fall back to, which physics then reads for itself.
+pub struct TrianglesOnly<'a> {
+    pub config: &'a ModelLoadConfig,
+}
+
+impl AssetSink for TrianglesOnly<'_> {
+    fn has_mesh(&self, _name: &str) -> bool {
+        false
+    }
+    fn has_file(&self, name: &str, kind: AssetKind) -> bool {
+        match kind {
+            AssetKind::Model => model_loader::resolve_model_path(self.config, name).is_ok(),
+            AssetKind::Texture => model_loader::resolve_texture_path(self.config, name).is_ok(),
+        }
+    }
+    fn upload_mesh(&mut self, _name: &str, _mesh: &MeshData) {}
+    fn upload_living(&mut self, _name: &str, _rig: &LivingRig) {}
+    fn upload_bones(&mut self, _entity: EntityId, _name: &str, _palette: &[[[f32; 4]; 4]]) {}
+    fn upload_image(&mut self, _name: &str, _image: &ImageData) {}
+    fn upload_placeholder(&mut self, _name: &str, _kind: AssetKind) {}
+    fn load_file(&mut self, _name: &str, _kind: AssetKind) -> bool {
+        false
     }
 }
 

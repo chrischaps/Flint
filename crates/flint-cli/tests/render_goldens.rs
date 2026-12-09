@@ -1,5 +1,8 @@
-//! The stylize goldens (#271): `flint goldens
-//! tests/golden/stylize.goldens.toml`, through the real binary. Every
+//! The goldens (#271), through the real binary: `flint goldens` with no
+//! manifest, which runs every list of the engine (#1745): the kernel's,
+//! `tests/golden/stylize.goldens.toml`, and each package's,
+//! `packages/<name>/goldens/<name>.goldens.toml`, with `--require-packages`,
+//! since this test's build has every package. Every
 //! registered style (full-screen ASCII at 1x, 2x and MSAA 4, per-entity
 //! ASCII, the entity style mask, invert, Kuwahara) is rendered
 //! and compared with its checked-in PNG; the tolerance is the manifest's
@@ -43,12 +46,15 @@ fn run_dir(stem: &str) -> PathBuf {
 }
 
 #[test]
-fn stylize_goldens_hold() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stylize.goldens.toml");
+fn every_golden_list_holds() {
     let (out, keep) = goldens_out_dir();
     eprintln!("goldens out-dir: {}", out.display());
     let mut cmd = Command::new(FLINT);
-    cmd.arg("goldens").arg(&manifest).arg("--out-dir").arg(&out);
+    cmd.current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .arg("goldens")
+        .arg("--require-packages")
+        .arg("--out-dir")
+        .arg(&out);
     if flint_core::env::BLESS.flag() == Some(true) {
         cmd.arg("--bless");
     }
@@ -61,7 +67,7 @@ fn stylize_goldens_hold() {
     eprintln!("{text}");
     assert!(
         run.status.success(),
-        "stylize goldens drifted:\n{text}\nrenders, diffs and index.html kept in {}",
+        "goldens drifted:\n{text}\nrenders, diffs and index.html kept in {}",
         out.display()
     );
     if !keep {
@@ -223,8 +229,11 @@ fn style_flag_rejects_what_it_cannot_do() {
 /// on CI's WARP each frame is about 1.3 s beside the suite's own (#961).
 #[test]
 fn a_sequence_case_fails_when_the_history_stops_holding() {
-    let manifest_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stylize.goldens.toml");
+    // The grass package's since #1742 (the bench has a `grass_ground`), in
+    // its list with the rig since #1811 (and a skinned YBot), and ASCII's
+    // with both since #1982
+    let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/ascii/goldens/ascii-with-grass-rig.goldens.toml");
     let manifest: toml::Table =
         toml::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
     let mut case = manifest["case"]
@@ -232,7 +241,7 @@ fn a_sequence_case_fails_when_the_history_stops_holding() {
         .unwrap()
         .iter()
         .find(|c| c["name"].as_str() == Some("ascii-motion-tone"))
-        .expect("the stylize suite's ascii-motion-tone case")
+        .expect("the ascii-with-grass-rig suite's ascii-motion-tone case")
         .as_table()
         .unwrap()
         .clone();
@@ -338,5 +347,90 @@ fn a_case_cannot_see_a_user_style_an_earlier_case_loaded() {
         );
         assert!(text.contains("drift: none"), "{text}");
     }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// #1745: a list whose package the build lacks runs no case and says so,
+/// case by case in the report, and `--require-packages` fails on it. No
+/// package is named `no-such-package`, so this holds in any build, and it
+/// stops before any GPU work.
+#[test]
+fn a_list_of_a_package_the_build_lacks_is_skipped_saying_why() {
+    let root = run_dir("lacked-package");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("empty.scene.toml"),
+        "[scene]\nname = \"Empty\"\nversion = \"1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("lacked.goldens.toml"),
+        "[suite]\nname = \"lacked\"\npackage = \"no-such-package\"\nroot = \".\"\n\n\
+         [[case]]\nname = \"never-drawn\"\nscene = \"empty.scene.toml\"\n",
+    )
+    .unwrap();
+    let goldens = |extra: &[&str]| {
+        let run = Command::new(FLINT)
+            .arg("--json")
+            .arg("goldens")
+            .arg(root.join("lacked.goldens.toml"))
+            .arg("--out-dir")
+            .arg(root.join("out"))
+            .args(extra)
+            .output()
+            .expect("run flint");
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        (
+            run.status.success(),
+            String::from_utf8_lossy(&run.stdout).into_owned(),
+            text,
+        )
+    };
+    let (passed, json, text) = goldens(&[]);
+    assert!(passed, "{text}");
+    assert!(
+        text.contains("this build has no `no-such-package` package"),
+        "{text}"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&json).expect(&text);
+    assert_eq!(
+        doc["skipped_packages"],
+        serde_json::json!(["no-such-package"])
+    );
+    let case = &doc["cases"][0];
+    assert_eq!(case["status"], "skip", "{case}");
+    assert_eq!(case["package"], "no-such-package", "{case}");
+
+    let (passed, _, text) = goldens(&["--require-packages"]);
+    assert!(!passed, "{text}");
+    assert!(text.contains("--require-packages"), "{text}");
+
+    // A list whose `with` names a package the build lacks is skipped the
+    // same way, naming that one (#1811)
+    std::fs::write(
+        root.join("lacked.goldens.toml"),
+        "[suite]\nname = \"lacked\"\nwith = [\"no-such-other\"]\nroot = \".\"\n\n\
+         [[case]]\nname = \"never-drawn\"\nscene = \"empty.scene.toml\"\n",
+    )
+    .unwrap();
+    let (passed, json, text) = goldens(&[]);
+    assert!(passed, "{text}");
+    assert!(
+        text.contains("this build has no `no-such-other` package"),
+        "{text}"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&json).expect(&text);
+    assert_eq!(
+        doc["skipped_packages"],
+        serde_json::json!(["no-such-other"])
+    );
+    assert_eq!(
+        doc["lists"][0]["with"],
+        serde_json::json!(["no-such-other"])
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

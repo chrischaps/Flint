@@ -6,10 +6,10 @@
 //! | mode | what it is now |
 //! |---|---|
 //! | 1 Matrix | the `matrix` style, `blend_source = "tear"`, `rate` = z |
-//! | 2 blood | the `blood` style following the tear, and the ocean's tint ([`OceanTint::blood`]) |
+//! | 2 blood | the `blood` style following the tear, and the ocean's tint (the ocean package's blood tint, read from [`RenderModeShim::shown`]) |
 //! | 3 drunk | the `drunk` style at `blend` = mix |
 //! | 4 Tron | the `tron` style following the tear |
-//! | 5 underwater | the `underwater` style (`depth`, `churn`, `daylight`, `glow` = x, y, z, w; `blend` = mix) and the ocean's [`OceanTint::underside`] |
+//! | 5 underwater | the `underwater` style (`depth`, `churn`, `daylight`, `glow` = x, y, z, w; `blend` = mix) and the ocean's underside tint (the ocean package's) |
 //! | 6 tear | the tear alone |
 //!
 //! Modes 1-4 and 6 set `[post_process] tear` to the mix, `tear_scale` to x
@@ -18,13 +18,51 @@
 //! A mode was transient: shown only the frames a script asks for it. So is
 //! this: [`RenderModeShim::stamp`] saves what it overwrites the first frame
 //! a mode is asked for and puts it back the first frame none is.
+//!
+//! The sea's half of modes 2 and 5 is the ocean package's (#1741): a host
+//! lends the mode it drew ([`RenderModeShim::shown`]) to the frame's
+//! render features (`FrameInputs::features`), and the ocean's feature
+//! tints its sea by it.
+//!
+//! The style half is the reality package's (#1971, ADR 0143 decision 4):
+//! which styles a mode switches on, and how, is its [`ModeStyles`],
+//! registered on the Package API ([`set_mode_styles`]). The kernel keeps
+//! [`RenderMode`] (plain data the ocean reads), the tear keys and the
+//! shim's save and put back; without the package a mode draws its tear
+//! alone.
 
-use crate::ocean_pipeline::OceanTint;
 use crate::postprocess::PostProcessConfig;
 use crate::stylize::StyleSettings;
 
-/// The styles a mode switches on, which the shim saves and puts back.
-pub const STYLES: [&str; 5] = ["matrix", "blood", "drunk", "tron", "underwater"];
+/// What a mode does to the styles, a style package's answer (#1971): the
+/// styles a mode may switch on (which the shim saves and puts back) and
+/// the writes for a mode, after the kernel's tear.
+#[derive(Clone, Copy)]
+pub struct ModeStyles {
+    /// The styles a mode may switch on.
+    pub styles: &'static [&'static str],
+    /// Write `mode`'s styles into `styles`.
+    pub apply: fn(&RenderMode, &mut StyleSettings),
+}
+
+static MODE_STYLES: std::sync::RwLock<Option<ModeStyles>> = std::sync::RwLock::new(None);
+
+/// Make `styles` what every render mode in this run writes (the reality
+/// package's player part does, as it registers, through the Package API).
+/// A later call replaces an earlier one.
+pub fn set_mode_styles(styles: ModeStyles) {
+    *MODE_STYLES.write().unwrap_or_else(|e| e.into_inner()) = Some(styles);
+}
+
+/// The run's [`ModeStyles`], if a package gave one.
+pub fn mode_styles() -> Option<ModeStyles> {
+    *MODE_STYLES.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The styles a mode may switch on in this run, none without the package.
+fn mode_style_names() -> &'static [&'static str] {
+    mode_styles().map_or(&[], |m| m.styles)
+}
 
 /// A mode the shim draws: 1-6 (0 and anything above 6 draw nothing).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -40,54 +78,20 @@ impl RenderMode {
         (1..=6).contains(&self.mode) && self.mix > 0.0
     }
 
-    /// Write it into `config`: the tear and the mode's style. The config
+    /// Write it into `config`: the tear, then the mode's style through the
+    /// run's [`ModeStyles`] (none without the reality package). The config
     /// must hold none of the shim's earlier writes (`RenderModeShim` puts
     /// them back first).
     pub fn apply(&self, config: &mut PostProcessConfig) {
-        let [x, y, z, w] = self.params;
+        let [x, y, _, _] = self.params;
         let mix = self.mix.clamp(0.0, 1.0);
         if matches!(self.mode, 1..=4 | 6) {
             config.tear = mix;
             config.tear_scale = x;
             config.tear_iris = y >= 0.5;
         }
-        let styles = &mut config.styles;
-        let tear_look = |styles: &mut StyleSettings, name: &str| {
-            styles.set_enabled(name, true);
-            styles.set_follows_tear(name, true);
-            styles.set_blend(name, None);
-        };
-        match self.mode {
-            1 => {
-                tear_look(styles, "matrix");
-                styles.set_param("matrix", "rate", if z < 0.01 { 6.0 } else { z });
-            }
-            2 => tear_look(styles, "blood"),
-            3 => {
-                styles.set_enabled("drunk", true);
-                styles.set_blend("drunk", Some(mix));
-            }
-            4 => tear_look(styles, "tron"),
-            5 => {
-                styles.set_enabled("underwater", true);
-                styles.set_blend("underwater", Some(mix));
-                styles.set_param("underwater", "depth", x);
-                styles.set_param("underwater", "churn", y.clamp(0.0, 1.0));
-                styles.set_param("underwater", "daylight", z.clamp(0.0, 1.0));
-                styles.set_param("underwater", "glow", w.clamp(0.0, 1.0));
-            }
-            _ => {}
-        }
-    }
-
-    /// The sea's tint the mode drew (blood's pools, the underside from a
-    /// buried eye), for `FrameInputs::ocean_tint`.
-    pub fn ocean_tint(&self) -> Option<OceanTint> {
-        let mix = self.mix.clamp(0.0, 1.0);
-        match self.mode {
-            2 => Some(OceanTint::blood(mix)),
-            5 => Some(OceanTint::underside(mix)),
-            _ => None,
+        if let Some(styles) = mode_styles() {
+            (styles.apply)(self, &mut config.styles);
         }
     }
 }
@@ -105,7 +109,7 @@ struct Saved {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RenderModeShim {
     saved: Option<Saved>,
-    /// The mode drawn last, for its ocean tint.
+    /// The mode drawn last, which a host lends the render features.
     shown: Option<RenderMode>,
 }
 
@@ -137,9 +141,11 @@ impl RenderModeShim {
         self.saved.is_some()
     }
 
-    /// The ocean tint of the mode stamped last, if it has one.
-    pub fn ocean_tint(&self) -> Option<OceanTint> {
-        self.shown.and_then(|m| m.ocean_tint())
+    /// The mode stamped last, if it draws: what a host lends the frame's
+    /// render features (`FrameInputs::features`), so the ocean's tints its
+    /// sea by modes 2 and 5 (#1741).
+    pub fn shown(&self) -> Option<&RenderMode> {
+        self.shown.as_ref()
     }
 
     /// Forget the mode without putting anything back: a scene load, whose
@@ -151,7 +157,7 @@ impl RenderModeShim {
 
 fn save(config: &PostProcessConfig) -> Saved {
     let mut styles = StyleSettings::default();
-    for name in STYLES {
+    for name in mode_style_names() {
         styles.restore(name, &config.styles);
     }
     Saved {
@@ -162,7 +168,7 @@ fn save(config: &PostProcessConfig) -> Saved {
 
 fn restore(config: &mut PostProcessConfig, saved: &Saved) {
     (config.tear, config.tear_scale, config.tear_iris) = saved.tear;
-    for name in STYLES {
+    for name in mode_style_names() {
         config.styles.restore(name, &saved.styles);
     }
 }
@@ -175,8 +181,19 @@ mod tests {
         Some(RenderMode { mode, mix, params })
     }
 
+    /// A style package's answer, as the reality package gives its five
+    /// (#1971): mode 4 switches the swatch on, following the tear.
+    fn toy(mode: &RenderMode, styles: &mut StyleSettings) {
+        if mode.mode == 4 {
+            styles.set_enabled("style_swatch", true);
+            styles.set_follows_tear("style_swatch", true);
+        }
+    }
+
+    /// The tear is the kernel's whatever package answers the styles: modes
+    /// 1-4 and 6 tear by the mix, 5 doesn't.
     #[test]
-    fn each_mode_is_its_style_and_the_tear() {
+    fn each_mode_tears_as_its_mask_read() {
         let mut config = PostProcessConfig::default();
         mode(1, 0.5, [3.0, 0.0, 0.0, 0.0])
             .unwrap()
@@ -185,41 +202,16 @@ mod tests {
             (config.tear, config.tear_scale, config.tear_iris),
             (0.5, 3.0, false)
         );
-        assert!(config.styles.is_enabled("matrix") && config.styles.follows_tear("matrix"));
-        assert_eq!(
-            config.styles.param("matrix", "rate"),
-            Some(6.0),
-            "0 reads as 6"
-        );
-
         let mut config = PostProcessConfig::default();
         mode(5, 0.7, [0.4, 0.3, 0.9, 0.2])
             .unwrap()
             .apply(&mut config);
         assert_eq!(config.tear, 0.0, "underwater is no tear");
-        assert_eq!(config.styles.blend("underwater"), 0.7);
-        assert_eq!(config.styles.param("underwater", "depth"), Some(0.4));
-        assert_eq!(config.styles.param("underwater", "glow"), Some(0.2));
-        assert!(!config.styles.follows_tear("underwater"));
-
         let mut config = PostProcessConfig::default();
         mode(6, 0.5, [0.0, 1.0, 0.0, 0.0])
             .unwrap()
             .apply(&mut config);
         assert!(config.tear_iris);
-        assert!(
-            STYLES.iter().all(|s| !config.styles.is_enabled(s)),
-            "the tear alone"
-        );
-        assert_eq!(
-            mode(2, 0.4, [0.0; 4]).unwrap().ocean_tint(),
-            Some(OceanTint::blood(0.4))
-        );
-        assert_eq!(
-            mode(5, 1.0, [0.0; 4]).unwrap().ocean_tint(),
-            Some(OceanTint::underside(1.0))
-        );
-        assert_eq!(mode(1, 1.0, [0.0; 4]).unwrap().ocean_tint(), None);
     }
 
     /// Transient, as the mode was: the scene's own settings come back the
@@ -227,12 +219,16 @@ mod tests {
     /// nothing of the first, and a frame with none changes nothing.
     #[test]
     fn the_shim_puts_back_what_it_overwrote() {
+        set_mode_styles(ModeStyles {
+            styles: &["style_swatch"],
+            apply: toy,
+        });
         let mut config = PostProcessConfig {
             tear: 0.2,
             ..Default::default()
         };
-        config.styles.set_enabled("tron", true);
-        config.styles.set_param("tron", "spacing", 4.0);
+        config.styles.set_enabled("style_swatch", true);
+        config.styles.set_param("style_swatch", "amount", 0.25);
         let authored = config.clone();
         let same = |a: &PostProcessConfig, b: &PostProcessConfig| {
             (a.tear, a.tear_scale, a.tear_iris) == (b.tear, b.tear_scale, b.tear_iris)
@@ -243,13 +239,12 @@ mod tests {
         assert!(!shim.stamp(&mut config, None), "nothing to do");
         assert!(shim.stamp(&mut config, mode(4, 0.8, [0.0; 4])));
         assert_eq!(config.tear, 0.8);
-        assert!(config.styles.follows_tear("tron"));
+        assert!(config.styles.follows_tear("style_swatch"));
         assert!(shim.stamp(&mut config, mode(1, 0.5, [0.0; 4])));
         assert!(
-            !config.styles.follows_tear("tron"),
+            !config.styles.follows_tear("style_swatch"),
             "the first mode's writes are gone"
         );
-        assert!(config.styles.is_enabled("matrix"));
         assert!(
             shim.stamp(&mut config, mode(1, 0.0, [0.0; 4])),
             "a mix of 0 heals"

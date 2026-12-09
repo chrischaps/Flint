@@ -71,6 +71,7 @@ fn viewer(path: &Path, device: &wgpu::Device, queue: &wgpu::Queue) -> ViewerApp 
         binding,
         &config,
         &Default::default(),
+        None,
     );
     let authored =
         post_process_config_from_def(state.scene_post.as_ref().unwrap(), renderer.styles());
@@ -131,8 +132,9 @@ fn committing_a_style_keeps_the_unsaved_bloom_and_fog_on_screen() {
     // Commit to scene, as the button does it, then what the viewer does
     // on the panel's styles_committed flag
     let mut editor = flint_widgets::StylesEditor::default();
+    editor.set_styles(&base_styles());
     editor.set_scene_file(Some(path.clone()));
-    let ascii = flint_render::stylize::builtin("ascii").unwrap();
+    let ascii = &flint_ascii::STYLE;
     editor.commit(ascii, &mut tuned).unwrap();
     app.own_commit_until = Some(Instant::now() + OWN_COMMIT_RELOAD);
     reload(&mut app);
@@ -151,10 +153,7 @@ fn committing_a_style_keeps_the_unsaved_bloom_and_fog_on_screen() {
     assert!(text.contains("bloom_intensity = 0.04"), "{text}");
     assert!(text.starts_with("# A comment the commit keeps"), "{text}");
     let state = app.state.lock().unwrap();
-    let authored = post_process_config_from_def(
-        state.scene_post.as_ref().unwrap(),
-        &flint_render::stylize::StyleRegistry::new(),
-    );
+    let authored = post_process_config_from_def(state.scene_post.as_ref().unwrap(), &base_styles());
     assert!(authored.styles.same_style("ascii", &after.styles));
     assert_eq!(authored.bloom_intensity, 0.04);
     drop(state);
@@ -211,8 +210,9 @@ fn a_commit_appends_its_keys_to_the_change_list() {
     let mut tuned = tune(&mut app);
 
     let mut editor = flint_widgets::StylesEditor::default();
+    editor.set_styles(&base_styles());
     editor.set_scene_file(Some(path.clone()));
-    let ascii = flint_render::stylize::builtin("ascii").unwrap();
+    let ascii = &flint_ascii::STYLE;
     editor.commit(ascii, &mut tuned).unwrap();
     // What the viewer does on the panel's styles_committed flag
     log_commit(&mut app.state.lock().unwrap());

@@ -16,12 +16,16 @@ extern crate self as flint_render;
 mod shared_gpu;
 
 pub mod atlas;
+pub mod auto_exposure;
 pub(crate) mod billboard_pipeline;
 pub mod bind_cache;
 pub mod bitmap_font;
+mod bounds_shapes;
+mod cache_stamp;
 mod camera;
 mod context;
 mod debug;
+pub mod dxil_cache;
 pub mod entity_style;
 pub mod feature;
 #[cfg(feature = "test-support")]
@@ -40,24 +44,23 @@ mod gpu_mesh;
 pub mod gpu_select;
 pub mod gpu_timer;
 mod gpu_wait;
-pub(crate) mod grass_pipeline;
 pub mod ground_fog;
+pub mod hdr_output;
 mod headless;
+mod instanced_pipeline;
 pub mod look;
 pub mod look_fade;
 pub mod model_loader;
 pub mod motion_hold;
-pub(crate) mod ocean_pipeline;
 pub mod orbit_controller;
 pub mod palette;
-pub mod panels;
-pub(crate) mod particle_pipeline;
-pub mod particles;
 pub mod pass_knobs;
 mod pipeline;
 pub mod pipeline_cache;
 pub mod pipeline_twins;
+pub mod post_config;
 pub mod post_style;
+pub mod post_targets;
 pub mod postprocess;
 mod primitives;
 pub mod quality;
@@ -67,19 +70,20 @@ pub mod render_stats;
 mod scene_renderer;
 pub(crate) mod selection_outline;
 pub(crate) mod shadow;
-pub(crate) mod skinned_pipeline;
 pub(crate) mod sky_pipeline;
 pub(crate) mod skybox_pipeline;
 pub mod split_view;
-pub(crate) mod sprite2d_pipeline;
 pub(crate) mod style_albedo;
 pub mod style_mask;
+/// A style for the kernel's tests (#1915, ADR 0143 decision 4): one of
+/// everything a descriptor carries, standing in for the families that leave.
+#[cfg(any(test, feature = "test-support"))]
+pub mod style_swatch;
 pub mod stylize;
 mod surface_frame;
-pub(crate) mod terrain_pipeline;
 mod texture_cache;
 mod trusted_shader;
-pub mod water_body;
+pub mod view_composer;
 pub mod wgsl;
 mod wgsl_sources;
 mod wooze_pipeline;
@@ -87,33 +91,32 @@ pub(crate) mod world_line_pipeline;
 
 pub use atlas::{AtlasRegistry, TextureAtlas};
 pub use bind_cache::{DepthKey, DepthTarget};
-pub use bitmap_font::{anchor_origin, apply_fill, BitmapFont};
+pub use bitmap_font::{BitmapFont, Glyph, TEXT_ALIGNS};
 pub use camera::{Camera, CameraMode};
 pub use context::{resolve_present_mode, PresentOptions, RenderContext, RenderError, Vsync};
 pub use debug::{DebugMode, DebugState};
-/// A terrain's chunks and its grass, as the renderer draws them: plain data
-/// in flint-geometry, so the renderer links no terrain crate (#1615).
-pub use flint_geometry::{grass::GrassConfig, terrain_chunk::TerrainChunk};
 pub use frustum::Frustum;
 pub use glyph_atlas::{
     EdgeGlyphs, GlyphAtlas, GlyphError, GlyphRamp, GlyphSet, GlyphSetCache, GpuGlyphAtlas, RampMap,
 };
-pub use gpu_mesh::{GpuMesh, GpuSkinnedMesh, MeshCache, KEPT_GEOMETRY_LABEL};
+pub use gpu_mesh::{GpuMesh, MeshCache, KEPT_GEOMETRY_LABEL};
 pub use gpu_select::{list_adapters, no_adapter_hint, set_gpu_override};
 pub use gpu_timer::{
     GpuFrameTime, GpuPassTime, GpuScope, GpuSpread, GpuTimer, GpuTimings, PassSpread,
     TimestampHealth, TracedGpuFrame, TracedPass, TIMESTAMPS_UNAVAILABLE,
 };
 pub use gpu_wait::{gpu_wait_timeout, wait_for_gpu};
-pub use grass_pipeline::{GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu};
 pub use ground_fog::GroundFog;
+pub use hdr_output::{HdrTone, HdrWish, OutputChoice};
 pub use headless::HeadlessContext;
-pub use ocean_pipeline::{OceanTint, OceanVisuals};
 pub use orbit_controller::OrbitCameraController;
-pub use particles::{ParticleBlendMode, ParticleDraw, ParticleInstance, ParticleSource};
 pub use pass_knobs::PassKnobs;
 pub use pipeline::LightUniforms;
+/// The most bones one skinned mesh's buffer holds.
+pub use pipeline::MAX_BONES;
 pub use postprocess::{post_process_config_from_def, PostProcessConfig, HDR_FORMAT};
+// The style albedo's format (#869), which a style package's pass that reads
+// it builds its layout for (pencil's `tone = "light"`, #1980)
 pub use primitives::{
     create_box_mesh, create_plane_mesh, generate_normal_arrows, generate_skeleton_lines,
     generate_skeleton_lines_colored, srgb_to_linear, triangles_to_wireframe_indices, Mesh,
@@ -123,23 +126,22 @@ pub use quality::{gpu_info, GpuInfo, QualitySettings, QualityValue};
 pub use render_scale::{clamp_render_scale, scaled_size, MIN_RENDER_SCALE};
 pub use render_stats::{format_count, RenderStats};
 pub use scene_renderer::{
-    load_grass_ground_in, load_scene_grass_ground, load_scene_particle_textures,
-    load_scene_splines, BoundGrass, BoundScene, DrawControls, DrawLimit, DrawTimesRead, FrameHost,
-    FrameInputs, HeldFrameCapture, LightingLevers, LoadedGrassGround, LoadedSplines, LodSettings,
-    RendererConfig, SceneBinding, SceneRenderer, SplineCollider, SteppedPass, TerrainSplat, View2d,
-    DEFAULT_CLEAR_COLOR,
+    load_scene_splines, load_scene_splines_holding, sweep_held_spline, BoundScene, DrawControls,
+    DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers,
+    LoadedSplines, LodSettings, RendererConfig, SceneBinding, SceneRenderer, SplineCollider,
+    SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
 };
-/// The most bones one skinned mesh's buffer holds.
-pub use skinned_pipeline::MAX_BONES;
 pub use sky_pipeline::SkyParams;
 pub use split_view::SplitView;
+pub use style_albedo::ALBEDO_FORMAT;
 
 pub use style_mask::{StyleIds, STYLE_MASK_FORMAT};
 pub use surface_frame::{AcquireFrame, SurfaceError};
-pub use texture_cache::{memoize_mip_chains, open_image, TextureCache, KEPT_TEXTURE_LABEL};
+pub use texture_cache::{
+    memoize_mip_chains, open_image, MapKind, TextureCache, KEPT_TEXTURE_LABEL,
+};
 pub use trusted_shader::TrustedShader;
-pub use water_body::{river_points, RiverPoint, WaterBodyLook, WaterBodyMesh, WaterVertex};
-pub use wooze_pipeline::{ShallowWoozeDraw, WAVELENGTH_MIN};
+pub use wooze_pipeline::{drift_words, ShallowWoozeDraw, WAVELENGTH_MIN};
 /// How far a world line's ends are pulled toward the eye, as a share of
 /// their distance (ADR 0083), so a line or text lying on a surface
 /// doesn't fight it for depth. The player's world text uses it too.
@@ -240,31 +242,8 @@ mod tests {
         }
     }
 
-    /// Both of the shading boil's passes, on the validator the player's GPU runs.
-    #[test]
-    fn shading_boil_shaders_validate() {
-        // With the helpers they're built with (#743)
-        for source in [
-            concat!(
-                include_str!("stylize/prelude_core.wgsl"),
-                include_str!("stylize/noise.wgsl"),
-                include_str!("stylize/edges_read.wgsl"),
-                include_str!("stylize/contour.wgsl")
-            ),
-            concat!(
-                include_str!("stylize/noise.wgsl"),
-                include_str!("stylize/kuwahara.wgsl")
-            ),
-        ] {
-            let module = naga::front::wgsl::parse_str(source).expect("failed to parse");
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::default(),
-            )
-            .validate(&module)
-            .expect("failed validation");
-        }
-    }
+    // The shading boil's two passes are their packages' to validate since
+    // #1955 (contour's ink) and #1957 (Kuwahara's paint)
 
     #[test]
     fn shadow_shader_wgsl_parses() {
@@ -285,50 +264,9 @@ mod tests {
     }
 
     #[test]
-    fn particle_shader_wgsl_parses_and_validates() {
-        let source = crate::wgsl_sources::PARTICLE;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("particle_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("particle_shader.wgsl failed validation");
-    }
-
-    #[test]
-    fn terrain_shader_wgsl_parses() {
-        let source = crate::wgsl_sources::TERRAIN;
-        naga::front::wgsl::parse_str(source).expect("terrain_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn ocean_shader_wgsl_parses_and_validates() {
-        // Validated too: a failure here would otherwise only show as the
-        // pipeline's catch_unwind quietly turning the ocean (and every water
-        // body) off.
-        let source = crate::wgsl_sources::OCEAN;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("ocean_shader.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("ocean_shader.wgsl failed validation");
-    }
-
-    #[test]
     fn sky_shader_wgsl_parses() {
         let source = include_str!("sky_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("sky_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn skinned_wire_shader_wgsl_parses() {
-        let source = crate::wgsl_sources::WIRE;
-        naga::front::wgsl::parse_str(source).expect("skinned_wire_shader.wgsl failed to parse");
     }
 
     #[test]
@@ -343,6 +281,8 @@ mod tests {
         for source in [
             crate::postprocess::COMPOSITE_WGSL,
             crate::postprocess::COMPOSITE_VEILED_WGSL,
+            crate::postprocess::COMPOSITE_HDR_WGSL,
+            crate::postprocess::COMPOSITE_HDR_VEILED_WGSL,
         ] {
             let module = naga::front::wgsl::parse_str(source)
                 .expect("composite_shader.wgsl failed to parse");
@@ -602,69 +542,5 @@ mod tests {
     fn ssao_blur_shader_wgsl_parses() {
         let source = include_str!("ssao_blur_shader.wgsl");
         naga::front::wgsl::parse_str(source).expect("ssao_blur_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn sprite2d_shader_wgsl_parses() {
-        let source = include_str!("sprite2d_shader.wgsl");
-        naga::front::wgsl::parse_str(source).expect("sprite2d_shader.wgsl failed to parse");
-    }
-
-    #[test]
-    fn grass_compute_shader_wgsl_parses() {
-        let source = include_str!("grass_compute.wgsl");
-        let module =
-            naga::front::wgsl::parse_str(source).expect("grass_compute.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("grass_compute.wgsl failed validation");
-
-        // The uniforms the Rust side writes must match the shader's struct
-        let span = module
-            .types
-            .iter()
-            .find(|(_, ty)| ty.name.as_deref() == Some("GrassComputeUniforms"))
-            .map(|(_, ty)| match &ty.inner {
-                naga::TypeInner::Struct { span, .. } => *span,
-                _ => panic!("GrassComputeUniforms is not a struct"),
-            })
-            .expect("GrassComputeUniforms in grass_compute.wgsl");
-        assert_eq!(
-            span as usize,
-            std::mem::size_of::<crate::grass_pipeline::GrassComputeUniforms>()
-        );
-    }
-
-    #[test]
-    fn grass_render_shader_wgsl_parses() {
-        // As grass_pipeline.rs builds it: shallow wooze's noise first, for the
-        // comb of woozy grass (#252).
-        let source = crate::wgsl_sources::GRASS;
-        let module =
-            naga::front::wgsl::parse_str(source).expect("grass_render.wgsl failed to parse");
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::default(),
-        )
-        .validate(&module)
-        .expect("grass_render.wgsl failed validation");
-
-        // The uniforms the Rust side writes must match the shader's struct
-        let span = module
-            .types
-            .iter()
-            .find(|(_, ty)| ty.name.as_deref() == Some("GrassRenderUniforms"))
-            .map(|(_, ty)| match &ty.inner {
-                naga::TypeInner::Struct { span, .. } => *span,
-                _ => panic!("GrassRenderUniforms is not a struct"),
-            })
-            .expect("GrassRenderUniforms in grass_render.wgsl");
-        assert_eq!(
-            span as usize,
-            std::mem::size_of::<crate::grass_pipeline::GrassRenderUniforms>()
-        );
     }
 }

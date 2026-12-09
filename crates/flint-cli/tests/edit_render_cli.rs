@@ -106,7 +106,7 @@ fn every_kind_of_file_renders_a_still() {
         ),
         (
             "particles",
-            repo().join("tests/fixtures/scenes/particles/campfire.particles.toml"),
+            repo().join("packages/particles/goldens/scenes/particles/campfire.particles.toml"),
             &["--anim-time", "0.5"],
         ),
         (
@@ -248,6 +248,83 @@ fn the_track_still_shows_the_spline_and_its_points() {
     );
 }
 
+/// #1441: `flint edit <scene> --render` sweeps the scene's `spline_mesh`es
+/// as `flint render` does, so a still of the Sweep Garden from the scene
+/// viewer is `flint render`'s of it byte for byte, all six shapes there.
+/// Before, the viewer drew the lawn alone.
+#[test]
+fn the_scene_viewer_draws_what_flint_render_draws_of_a_swept_track() {
+    let tmp = dir("swept");
+    let scene = repo().join("tests/fixtures/scenes/editors/sweep_garden.scene.toml");
+    let viewer = tmp.join("viewer.png");
+    let o = edit(&scene, &viewer, &["--no-grid"]);
+    if no_gpu(&o) {
+        return;
+    }
+    assert!(o.status.success(), "{}", stderr(&o));
+    let render = tmp.join("render.png");
+    let o = std::process::Command::new(FLINT)
+        .current_dir(repo())
+        .arg("render")
+        .arg(&scene)
+        .args(["--width", "160", "--height", "96", "--no-grid", "-o"])
+        .arg(&render)
+        .output()
+        .expect("run flint");
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        std::fs::read(&viewer).unwrap() == std::fs::read(&render).unwrap(),
+        "the viewer's still and flint render's differ"
+    );
+}
+
+/// #1855's done-when: the terrain editor's still of a recipe whose layers
+/// have surfaces (a normal map, a roughness of their own, triplanar) is
+/// `flint render`'s of a scene naming the recipe, byte for byte, from one
+/// camera. The editor draws the heights quantized as the scene's are.
+#[test]
+fn the_terrain_editor_draws_a_recipes_layer_surfaces_as_a_scene_does() {
+    let tmp = dir("terrain_surfaces");
+    let snow = repo().join("tests/fixtures/scenes/terrain/snow");
+    let camera = [
+        "--no-grid",
+        "--distance",
+        "110",
+        "--pitch",
+        "25",
+        "--yaw",
+        "200",
+        "--target",
+        "60,15,60",
+    ];
+    let editor = tmp.join("editor.png");
+    let o = edit(&snow.join("snow.terrain.toml"), &editor, &camera);
+    if no_gpu(&o) {
+        return;
+    }
+    assert!(o.status.success(), "{}", stderr(&o));
+    let render = tmp.join("render.png");
+    let o = std::process::Command::new(FLINT)
+        .current_dir(repo())
+        .arg("render")
+        .arg(snow.join("snow_recipe.scene.toml"))
+        .args(["--width", "160", "--height", "96", "-o"])
+        .arg(&render)
+        .args(camera)
+        .output()
+        .expect("run flint");
+    assert!(o.status.success(), "{}", stderr(&o));
+    let (a, b) = (
+        image::open(&editor).unwrap().to_rgba8(),
+        image::open(&render).unwrap().to_rgba8(),
+    );
+    let differ = a.pixels().zip(b.pixels()).filter(|(p, q)| p != q).count();
+    assert_eq!(
+        differ, 0,
+        "pixels where the editor's still and flint render's differ"
+    );
+}
+
 /// The camera flags mean the same in every editor with a view: a yaw
 /// turns the procgen mesh as it turns the model.
 #[test]
@@ -304,7 +381,7 @@ fn a_flag_the_editor_doesnt_take_is_an_error() {
             "--no-grid doesn't apply to a texture pipeline spec",
         ),
         (
-            repo().join("tests/fixtures/scenes/particles/campfire.particles.toml"),
+            repo().join("packages/particles/goldens/scenes/particles/campfire.particles.toml"),
             vec!["--clip", "Walk"],
             "--clip doesn't apply to a particle effect",
         ),

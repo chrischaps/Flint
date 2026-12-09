@@ -2,7 +2,7 @@
 //! `custom.rs`, #742).
 
 use super::*;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 
 // ---------------------------------------------------------------------------
 // The pass
@@ -101,7 +101,7 @@ pub(super) struct PassGpu {
     pub(super) layout: wgpu::PipelineLayout,
     /// Its own frame uniform: `pass_size` and `pass_index` differ by pass,
     /// and a buffer holds one value a frame.
-    pub(super) frame_buffer: wgpu::Buffer,
+    pub(super) frame_buffer: CountedBuffer,
     pub(super) build: Mutex<Build>,
     pub(super) error: Mutex<Option<String>>,
 }
@@ -994,6 +994,17 @@ impl CustomPass {
 impl StylePass for CustomPass {
     fn keeps_history(&self) -> bool {
         self.loaded.source.has_history()
+    }
+
+    /// Each view keeps its own history targets' parity and last frame
+    /// (#1913); the targets themselves are the view's already
+    fn swap_view(&mut self, view: &mut Option<Box<dyn std::any::Any + Send>>) {
+        crate::stylize::swap_view_state(view, |theirs: &mut History| {
+            std::mem::swap(
+                theirs,
+                self.history.get_mut().unwrap_or_else(|e| e.into_inner()),
+            )
+        });
     }
 
     fn encode(

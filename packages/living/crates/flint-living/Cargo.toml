@@ -9,8 +9,10 @@ description = "Living props at run time: rings of poses on a frame budget, their
 # generators' side (`LivingGenerator`, the rig and its poses, the `[living]`
 # spec and scene tables) stays in flint-procgen, whose resolver lends these
 # props its specs, its generators and what its queue left of the frame budget.
-# Depending on flint-procgen with its `living` feature is what turns procgen's
-# part for living on (ADR 0137 decision 9): no other crate names it.
+# What the wooze field says of the scene tables procgen reads (the field a
+# `[wooze]` makes, its built-in presets and knob ranges) is here, in
+# `field.rs` (#1659): procgen, which this package requires, names no crate of
+# it (ADR 0138 decision 6).
 #
 # The living package's crate (`packages/living/`, #1558). Its parts are
 # features, as procgen's and music's are:
@@ -22,13 +24,17 @@ description = "Living props at run time: rings of poses on a frame budget, their
 # turns it on; its build script lists `PACKAGE` from the manifest's `[rust]`.
 player = [
     "dep:flint-package", "dep:flint-render", "dep:flint-ecs", "dep:flint-script",
-    "dep:flint-runtime", "dep:flint-scene", "dep:egui", "dep:wgpu",
-    "dep:toml", "dep:rhai", "dep:clap", "flint-procgen/player",
+    "dep:flint-runtime", "dep:egui", "dep:wgpu",
+    "dep:rhai", "dep:clap", "flint-procgen/player",
 ]
 # With the debug-hud package too (the manifest's `[with.debug-hud]`, ADR 0137
 # decision 9): the Living Props panel, its pick keys (F8, Shift+F8) and the
 # `debug` module's A/B and commit calls (#854).
 debug-hud = ["player", "dep:flint-debug-ui"]
+# With the rig package too (the manifest's `[with.rig]`, #1744): the props'
+# bones, echoes, tints and soft edges go to the rig's render half, which
+# draws skinned meshes. Without it a build draws no living prop.
+rig = ["player", "dep:flint-rig", "flint-rig?/render"]
 # The package's part of the `flint` command line (`src/cli/`, #1558):
 # `cli::extensions()`, which adds no command and fills the kernel's points:
 # `render`'s stage (props over time, wooze and echoes sweeps, the boil,
@@ -37,7 +43,7 @@ debug-hud = ["player", "dep:flint-debug-ui"]
 # build script lists `extensions()` from the manifest's `[rust]`.
 cli = [
     "player", "dep:flint-procgen-cli", "dep:flint-viewer", "dep:flint-import",
-    "dep:flint-schema", "dep:image", "dep:pollster", "dep:anyhow", "dep:clap", "dep:serde_json",
+    "dep:image", "dep:pollster", "dep:anyhow", "dep:clap", "dep:serde_json",
     "flint-package?/gif",
 ]
 
@@ -46,22 +52,24 @@ web-time = { workspace = true }
 tracing = { workspace = true }
 flint-core = { workspace = true }
 flint-wooze = { workspace = true }
-flint-procgen = { workspace = true, features = ["living"] }
+flint-procgen = { workspace = true }
+# The tables the field checks (`field.rs`): procgen's dependencies already
+flint-scene = { workspace = true }
+flint-schema = { workspace = true }
+toml = { workspace = true }
 flint-package = { workspace = true, optional = true }
 flint-render = { workspace = true, optional = true }
 flint-ecs = { workspace = true, optional = true }
 flint-script = { workspace = true, optional = true }
 flint-runtime = { workspace = true, optional = true }
-flint-scene = { workspace = true, optional = true }
 flint-debug-ui = { workspace = true, optional = true }
+flint-rig = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
-toml = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
 flint-procgen-cli = { workspace = true, optional = true }
 flint-viewer = { workspace = true, optional = true }
 flint-import = { workspace = true, optional = true }
-flint-schema = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 pollster = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }

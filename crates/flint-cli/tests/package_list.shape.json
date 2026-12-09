@@ -2,6 +2,7 @@
   "about": "The shape of `flint package list --json` (#1331), held by json_cli.rs: the document's keys and types, each package's keys and types, and the packages by name and tier in the order listed. A change here is a change to what agents read.",
   "document": {
     "dir": "string",
+    "game_dir": "string|null",
     "valid": "bool",
     "packages": "array",
     "problems": "array"
@@ -24,24 +25,40 @@
     "commands": "array",
     "flags": "array",
     "specs": "array",
-    "fields": "array"
+    "fields": "array",
+    "model_parts": "array",
+    "script_functions": "array"
   },
   "packages": [
     ["engine", "kernel"],
     ["animation", "standard"],
+    ["ascii", "standard"],
     ["audio", "standard"],
+    ["contour", "standard"],
     ["debug-hud", "standard"],
+    ["display-bloom", "standard"],
     ["first-person", "standard"],
     ["flipbook", "standard"],
+    ["grass", "standard"],
+    ["invert", "standard"],
+    ["kuwahara", "standard"],
+    ["ocean", "standard"],
+    ["palette-style", "standard"],
+    ["panels", "standard"],
     ["particles", "standard"],
+    ["pencil", "standard"],
     ["physics", "standard"],
     ["procgen", "standard"],
+    ["reality", "standard"],
     ["rig", "standard"],
+    ["sprite", "standard"],
     ["terrain", "standard"],
+    ["watercolor", "standard"],
     ["ai", "feature"],
     ["living", "feature"],
     ["music", "feature"],
     ["rhythm", "feature"],
+    ["rig-2d", "feature"],
     ["vehicle", "feature"]
   ]
 }

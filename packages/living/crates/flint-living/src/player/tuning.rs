@@ -11,10 +11,10 @@
 //! while frozen, and glide and drift arrive on each part's next beat, as they do
 //! at speed.
 
-use crate::{LivingLayer, LivingLayers, LivingPropId, ResolvedProp};
+use crate::{wooze_knobs_of, LivingLayer, LivingLayers, LivingPropId, ResolvedProp, SampleKnob};
 use flint_procgen::{
-    commit_look, read_preset, species_keys, wooze_knobs_of, BoilDef, KnobValue, LivingDef,
-    LivingKnob, LivingSpeciesDef, WoozeKnobs, WoozePreset,
+    commit_look, read_preset, species_keys, BoilDef, KnobValue, LivingDef, LivingKnob,
+    LivingSpeciesDef, WoozeKnobs, WoozePreset,
 };
 use flint_wooze::{preset as builtin_preset, WoozeField, WoozeSample, PRESETS};
 use std::collections::BTreeMap;
@@ -1116,12 +1116,16 @@ pub mod panel {
                 frames_starved: props.stats().frames_starved,
                 blends_starved: props.stats().blends_starved,
             };
+            // Whether the styles whose params are the boil's paint and ink
+            // (`StyleParam::shading_boil`, ADR 0143 decision 4) are on: none
+            // is named here, and a build without one has no pass for it
             let (paint_pass, ink_pass) = ctx.renderer.as_ref().map_or((false, false), |renderer| {
+                use flint_render::stylize::{shading_boil, ShadingBoil};
                 let config = renderer.post_process_config();
-                (
-                    config.styles.is_enabled("kuwahara"),
-                    config.styles.is_enabled("contour"),
-                )
+                let on = |part| {
+                    shading_boil(part).is_some_and(|(d, _)| config.styles.is_enabled(d.name))
+                };
+                (on(ShadingBoil::Paint), on(ShadingBoil::Ink))
             });
             let ab = self
                 .living_ab_state()

@@ -20,8 +20,8 @@
 # And flint-render links no flint-wooze (#1330), flint-terrain or flint-particles
 # (#1615). And the headless CLI is the
 # one with no package either (#1333): none of the music, rhythm, living,
-# particles (#1622) and AI crates, and no flint-wooze, whose readers in flint-procgen are behind its
-# `living` feature (#1516). Nor does the viewer with no features.
+# particles (#1622) and AI crates, and no flint-wooze, which flint-procgen hasn't named since
+# #1659 moved the field's checks into flint-living. Nor does the viewer with no features.
 #
 #   scripts/headless-check.sh           the tree only (seconds, any host)
 #   scripts/headless-check.sh --build   the tree, then cargo check

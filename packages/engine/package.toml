@@ -1,12 +1,22 @@
-# The kernel, and with it what can't be left out yet (ADR 0136 decision 8).
+# The kernel (ADR 0136 decision 8).
 #
-# Every game links this package. It holds the kernel and the standard
-# packages that had no Cargo feature until Phase 3 (all of them have left:
-# animation with #1620, particles with #1622, physics with #1617, rig with
-# #1621, terrain with #1623, first-person with #1618, audio with #1619), and
-# the render features that live inside flint-render until Phase 4 (ocean,
-# grass, stylize, panels). Each list is grouped by the package it will
-# become, so the split is a move of lines.
+# Every game links this package, and since Phase 4a it holds the kernel
+# alone. Phase 3 moved out the standard packages that had no Cargo feature
+# (animation #1620, particles #1622, physics #1617, rig #1621, terrain #1623,
+# first-person #1618, audio #1619). Phase 4a (epic #1734) moved out the
+# render features that lived inside flint-render: particles' GPU half #1738,
+# panels #1739, terrain's #1740, the ocean #1741, grass #1742, GPU skinning
+# #1744 and sprites #1665. Wooze's vertex stage is the core's for good
+# (#1743). scripts/package-names-check.py holds flint-render to naming no
+# feature (#1746). Phase 4b (ADR 0143, epic #1909) kept the style frame
+# here and moved each built-in style family to a package of its own (#1915,
+# #1916): the kernel registers only the frame's two views, compiles in no
+# look and names no built-in style (#1917, names-check rule 7). What
+# stays grouped under `stylize` is the frame's: the `style_mask`
+# component, the `style` and `style_field` script modules (they name styles
+# through the registry; flint-player's tests/style_script_no_package.rs
+# runs them with no style package in) and the `style` command (`list` for
+# good; `new`, `check` and `prelude` until user styles leave, #1929).
 # `flint package list` reads this file; a test in flint-cli holds every
 # crate, schema, script module and command of the tree to one manifest.
 
@@ -14,7 +24,7 @@
 name = "engine"
 version = "0.1.0"
 tier = "kernel"
-summary = "The kernel, and the render features that have no switch yet"
+summary = "The kernel: what every game links"
 api = "0.1.0"
 
 [provides]
@@ -30,44 +40,36 @@ components = [
     # kernel
     "transform", "visibility", "bounds", "model", "material",
     "material_overrides", "light", "sky", "lod", "asset_def", "script",
-    "interactable", "camera_tuning", "screen_anchor", "ui_fill", "ui_text",
-    "sprite", "parallax", "spline", "spline_mesh",
+    "interactable", "camera_tuning", "spline", "spline_mesh",
     "motion_hold",
-    # ocean
-    "ocean", "ocean_contact", "water_body",
-    # grass
-    "grass_ground",
     # stylize
-    "ascii_style", "pencil_style", "watercolor_style", "style_mask",
+    # (ascii_style, watercolor_style and pencil_style are their packages'
+    # since #1982, #1973 and #1980)
+    "style_mask",
 ]
 archetypes = [
     # kernel
-    "sprite", "character",
+    "character",
 ]
 scene_tables = [
     # kernel
     "camera", "environment", "post_process", "field",
-    # panels
-    "panels",
 ]
 script_modules = [
     # kernel
     "entity", "event", "input", "log", "math", "time", "scene", "state",
     "data", "persistence", "camera", "camera_2d", "camera_rig", "draw",
-    "draw_world", "ui", "screen_ui", "touch", "sprite", "view",
+    "draw_world", "ui", "touch", "view",
     "post_process", "quality", "test", "expression", "chunk", "spline",
     "field",
-    # ocean
-    "ocean",
     # stylize
     "style", "style_field",
-    # panels
-    "panels",
 ]
 commands = [
     "init", "entity", "scene", "query", "schema", "script", "edit",
     "validate", "check", "frame", "profile", "examples", "env", "bundle",
     "export", "goldens", "prefab", "play", "playtest", "capture", "render",
+    # `style`: the kernel's (ADR 0143 decision 6, #1917)
     "dxc", "style", "package", "build",
     "asset import", "asset list", "asset info", "asset resolve", "asset where",
     # hidden aliases of `flint edit` (`preview`, the model previewer, is

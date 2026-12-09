@@ -91,60 +91,91 @@ pub fn generate_splat_map(
 /// One rule's weight at a texel of normalized height `h` and slope `slope`
 /// (rise over run): 0 outside its bands, fading toward their edges.
 fn rule_weight(rule: &SplatRule, h: f32, slope: f32, u: f32, v: f32, noise: &Perlin) -> f32 {
-    // Height criterion (in normalized [0..1] space)
-    if h < rule.height_min || h > rule.height_max {
+    let bands = Bands {
+        height_min: rule.height_min,
+        height_max: rule.height_max,
+        height_fade: 0.1,
+        slope_min: rule.slope_min,
+        slope_max: rule.slope_max,
+    };
+    let Some(weight) = bands.weight(h, slope) else {
         return 0.0;
-    }
-    // Height-based weight (smooth edges). A band reaching 0 or 1 has no
-    // edge there to fade at: heights are normalized, so the lowest texel
-    // is exactly 0 and the summit exactly 1, and until #1696 a fade to 0
-    // at them left both to the fallback (a grassy summit).
-    let h_range = rule.height_max - rule.height_min;
-    let h_weight = if h_range > 0.0 {
-        let edge = (h_range * 0.1).max(0.001);
-        let low_fade = if rule.height_min <= 0.0 {
-            1.0
-        } else {
-            ((h - rule.height_min) / edge).clamp(0.0, 1.0)
-        };
-        let high_fade = if rule.height_max >= 1.0 {
-            1.0
-        } else {
-            ((rule.height_max - h) / edge).clamp(0.0, 1.0)
-        };
-        low_fade.min(high_fade)
-    } else {
-        1.0
     };
-
-    // Slope ceiling: full on the flat, fading out to 0 at slope_max
-    let max_weight = match rule.slope_max {
-        Some(max) if slope > max => return 0.0,
-        Some(max) if max > 0.0 => (1.0 - slope / max).clamp(0.0, 1.0),
-        _ => 1.0,
-    };
-    // Slope floor, the mirror of the ceiling: 0 at slope_min, fading in
-    // toward full on a cliff (#1696)
-    let min_weight = match rule.slope_min {
-        Some(min) if min > 0.0 && slope <= min => return 0.0,
-        Some(min) if min > 0.0 => (1.0 - min / slope).clamp(0.0, 1.0),
-        _ => 1.0,
-    };
-
-    // Noise modulation
-    let noise_mod = if rule.noise_amount > 0.0 {
-        let nx = u as f64 * rule.noise_scale as f64;
-        let ny = v as f64 * rule.noise_scale as f64;
-        let n = noise.get([nx, ny]) as f32;
-        1.0 + n * rule.noise_amount
-    } else {
-        1.0
-    };
-
-    (h_weight * max_weight * min_weight * noise_mod).max(0.0)
+    (weight * noise_factor(rule.noise_amount, rule.noise_scale, u, v, noise)).max(0.0)
 }
 
-fn sample_bilinear(heights: &[f32], res: usize, u: f32, v: f32) -> f32 {
+/// A rule's height and slope bands: what a splat rule and a scatter rule
+/// (#1825) both test, so a forest fades at the edges its ground does.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Bands {
+    pub height_min: f32,
+    pub height_max: f32,
+    /// The share of the band each inner end fades over (a splat rule's 0.1).
+    pub height_fade: f32,
+    pub slope_min: Option<f32>,
+    pub slope_max: Option<f32>,
+}
+
+impl Bands {
+    /// The weight at normalized height `h` and slope `slope` (rise over
+    /// run): `None` outside the bands, else 0 to 1, fading at their edges.
+    pub(crate) fn weight(&self, h: f32, slope: f32) -> Option<f32> {
+        // Height criterion (in normalized [0..1] space)
+        if h < self.height_min || h > self.height_max {
+            return None;
+        }
+        // Height-based weight (smooth edges). A band reaching 0 or 1 has no
+        // edge there to fade at: heights are normalized, so the lowest
+        // texel is exactly 0 and the summit exactly 1, and until #1696 a
+        // fade to 0 at them left both to the fallback (a grassy summit).
+        let h_range = self.height_max - self.height_min;
+        let h_weight = if h_range > 0.0 {
+            let edge = (h_range * self.height_fade).max(0.001);
+            let low_fade = if self.height_min <= 0.0 {
+                1.0
+            } else {
+                ((h - self.height_min) / edge).clamp(0.0, 1.0)
+            };
+            let high_fade = if self.height_max >= 1.0 {
+                1.0
+            } else {
+                ((self.height_max - h) / edge).clamp(0.0, 1.0)
+            };
+            low_fade.min(high_fade)
+        } else {
+            1.0
+        };
+
+        // Slope ceiling: full on the flat, fading out to 0 at slope_max
+        let max_weight = match self.slope_max {
+            Some(max) if slope > max => return None,
+            Some(max) if max > 0.0 => (1.0 - slope / max).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        // Slope floor, the mirror of the ceiling: 0 at slope_min, fading
+        // in toward full on a cliff (#1696)
+        let min_weight = match self.slope_min {
+            Some(min) if min > 0.0 && slope <= min => return None,
+            Some(min) if min > 0.0 => (1.0 - min / slope).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        Some(h_weight * max_weight * min_weight)
+    }
+}
+
+/// A rule's noise over its weight at (u, v): 1 with no `amount`.
+pub(crate) fn noise_factor(amount: f32, scale: f32, u: f32, v: f32, noise: &Perlin) -> f32 {
+    if amount > 0.0 {
+        let nx = u as f64 * scale as f64;
+        let ny = v as f64 * scale as f64;
+        let n = noise.get([nx, ny]) as f32;
+        1.0 + n * amount
+    } else {
+        1.0
+    }
+}
+
+pub(crate) fn sample_bilinear(heights: &[f32], res: usize, u: f32, v: f32) -> f32 {
     let u = u.clamp(0.0, 1.0);
     let v = v.clamp(0.0, 1.0);
 
@@ -172,7 +203,7 @@ fn sample_bilinear(heights: &[f32], res: usize, u: f32, v: f32) -> f32 {
 
 /// The ground's slope at (u, v) as rise over run: the length of the height
 /// gradient in metres a metre, so 1 is 45 degrees.
-fn compute_slope(
+pub(crate) fn compute_slope(
     heights: &[f32],
     res: usize,
     u: f32,

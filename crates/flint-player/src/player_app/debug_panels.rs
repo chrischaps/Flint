@@ -10,7 +10,7 @@
 //! helper here is then a no-op.
 
 use super::{PlayerApp, CAMERA_TUNING_COMPONENT};
-use flint_package::hud::{GrassPanel, HudScene, Toggle};
+use flint_package::hud::{HudScene, Toggle};
 use flint_package::panels::{DebugPanel, DebugPanels};
 
 /// The F3/F4 panels in `resources`, to read; none without a debug HUD.
@@ -65,14 +65,11 @@ impl PlayerApp {
     }
 
     /// The scene's debug panels, by the run's debug HUD: the last scene's
-    /// go (grass, ocean, particles, styles...); Rendering & Effects (F4)
+    /// go (ocean, particles, styles, the packages' own...); Rendering & Effects (F4)
     /// and the game's own belong to the player and are kept, open or closed
     /// as they were. Before #268 a transition dropped them and never made
     /// them again. Then the game's panels (ADR 0107), after the engine's.
-    pub(super) fn create_scene_debug_panels(
-        &mut self,
-        grass: Option<super::scene_loading::LoadedGrassInfo>,
-    ) {
+    pub(super) fn create_scene_debug_panels(&mut self) {
         if self.hud.debug.is_none() || panels_mut_of(&mut self.core.resources).is_none() {
             return;
         }
@@ -88,11 +85,6 @@ impl PlayerApp {
         let scene = HudScene {
             world: &self.core.world,
             scene_path: &self.core.scene_path,
-            grass: grass.map(|info| GrassPanel {
-                config: info.config,
-                entity: info.terrain_entity_name,
-                component: info.component,
-            }),
             authored,
             assets,
             looks,
@@ -121,11 +113,15 @@ impl PlayerApp {
         else {
             return Vec::new();
         };
+        let scene = flint_package::panels::PanelScene {
+            world: &self.core.world,
+            scene_path: &self.core.scene_path,
+        };
         makers
             .0
             .iter()
             .filter(|(package, _)| !self.core.leaves_out(package))
-            .filter_map(|(_, make)| make(&self.core.world))
+            .filter_map(|(_, make)| make(&scene))
             .collect()
     }
 
@@ -315,7 +311,7 @@ mod tests {
         let doc: toml::Table = "[post_process.styles.ascii]\ncell = 12\n".parse().unwrap();
         styled.scene.post_process = Some(doc["post_process"].clone().try_into().unwrap());
         assert_eq!(styled.authored_styles().param("ascii", "cell"), Some(12.0));
-        styled.create_scene_debug_panels(None);
+        styled.create_scene_debug_panels();
         if crate::packages::lacks("debug-hud") {
             assert!(names(&styled).is_empty(), "no HUD, no panels");
             return;

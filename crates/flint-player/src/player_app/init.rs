@@ -88,6 +88,11 @@ impl PlayerApp {
         if let Some(failure) = self.frame_grabs.failure() {
             return Some(failure);
         }
+        // A stepped run's mix that wasn't written (#2067)
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(failure) = self.sound_out_failure() {
+            return Some(failure);
+        }
         // A trace that couldn't be written (#1097)
         if let Some(failure) = self.trace_failure() {
             return Some(failure);
@@ -117,8 +122,9 @@ impl PlayerApp {
         )
     }
 
-    /// [`new`](Self::new) with its sound given: `Output::Silent` for a run
-    /// that must open no device (a headless playtest, #714). A build
+    /// [`new`](Self::new) with its sound given: `Output::Stepped` for a run
+    /// that must open no device and mixes on the game clock (a headless
+    /// playtest, #714, #2070). A build
     /// without the audio package opens none either way (#1619).
     pub fn with_audio(
         world: FlintWorld,
@@ -164,6 +170,7 @@ impl PlayerApp {
             window: None,
             render_context: None,
             scene_renderer: None,
+            render_features: Default::default(),
             camera: Camera::new(),
             style: Default::default(),
             quality: Default::default(),
@@ -186,6 +193,7 @@ impl PlayerApp {
             offscreen: None,
             input_layers: InputLayers::new(input_config_override),
             gilrs: None,
+            frame_read: None,
             pad_rumble: flint_runtime::PadRumble::new(),
             pads_lent: false,
             saves: Default::default(),
@@ -305,6 +313,15 @@ impl PlayerApp {
         // scene's styles in place of the last scene's (#742): the game's
         // kept, and a user style only another scene could see gone
         let scope = self.asset_scope();
+        // A style package the project's `[packages]` leaves out draws
+        // nothing (#1915): its style leaves the run's registry, and the
+        // package's left-out line says what the scene lost
+        if let Some(in_use) = self.schema_dirs.packages.as_ref() {
+            self.core.styles.leave_out_packages(|p| !in_use.is_on(p));
+        }
+        // and its looks leave the look search, so `set_look` or a scene's
+        // `look` naming one says whose it is (#2017)
+        crate::packages::leave_out_looks(Path::new(&self.core.scene_path), &self.schema_dirs);
         let binding =
             flint_render::SceneBinding::over(scope, &self.core.styles).with_environment(env);
         for message in binding.style_messages() {
@@ -658,6 +675,9 @@ impl PlayerApp {
             registry.set_packages(dirs.packages.clone());
         }
         self.schemas.set(registry, &dirs.dirs);
+        // A host hands the list over after the first scene's settings: a
+        // script's `set_look` from `on_init` on hears it (#2017)
+        crate::packages::leave_out_looks(Path::new(&self.core.scene_path), &dirs);
         self.schema_dirs = dirs;
     }
 
@@ -814,17 +834,34 @@ impl PlayerApp {
                 &render_context,
                 flint_render::RendererConfig {
                     sample_count: self.launch.msaa_sample_count,
-                    // The packages' render features (ADR 0141, #1736)
-                    features: crate::packages::registry().render_features().make("player"),
+                    // The packages' render features (ADR 0141, #1736) and view
+                    // composer, of those the first scene's `[packages]` lets in
+                    // (#1801; a transition into another project swaps them,
+                    // `fit_render_features`)
+                    features: crate::packages::registry()
+                        .render_features()
+                        .make("player", self.schema_dirs.packages.as_ref()),
+                    composer: crate::packages::registry()
+                        .render_features()
+                        .composer("player", self.schema_dirs.packages.as_ref()),
                     ..Default::default()
                 },
             )
         });
+        self.render_features = Some(
+            crate::packages::registry()
+                .render_features()
+                .made_for(self.schema_dirs.packages.as_ref()),
+        );
         // Parts skipped or repeated by label (#1317)
         if let Some(knobs) = &self.launch.pass_knobs {
             tracing::info!(target: "player", "pass knobs: {}", knobs.describe());
             scene_renderer.set_pass_knobs(Some(knobs.clone()));
         }
+        // `--debug-mode` (#1770)
+        self.lay_debug_mode(&mut scene_renderer);
+        // A window presenting HDR tonemaps to the display's headroom (#1356)
+        scene_renderer.set_hdr_tone(render_context.hdr_tone());
 
         // Gamepad backend and the egui overlay
         load_report::timed(Stage::Hud, String::new, || {
@@ -897,6 +934,11 @@ impl PlayerApp {
     fn init_egui(&mut self, window: &Arc<Window>, render_context: &RenderContext) {
         // Initialize gamepad backend (best-effort).
         self.gilrs = Gilrs::new().ok();
+        // Where XInput loads, the frame reads the pads itself (#1847)
+        self.frame_read = self
+            .gilrs
+            .as_ref()
+            .and_then(|_| flint_runtime::pad_read::FrameRead::open());
 
         // Initialize egui for HUD overlay. egui assumes textures of at most
         // 2048 px a side until told otherwise, and panics on a wider one
@@ -1122,14 +1164,11 @@ impl PlayerApp {
         {
             Ok(path) => match flint_render::open_image(&path) {
                 Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
                     // Premultiplied in display values, as the HUD blends
-                    // (#958)
-                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        rgba.as_raw(),
-                    );
+                    // (#958), and within egui's texture side (#1838)
+                    let max_side = self.hud.egui_ctx.input(|i| i.max_texture_side);
+                    let color_image =
+                        super::hud_render::sprite_image(name, img.to_rgba8(), max_side);
                     let tex_handle = self.hud.egui_ctx.load_texture(
                         name,
                         color_image,

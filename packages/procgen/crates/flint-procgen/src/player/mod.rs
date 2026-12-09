@@ -19,9 +19,9 @@ mod maker;
 pub mod recorder;
 
 pub use assets::{
-    apply_completed, apply_failures, collect_requests, collect_requests_of, discover_specs,
-    image_set_name, resolve, upload_output, AssetRequest, AssetSink, GpuSink, Outcome, ProcGenMode,
-    Recording, PLACEHOLDER_RGBA, PLACEHOLDER_TEXEL,
+    apply_completed, apply_failures, collect_requests, collect_requests_of, collider_requests,
+    discover_specs, image_set_name, resolve, upload_output, AssetRequest, AssetSink, GpuSink,
+    Outcome, ProcGenMode, Recording, TrianglesOnly, PLACEHOLDER_RGBA, PLACEHOLDER_TEXEL,
 };
 pub use maker::{
     disk_config, generators_mut, resolver, resolver_mut, use_disk, LoadCtx, LoadStep, LoadSteps,

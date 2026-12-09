@@ -1,7 +1,7 @@
 //! Script execution context and command types
 //!
 //! ScriptCallContext is the shared state accessed by Rhai API functions during script execution.
-//! ScriptCommand represents deferred actions (audio, events, logging) collected during a script call,
+//! ScriptCommand represents deferred actions (events, styles, logging, a module's own) collected during a script call,
 //! which a [`crate::host::ScriptHost`] carries out.
 
 use crate::ui::UiSystem;
@@ -56,6 +56,8 @@ pub struct InputSnapshot {
     pub actions_just_pressed: HashSet<String>,
     pub actions_just_released: HashSet<String>,
     pub action_values: std::collections::HashMap<String, f64>,
+    /// Each `axis2d` action pushed this frame, `(x, y)` (#1820).
+    pub action_vec2s: std::collections::HashMap<String, (f64, f64)>,
     /// Any raw key/mouse/gamepad press this frame (unbound keys included)
     pub any_just_pressed: bool,
     /// Device of the most recent deliberate input: "keyboard" | "mouse" |
@@ -120,40 +122,6 @@ impl Default for MusicClock {
     }
 }
 
-/// How a script's sound plays (#699): `play_sound` / `play_sound_at`'s
-/// volume and pitch, and their opts map's `looping` and `bus`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundPlay {
-    /// 0..1.
-    pub volume: f64,
-    /// A playback-rate multiplier.
-    pub pitch: f64,
-    /// Plays until `stop_sound`, or the scene's end.
-    pub looping: bool,
-    /// The mixer bus by name: `sfx` (the default), `music` or one the game
-    /// declares in `flint.toml` (#730).
-    pub bus: String,
-}
-
-impl Default for SoundPlay {
-    fn default() -> Self {
-        Self {
-            volume: 1.0,
-            pitch: 1.0,
-            looping: false,
-            bus: "sfx".into(),
-        }
-    }
-}
-
-/// Which sounds `stop_sound` stops: the one its handle names, or every one
-/// a script started by that name.
-#[derive(Debug, Clone, PartialEq)]
-pub enum SoundRef {
-    Handle(u64),
-    Name(String),
-}
-
 /// Log severity levels
 #[derive(Debug, Clone)]
 pub enum LogLevel {
@@ -165,56 +133,6 @@ pub enum LogLevel {
 /// Deferred commands produced by scripts, processed by PlayerApp after script update
 #[derive(Debug, Clone)]
 pub enum ScriptCommand {
-    /// `play_sound`: `handle` is what it returned, for `stop_sound` and
-    /// `set_sound_volume` (#699).
-    PlaySound {
-        handle: u64,
-        name: String,
-        play: SoundPlay,
-    },
-    /// `play_sound_at`, with its handle as for `PlaySound`.
-    PlaySoundAt {
-        handle: u64,
-        name: String,
-        position: (f64, f64, f64),
-        play: SoundPlay,
-        /// `(min, max)` metres from the listener; `None` is the engine's
-        /// default (1 to 25).
-        distances: Option<(f32, f32)>,
-        /// The falloff curve between them; `None` is the engine's default.
-        rolloff: Option<f32>,
-    },
-    /// `stop_sound`: one sound by its handle, or every sound a script
-    /// started by that name, fading over `fade` seconds.
-    StopSound {
-        sound: SoundRef,
-        fade: f64,
-    },
-    /// `set_sound_volume`: fade a sound a script started to `volume` (0..1)
-    /// over `fade` seconds.
-    SetSoundVolume {
-        handle: u64,
-        volume: f64,
-        fade: f64,
-    },
-    /// `set_bus_volume`: a mixer bus's volume (linear, 1 = unity), by name:
-    /// `sfx`, `music` or one the game declares in `flint.toml` (#730).
-    SetBusVolume {
-        bus: String,
-        volume: f64,
-    },
-    /// `set_user_bus_volume`: the player's own volume for a bus (0..1),
-    /// multiplied with the game's and saved for the next run (#1217).
-    SetUserBusVolume {
-        bus: String,
-        volume: f64,
-    },
-    /// `set_bus_lowpass`: a mixer bus's own low-pass cutoff, Hz (20000 is
-    /// open), by name (#1218).
-    SetBusLowpass {
-        bus: String,
-        hz: f64,
-    },
     FireEvent {
         name: String,
         data: toml::Value,
@@ -295,31 +213,16 @@ pub enum ScriptCommand {
     SetCameraCutDetection {
         enabled: bool,
     },
-    /// `set_panels(layout)` (#880): lay the frame out as comic panels, a
-    /// `[panels]` table in the scene's form (gutter, border and
-    /// `panel: #{ name: #{ rect, ... } }`), replacing the layout.
-    SetPanels {
-        layout: toml::Table,
-    },
-    /// `set_panel(name, keys)` (#880): merge `keys` into one panel of the
-    /// layout, made if it isn't there (on the default page if there is none).
-    SetPanel {
-        name: String,
-        keys: toml::Table,
-    },
-    /// `remove_panel(name)` (#880): take one panel off the page; the last
-    /// one gone, the frame is one view again.
-    RemovePanel {
-        name: String,
-    },
-    /// `clear_panels()` (#880): the frame as one view again.
-    ClearPanels,
-    /// `rumble(pad, strength, seconds)` (#748): both motors of a pad (`pad`
-    /// negative: every pad) at `strength` (0..1) for `seconds`; zero of
-    /// either stops it. The host clamps both (`flint_runtime::RumbleRequest`).
+    /// `rumble(pad, strength, seconds)` (#748), or `rumble(pad, low, high,
+    /// seconds)` (#1900): a pad's (`pad` negative: every pad) low, heavy
+    /// motor at `low` and its high, light one at `high` (each 0..1; the
+    /// three-argument form gives both its strength) for `seconds`; 0 on both
+    /// or 0 seconds stops it. The host clamps them
+    /// (`flint_runtime::RumbleRequest`).
     Rumble {
         pad: i64,
-        strength: f64,
+        low: f64,
+        high: f64,
         seconds: f64,
     },
     /// Lay a look under the scene's `[post_process]` keys in place of the
@@ -387,10 +290,6 @@ pub enum ScriptCommand {
     /// `set_time_scale`, clamped to 0.05..4, from the next frame.
     SetTimeScale {
         scale: f64,
-    },
-    /// `set_audio_lowpass`: the master bus low-pass cutoff.
-    SetAudioLowpass {
-        cutoff_hz: f32,
     },
     /// `set_touch_controls` (#134).
     SetTouchControls {
@@ -530,13 +429,26 @@ pub struct FrameRequests {
     pub render_mode: Option<(u32, f32)>,
     pub mode_params: Option<[f32; 4]>,
     pub time_scale: Option<f64>,
-    pub audio_lowpass: Option<f32>,
     pub cursor_captured: Option<bool>,
     pub touch_controls: Option<bool>,
     pub lod_scale: Option<f32>,
     pub draw_distance_scale: Option<f32>,
     /// A `set_quality` call changed `ScriptCallContext::quality`.
     pub quality: bool,
+}
+
+/// What scripts said of who the game is played as (`set_player`,
+/// `set_mouse_look`; #1667), for the host's `PlayerView`. Not one of
+/// [`FrameRequests`], which wait for the frame's drain: the cursor and the
+/// controls line at a scene's entry read the view before its first frame,
+/// so a host takes this as soon as a batch of calls is done
+/// ([`crate::ScriptSystem::take_player_request`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayerRequest {
+    /// The player asked for: `Some(None)` is `set_player(())`, no player.
+    pub player: Option<Option<EntityId>>,
+    /// Whether the player looks with the mouse.
+    pub mouse_look: Option<bool>,
 }
 
 /// Host-installed text measurement: `(text, size, font family, letter spacing)`
@@ -730,8 +642,12 @@ pub struct ScriptCallContext {
     pub resources: *const Resources,
     /// Who the game is played as (`flint_runtime::PlayerView::player`,
     /// ADR 0138): what `on_interact` and `find_nearest_interactable`
-    /// measure from. The host sets it each frame (#1614).
+    /// measure from. The host sets it each frame (#1614), and a script's
+    /// `set_player` as it is called, so the rest of the batch reads it
+    /// (#1667).
     pub player: Option<EntityId>,
+    /// What scripts said of the player since the host last took it
+    pub player_request: PlayerRequest,
     /// Camera position and direction for weapon aiming
     pub camera_position: [f32; 3],
     pub camera_direction: [f32; 3],
@@ -865,23 +781,6 @@ pub struct ScriptCallContext {
     /// The (function, key) pairs whose opts map has already warned about a
     /// key it doesn't take or a value of the wrong shape (#702).
     pub opts_warned: HashSet<(&'static str, String)>,
-    /// Seconds into each playing `audio_source`'s sound, wrapped for a loop,
-    /// for `audio_position` (#658). The host sets it each frame, paused or
-    /// not; a source missing from it hasn't started.
-    pub audio_positions: std::collections::HashMap<EntityId, f64>,
-    /// The handles of the sounds scripts started that are playing, for
-    /// `is_sound_playing` (#1000). The host sets it each frame before
-    /// scripts run, as it does `audio_positions`; a headless host never
-    /// does, so there every handle is silent.
-    pub sounds_playing: HashSet<u64>,
-    /// The player's own volume for each bus they set, by name, for
-    /// `user_bus_volume` (#1217). The host sets it at start and whenever
-    /// it changes; `set_user_bus_volume` writes it too, so a script reads
-    /// back what it set on the same frame.
-    pub user_bus_volumes: std::collections::HashMap<String, f64>,
-    /// How long after it is mixed a sound is heard, seconds, where the
-    /// platform says (the browser), for `audio_output_latency`.
-    pub audio_output_latency: Option<f64>,
     /// What `test_assert`, `test_fail`, `test_pass` and `test_log` said
     /// (#714), for the whole run: a scene change keeps it.
     pub test: crate::testing::TestRecord,
@@ -952,6 +851,7 @@ impl ScriptCallContext {
             total_time: 0.0,
             screen_width: 1280.0,
             screen_height: 720.0,
+            player_request: PlayerRequest::default(),
             requests: FrameRequests::default(),
             lod_scale: 1.0,
             draw_distance_scale: 1.0,
@@ -982,10 +882,6 @@ impl ScriptCallContext {
             expression: rhai::Map::new(),
             bad_target_warned: HashSet::new(),
             opts_warned: HashSet::new(),
-            audio_positions: std::collections::HashMap::new(),
-            sounds_playing: HashSet::new(),
-            user_bus_volumes: std::collections::HashMap::new(),
-            audio_output_latency: None,
             test: Default::default(),
         }
     }
@@ -1144,9 +1040,6 @@ impl ScriptCallContext {
         if let Some(scale) = r.time_scale {
             out.push(ScriptCommand::SetTimeScale { scale });
         }
-        if let Some(cutoff_hz) = r.audio_lowpass {
-            out.push(ScriptCommand::SetAudioLowpass { cutoff_hz });
-        }
         if let Some(enabled) = r.touch_controls {
             out.push(ScriptCommand::SetTouchControls { enabled });
         }
@@ -1163,7 +1056,7 @@ impl ScriptCallContext {
         }
         if r.quality {
             out.push(ScriptCommand::SetQuality {
-                settings: self.quality,
+                settings: self.quality.clone(),
             });
         }
         out

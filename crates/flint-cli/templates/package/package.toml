@@ -22,4 +22,7 @@ cli = "{{crate}}"
 crates = ["{{crate}}"]
 components = ["{{snake}}_spin"]
 script_modules = ["{{snake}}"]
+# Every function the module declares: a flint built without this package
+# names a script's call of one as the package's (#1641). Add each new one
+script_functions = ["{{snake}}_spinners"]
 commands = ["{{package}} spins"]

@@ -57,6 +57,37 @@ pub(crate) fn register(api: &mut ScriptApi) {
                 .unwrap_or(0.0)
         });
 
+    m.func(
+        "action_vec2",
+        "An axis2d action's push: a stick through its round dead zone and curve.",
+    )
+    .arg("action", Str)
+    .returns(
+        Map,
+        "#{x, y}, length 0 to 1; #{x: action_value, y: 0} for another action",
+    )
+    .run(|call, (action,)| {
+        let input = &call.ctx_ref().input;
+        let (x, y) = input
+            .action_vec2s
+            .get(action.as_str())
+            .copied()
+            .unwrap_or_else(|| {
+                (
+                    input
+                        .action_values
+                        .get(action.as_str())
+                        .copied()
+                        .unwrap_or(0.0),
+                    0.0,
+                )
+            });
+        let mut map = rhai::Map::new();
+        map.insert("x".into(), x.into());
+        map.insert("y".into(), y.into());
+        map
+    });
+
     // ── Devices ──
     m.func(
         "any_input_just_pressed",
@@ -96,7 +127,25 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .run(|call, (pad, strength, seconds)| {
         call.ctx().commands.push(ScriptCommand::Rumble {
             pad,
-            strength,
+            low: strength,
+            high: strength,
+            seconds,
+        });
+    });
+
+    m.func(
+        "rumble",
+        "Buzz a pad's two motors each at its own strength 0..1 for seconds (up to 10, in 50 ms steps): low is the heavy motor (a thump), high the light one (a buzz); pad -1 is every pad, 0 on both or 0 seconds stops it.",
+    )
+    .arg("pad", Int)
+    .arg("low", Num)
+    .arg("high", Num)
+    .arg("seconds", Num)
+    .run(|call, (pad, low, high, seconds)| {
+        call.ctx().commands.push(ScriptCommand::Rumble {
+            pad,
+            low,
+            high,
             seconds,
         });
     });

@@ -2,14 +2,37 @@
 
 use crate::projection::*;
 use flint_core::Vec3;
-use flint_geometry::spline::{sample_closed_spline, sample_open_spline, SplineControlPoint};
+use flint_geometry::spline::SplineControlPoint;
+use flint_geometry::spline_file::SplineFile;
 use flint_render::Camera;
 
 /// A single editable control point.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ControlPoint {
     pub position: [f32; 3],
     pub twist: f32,
+    /// The path is empty from here to the next point (the file's
+    /// `gap_after`), so every sweep caps itself there (#1441: kept, so the
+    /// track drawn while editing and the file saved both keep the gap).
+    pub gap_after: bool,
+    /// The point's `attrs`, carried through a save as read.
+    pub attrs: toml::Table,
+}
+
+impl ControlPoint {
+    /// The points of a spline file, as the editor holds them.
+    pub fn of_file(file: &SplineFile) -> Vec<ControlPoint> {
+        file.control_points
+            .iter()
+            .enumerate()
+            .map(|(i, cp)| ControlPoint {
+                position: [cp.position.x, cp.position.y, cp.position.z],
+                twist: cp.twist,
+                gap_after: cp.gap_after,
+                attrs: file.point_attrs.get(i).cloned().unwrap_or_default(),
+            })
+            .collect()
+    }
 }
 
 /// Drag constraint mode.
@@ -28,6 +51,9 @@ pub struct SplineEditorConfig {
     pub spacing: f32,
     pub name: String,
     pub file_path: String,
+    /// The scene entity whose `spline` names the file: its meshes are the
+    /// track swept again as the points move (#1441).
+    pub entity: String,
 }
 
 /// Core editor state for spline manipulation.
@@ -38,9 +64,14 @@ pub struct SplineEditor {
     pub spacing: f32,
     pub name: String,
     pub file_path: String,
+    /// The scene entity whose spline this is.
+    pub entity: String,
 
     // Sampled curve (for overlay visualization)
     pub sampled_curve: Vec<[f32; 3]>,
+    /// Counts each resample, so the viewer sweeps the track again only
+    /// when the points have moved since its last sweep (#1441).
+    pub revision: u64,
 
     // Interaction
     pub selected: Option<usize>,
@@ -63,7 +94,9 @@ impl SplineEditor {
             spacing: config.spacing,
             name: config.name,
             file_path: config.file_path,
+            entity: config.entity,
             sampled_curve: Vec::new(),
+            revision: 0,
             selected: None,
             hovered: None,
             dragging: false,
@@ -76,28 +109,38 @@ impl SplineEditor {
         editor
     }
 
+    /// The points as a spline file, what a save would write: the path the
+    /// renderer sweeps the track along while it is edited (#1441).
+    pub fn spline_file(&self) -> SplineFile {
+        SplineFile {
+            closed: self.closed,
+            spacing: self.spacing,
+            control_points: self
+                .control_points
+                .iter()
+                .map(|cp| SplineControlPoint {
+                    position: Vec3::new(cp.position[0], cp.position[1], cp.position[2]),
+                    twist: cp.twist,
+                    gap_after: cp.gap_after,
+                })
+                .collect(),
+            point_attrs: self
+                .control_points
+                .iter()
+                .map(|cp| cp.attrs.clone())
+                .collect(),
+        }
+    }
+
     /// Re-sample the spline curve from current control points.
     pub fn resample(&mut self) {
-        let pts: Vec<SplineControlPoint> = self
-            .control_points
-            .iter()
-            .map(|cp| SplineControlPoint {
-                position: Vec3::new(cp.position[0], cp.position[1], cp.position[2]),
-                twist: cp.twist,
-                gap_after: false,
-            })
-            .collect();
-
-        let samples = if self.closed {
-            sample_closed_spline(&pts, self.spacing)
-        } else {
-            sample_open_spline(&pts, self.spacing)
-        };
-
-        self.sampled_curve = samples
+        self.sampled_curve = self
+            .spline_file()
+            .samples()
             .iter()
             .map(|s| [s.position.x, s.position.y, s.position.z])
             .collect();
+        self.revision += 1;
     }
 
     /// Push current state onto undo stack before a modification.
@@ -137,6 +180,10 @@ impl SplineEditor {
                 (a.position[2] + b.position[2]) * 0.5,
             ],
             twist: (a.twist + b.twist) * 0.5,
+            // Inside a's segment: a gap there stays a gap over both
+            // halves, and a's attributes run on to the new point
+            gap_after: a.gap_after,
+            attrs: a.attrs.clone(),
         };
 
         self.control_points.insert(after + 1, mid);
@@ -173,7 +220,8 @@ impl SplineEditor {
         s.push_str(&format!("name = \"{}\"\n", self.name));
         s.push_str(&format!("closed = {}\n", self.closed));
         s.push_str("\n[sampling]\n");
-        s.push_str(&format!("spacing = {:.1}\n", self.spacing));
+        // As read: `{:.1}` wrote the Sweep Garden's 0.75 as 0.8
+        s.push_str(&format!("spacing = {:?}\n", self.spacing));
         s.push('\n');
 
         for cp in &self.control_points {
@@ -192,7 +240,15 @@ impl SplineEditor {
                 fmt(cp.position[1]),
                 fmt(cp.position[2])
             ));
-            s.push_str(&format!("twist = {}\n\n", fmt(cp.twist)));
+            s.push_str(&format!("twist = {}\n", fmt(cp.twist)));
+            if cp.gap_after {
+                s.push_str("gap_after = true\n");
+            }
+            if !cp.attrs.is_empty() {
+                let attrs = toml::Value::Table(cp.attrs.clone());
+                s.push_str(&format!("attrs = {attrs}\n"));
+            }
+            s.push('\n');
         }
 
         s
@@ -420,5 +476,87 @@ impl SplineEditor {
             len += (dx * dx + dy * dy + dz * dz).sqrt();
         }
         len
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    const FILE: &str = r#"
+[spline]
+name = "Hill"
+closed = true
+
+[sampling]
+spacing = 0.75
+
+[[control_points]]
+position = [0, 0, 10]
+
+[[control_points]]
+position = [10, 1, 0]
+twist = -6.0
+gap_after = true
+attrs = { surface = "gravel", grip = 0.6 }
+
+[[control_points]]
+position = [0, 2, -10]
+
+[[control_points]]
+position = [-10, 1, 0]
+"#;
+
+    fn editor() -> (SplineFile, SplineEditor) {
+        let file = SplineFile::parse(FILE, Path::new("hill.spline.toml")).unwrap();
+        let editor = SplineEditor::from_config(SplineEditorConfig {
+            control_points: ControlPoint::of_file(&file),
+            closed: file.closed,
+            spacing: file.spacing,
+            name: "Hill".into(),
+            file_path: String::new(),
+            entity: "hill".into(),
+        });
+        (file, editor)
+    }
+
+    /// #1441: what the editor holds is the file the renderer reads, gaps,
+    /// attributes and spacing included, so the track it sweeps while
+    /// editing is the file's, and a save reads back as the same spline
+    /// (the old save dropped `gap_after` and `attrs` and wrote 0.75 as 0.8).
+    #[test]
+    fn the_editors_spline_is_the_files_and_a_save_reads_back_the_same() {
+        let (file, editor) = editor();
+        let held = editor.spline_file();
+        assert_eq!(held.gap_ranges(), file.gap_ranges());
+        assert_eq!(held.attr_spans(), file.attr_spans());
+        assert_eq!(held.spacing, 0.75);
+        assert_eq!(
+            editor.sampled_curve.len(),
+            file.samples().len(),
+            "the overlay is the file's sampling"
+        );
+
+        let saved = SplineFile::parse(&editor.to_toml_string(), Path::new("saved.toml")).unwrap();
+        assert_eq!(saved.spacing, file.spacing);
+        assert_eq!(saved.gap_ranges(), file.gap_ranges());
+        assert_eq!(saved.attr_spans(), file.attr_spans());
+        assert_eq!(saved.control_points.len(), file.control_points.len());
+    }
+
+    /// A point inserted inside a gap's segment keeps the gap over both
+    /// halves, and each change counts a revision for the viewer's sweep.
+    #[test]
+    fn an_insert_keeps_the_gap_and_counts_a_revision() {
+        let (file, mut editor) = editor();
+        let before = editor.revision;
+        editor.insert_point(1);
+        assert!(editor.revision > before);
+        let held = editor.spline_file();
+        assert!(held.control_points[1].gap_after && held.control_points[2].gap_after);
+        let gap = |f: &SplineFile| -> f32 { f.gap_ranges().iter().map(|(a, b)| b - a).sum() };
+        // t runs over the points, so the gap spans two of five segments now
+        assert!(gap(&held) > gap(&file));
     }
 }

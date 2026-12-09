@@ -3,16 +3,20 @@
 //!
 //! [`DrawControls::overdraw`](super::DrawControls) draws the scene pass a
 //! second time after it, into targets of its own: every draw the frame's
-//! description lists (the list's items through the main pass's selector,
-//! grass, 2D sprite batches) through its pipeline's twin
-//! ([`crate::pipeline_twins`]), which keeps the vertex stage and the depth
-//! test and adds one to an `R16Float` count instead of shading. Depth is
-//! written as the draw writes it, so a draw hidden behind an earlier one
-//! adds nothing, as early depth spares it in the frame. The water is drawn
-//! too, depth alone, so what lies beneath it is tested as in the frame; the
-//! sky and the editor grid are not draws of the list and aren't drawn.
-//! A heat-map pass then colours the count (`overdraw`, 8-bit). One sample
-//! a pixel, whatever the frame's MSAA.
+//! description lists (the list's items through the main pass's selector, a
+//! render feature's kinds' items and the draws its places list: particles,
+//! skinned meshes, terrain chunks, grass, the 2D batches; #1817) through
+//! its pipeline's twin ([`crate::pipeline_twins`]), which keeps the vertex
+//! stage and the depth test and adds one to an `R16Float` count instead of
+//! shading. Depth is written as the draw writes it, so a draw hidden behind
+//! an earlier one adds nothing, as early depth spares it in the frame. A
+//! feature's place that lists no draws (the ocean's water) draws its depth
+//! alone, so what lies under it is tested as in the frame, and counts
+//! nothing. The sky and the editor grid are not draws and aren't drawn.
+//! A feature binds through [`PassCx::set_pipeline`](crate::feature::PassCx::set_pipeline),
+//! which takes its twins from [`FeatureTwins`], made the first time each
+//! is asked for. A heat-map pass then colours the count (`overdraw`,
+//! 8-bit). One sample a pixel, whatever the frame's MSAA.
 //!
 //! What it can't see: a fragment the draw's own shader discards (an alpha
 //! cut-out) is counted, as it is shaded, and writes depth it doesn't in the
@@ -21,6 +25,7 @@
 use crate::gpu_counts::CountedDevice;
 use crate::TrustedShader;
 use std::collections::HashMap;
+use std::sync::Mutex;
 
 /// The count's format: blendable, exact to 2048 draws a pixel.
 pub const COUNT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
@@ -101,24 +106,119 @@ pub(super) struct Overdraw {
     pub wanted: bool,
     /// Each scene pipeline's counting twin.
     pub twins: HashMap<wgpu::RenderPipeline, wgpu::RenderPipeline>,
-    /// The water's, drawing depth alone.
-    pub depth_twins: HashMap<wgpu::RenderPipeline, wgpu::RenderPipeline>,
     /// Pipelines with no twin (built while descriptions weren't kept).
     pub untwinned: Vec<String>,
     count_module: Option<wgpu::ShaderModule>,
     heat: Option<Heat>,
     pub targets: Option<Targets>,
+    /// The render features' twins, made as their draws ask (#1817).
+    pub features: FeatureTwins,
+}
+
+/// The counting fragment a twin takes: one added to the count where it
+/// shades (`write_mask` red), or nothing written (`depth_only`).
+fn twin_fragment(
+    module: &wgpu::ShaderModule,
+    depth_only: bool,
+) -> crate::pipeline_twins::TwinFragment<'_> {
+    crate::pipeline_twins::TwinFragment {
+        module,
+        entry_point: "fs_count",
+        target: wgpu::ColorTargetState {
+            format: COUNT_FORMAT,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+            write_mask: if depth_only {
+                wgpu::ColorWrites::empty()
+            } else {
+                wgpu::ColorWrites::RED
+            },
+        },
+        depth_format: DEPTH_FORMAT,
+    }
+}
+
+/// The twins of the pipelines render features bind in the overdraw view
+/// (#1817). A feature binds what its draw needs at the draw (the terrain's
+/// by debug view), so they are made the first time one is asked for,
+/// inside the pass: `&self` and a lock, as the scene pass is recorded
+/// through shared borrows. Each pipeline's answer is kept, a missing twin
+/// too, so a frame asks `pipeline_twins` once a pipeline.
+#[derive(Default)]
+pub(crate) struct FeatureTwins {
+    /// The device and the counting module, set each overdraw frame.
+    made_with: Option<(wgpu::Device, wgpu::ShaderModule)>,
+    counting: Mutex<HashMap<wgpu::RenderPipeline, Option<wgpu::RenderPipeline>>>,
+    depth_only: Mutex<HashMap<wgpu::RenderPipeline, Option<wgpu::RenderPipeline>>>,
+    /// Pipelines found with no twin since the last [`take_untwinned`](Self::take_untwinned).
+    untwinned: Mutex<Vec<String>>,
+}
+
+impl FeatureTwins {
+    /// The twin of `pipeline`, counting or `depth_only`, made now if it
+    /// isn't yet. `None`: it has none (built while descriptions weren't
+    /// kept, or with the shader's own layout), and its draws are left out.
+    fn twin(
+        &self,
+        pipeline: &wgpu::RenderPipeline,
+        depth_only: bool,
+    ) -> Option<wgpu::RenderPipeline> {
+        let (device, module) = self.made_with.as_ref()?;
+        let map = if depth_only {
+            &self.depth_only
+        } else {
+            &self.counting
+        };
+        let mut map = map.lock().ok()?;
+        if let Some(found) = map.get(pipeline) {
+            return found.clone();
+        }
+        let made =
+            crate::pipeline_twins::twin(device, pipeline, &twin_fragment(module, depth_only));
+        if made.is_none() {
+            if let Ok(mut names) = self.untwinned.lock() {
+                names.push(format!("{pipeline:?}"));
+            }
+        }
+        map.insert(pipeline.clone(), made.clone());
+        made
+    }
+
+    /// The names of the pipelines found with no twin since the last call.
+    fn take_untwinned(&self) -> Vec<String> {
+        self.untwinned
+            .lock()
+            .map(|mut n| std::mem::take(&mut *n))
+            .unwrap_or_default()
+    }
+}
+
+/// How a feature's draw in the overdraw view binds its pipelines (#1817):
+/// through [`FeatureTwins`], counting, or its depth alone at a place that
+/// lists no draws.
+#[derive(Clone, Copy)]
+pub(crate) struct TwinPick<'a> {
+    pub(super) twins: &'a FeatureTwins,
+    pub(super) depth_only: bool,
+}
+
+impl TwinPick<'_> {
+    /// `pipeline`'s twin, made if it isn't yet.
+    pub(crate) fn twin(&self, pipeline: &wgpu::RenderPipeline) -> Option<wgpu::RenderPipeline> {
+        self.twins.twin(pipeline, self.depth_only)
+    }
 }
 
 impl Overdraw {
-    /// Make the twins of `pipelines` (counting) and `depth_only` (the
-    /// water's) this frame binds that aren't made yet.
-    pub fn ensure_twins(
-        &mut self,
-        device: &wgpu::Device,
-        pipelines: &[wgpu::RenderPipeline],
-        depth_only: &[wgpu::RenderPipeline],
-    ) {
+    /// Make the counting twins of `pipelines` this frame binds that aren't
+    /// made yet.
+    pub fn ensure_twins(&mut self, device: &wgpu::Device, pipelines: &[wgpu::RenderPipeline]) {
         let module = self
             .count_module
             .get_or_insert_with(|| {
@@ -128,48 +228,30 @@ impl Overdraw {
                 })
             })
             .clone();
-        let counting = crate::pipeline_twins::TwinFragment {
-            module: &module,
-            entry_point: "fs_count",
-            target: wgpu::ColorTargetState {
-                format: COUNT_FORMAT,
-                blend: Some(wgpu::BlendState {
-                    color: wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::One,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    },
-                    alpha: wgpu::BlendComponent::REPLACE,
-                }),
-                write_mask: wgpu::ColorWrites::RED,
-            },
-            depth_format: DEPTH_FORMAT,
-        };
-        let depth = crate::pipeline_twins::TwinFragment {
-            target: wgpu::ColorTargetState {
-                format: COUNT_FORMAT,
-                blend: None,
-                write_mask: wgpu::ColorWrites::empty(),
-            },
-            ..counting.clone()
-        };
-        for (list, fragment, map) in [
-            (pipelines, &counting, &mut self.twins),
-            (depth_only, &depth, &mut self.depth_twins),
-        ] {
-            for p in list {
-                if map.contains_key(p) {
-                    continue;
+        if self
+            .features
+            .made_with
+            .as_ref()
+            .is_none_or(|(d, _)| d != device)
+        {
+            self.features = FeatureTwins {
+                made_with: Some((device.clone(), module.clone())),
+                ..Default::default()
+            };
+        }
+        let counting = twin_fragment(&module, false);
+        for p in pipelines {
+            if self.twins.contains_key(p) {
+                continue;
+            }
+            match crate::pipeline_twins::twin(device, p, &counting) {
+                Some(t) => {
+                    self.twins.insert(p.clone(), t);
                 }
-                match crate::pipeline_twins::twin(device, p, fragment) {
-                    Some(t) => {
-                        map.insert(p.clone(), t);
-                    }
-                    None => {
-                        let name = format!("{p:?}");
-                        if !self.untwinned.contains(&name) {
-                            self.untwinned.push(name);
-                        }
+                None => {
+                    let name = format!("{p:?}");
+                    if !self.untwinned.contains(&name) {
+                        self.untwinned.push(name);
                     }
                 }
             }
@@ -316,8 +398,9 @@ impl super::SceneRenderer {
             .postprocess_resources
             .as_ref()
             .map_or(self.surface_size, |r| (r.width, r.height));
-        // What this frame binds: the list's items, the grass, the sprites;
-        // the water's, depth alone
+        // What this frame binds of the core's: the list's items. A render
+        // feature binds through `PassCx::set_pipeline`, whose twins are made
+        // as it asks (#1817)
         let mut counted: Vec<wgpu::RenderPipeline> = Vec::new();
         for item in self.draws.iter().filter(|i| i.drawn()) {
             if self.main_pass_draws(item) {
@@ -328,19 +411,7 @@ impl super::SceneRenderer {
                 }
             }
         }
-        if let Some(g) = &self.pipelines.grass {
-            counted.push(g.render_pipeline.clone());
-        }
-        if let Some(s) = &self.pipelines.sprite2d {
-            counted.push(s.pipeline.clone());
-        }
-        let depth_only: Vec<wgpu::RenderPipeline> = self
-            .pipelines
-            .ocean
-            .as_ref()
-            .map(|o| vec![o.pipeline.clone(), o.body_pipeline.clone()])
-            .unwrap_or_default();
-        self.overdraw.ensure_twins(device, &counted, &depth_only);
+        self.overdraw.ensure_twins(device, &counted);
         self.overdraw.ensure_targets(device, size);
         let Some(targets) = &self.overdraw.targets else {
             return;
@@ -374,8 +445,13 @@ impl super::SceneRenderer {
             self.render_normal_pass(
                 &mut pass,
                 super::RenderPhase::ALL,
-                Some((&self.overdraw.twins, &self.overdraw.depth_twins)),
+                Some(&self.overdraw.twins),
             );
+        }
+        for name in self.overdraw.features.take_untwinned() {
+            if !self.overdraw.untwinned.contains(&name) {
+                self.overdraw.untwinned.push(name);
+            }
         }
         self.overdraw.encode_heat(encoder);
     }

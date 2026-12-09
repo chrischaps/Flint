@@ -1,0 +1,114 @@
+# A range in tiles (#1888): 4 km of ridged, eroded snow country, baked
+# whole and cut 2 x 2, each tile 2048 m at 4 m texels. `range.scene.toml`
+# lays the four tiles with their shared corner at the world's origin, and
+# its goldens look down on the corner and across it from a skier's height:
+# no seam may show in the light, the snow or the shape.
+#
+# The ridges cross the borders on purpose, and the erosion and the falloff
+# run over the whole range, so each tile's edge is only right if it is the
+# range's.
+
+[meta]
+name = "range"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1888
+
+[geometry]
+width = 4096.0
+depth = 4096.0
+height_scale = 900.0
+resolution = 1025
+chunk_resolution = 32
+tiles = 2
+
+[textures]
+texture_tile = 14.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+normal = "../../../../tests/fixtures/scenes/terrain/snow/ripples_normal.png"
+roughness = 0.95
+
+[textures.layers.layer1]
+path = "../../../../tests/fixtures/scenes/terrain/snow/ice.png"
+roughness = 0.25
+
+[textures.layers.layer2]
+path = "../../../../tests/fixtures/scenes/terrain/snow/strata.png"
+triplanar = true
+
+[textures.layers.layer3]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+
+# The massif: high in the middle of the range, falling to every edge, so
+# the four tiles are one mountain, not four
+[[height_layers]]
+op = "falloff"
+shape = "island"
+center = [0.5, 0.5]
+radius = 0.62
+blend = "add"
+amplitude = 0.55
+
+# Ridges and couloirs across it
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 6
+frequency = 3.0
+lacunarity = 2.05
+persistence = 0.5
+amplitude = 0.45
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 5
+frequency = 7.0
+persistence = 0.5
+amplitude = 0.08
+blend = "add"
+
+[[height_layers]]
+op = "erosion"
+kind = "hydraulic"
+rainfall = 0.3
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 8
+talus_angle = 0.75
+strength = 0.3
+
+# Powder wherever it lies
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.7
+noise_amount = 0.2
+noise_scale = 5.0
+
+# Ice on the steep snow
+[[splat_rules]]
+layer = 1
+height_min = 0.2
+height_max = 1.0
+slope_min = 0.6
+slope_max = 1.05
+noise_amount = 0.6
+noise_scale = 6.0
+
+# Rock where nothing holds
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.95

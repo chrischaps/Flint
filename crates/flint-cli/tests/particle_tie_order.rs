@@ -1,6 +1,6 @@
 //! Coincident emitters draw in name order, in every process (#858).
 //!
-//! The `style-veil` golden (`tests/fixtures/scenes/style_veil.scene.toml`)
+//! The `style-veil` golden (`packages/particles/goldens/scenes/style_veil.scene.toml`)
 //! has two particle entities on one spot: `fire` (the campfire effect, whose
 //! `puff` and `smoke` emitters blend by alpha) and `blaze` (an inline alpha
 //! emitter). Order-dependent blends draw far-to-near by the emitter
@@ -41,7 +41,7 @@ struct Draw {
 /// `flint render` sets them up (fixed step, the scene's camera).
 fn veil_draws() -> Vec<Draw> {
     let root = repo();
-    let scene = root.join("tests/fixtures/scenes/style_veil.scene.toml");
+    let scene = root.join("packages/particles/goldens/scenes/style_veil.scene.toml");
     let registry = flint_schema::SchemaRegistry::load_from_directories(&[
         root.join("schemas"),
         root.join("schemas/examples"),

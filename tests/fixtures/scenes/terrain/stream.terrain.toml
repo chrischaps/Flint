@@ -1,0 +1,46 @@
+# A range that streams (#1889): 768 m of ridged country cut 3 x 3 into
+# 256 m tiles at 8 m texels, small enough to bake in a debug test. The
+# tiles of `stream_flight.scene.toml` say `load_radius`, so only those
+# near the camera are in, as it flies across the middle row.
+
+[meta]
+name = "stream"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1889
+
+[geometry]
+width = 768.0
+depth = 768.0
+height_scale = 120.0
+resolution = 97
+chunk_resolution = 16
+tiles = 3
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 4
+frequency = 3.0
+amplitude = 1.0
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_max = 0.6
+
+[[splat_rules]]
+layer = 2
+height_min = 0.4
+slope_min = 0.5
+
+# A sparse wood whose trunks stand: what comes and goes with each tile
+[[scatter]]
+name = "pines"
+model = "pine"
+density = 0.004
+spacing = 12.0
+height_max = 0.8
+collider = { radius = 0.4, height = 6.0 }

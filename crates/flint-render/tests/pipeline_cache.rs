@@ -23,6 +23,37 @@ use flint_render::stylize::dev_shader;
 use flint_render::{Camera, RendererConfig, SceneRenderer};
 use std::path::Path;
 
+/// The kernel's styles and the invert package's (#1915): invert is a
+/// package's now, and these tests draw it as their whole-frame display
+/// style, as every host that lists the package does.
+fn invert_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_invert::PACKAGE_NAME, &flint_invert::STYLE)
+        .unwrap();
+    // And the reality styles, which the preload test switches on (their
+    // package's since #1971)
+    // And ASCII, whose glyph pipeline and history these tests keep and
+    // drop (its package's since #1982)
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    for style in flint_reality::STYLES {
+        styles
+            .register_from(flint_reality::PACKAGE_NAME, style)
+            .unwrap();
+    }
+    styles
+}
+
+/// A renderer's config whose styles hold invert ([`invert_styles`]).
+fn with_invert() -> RendererConfig {
+    RendererConfig {
+        styles: Some(invert_styles()),
+        ..Default::default()
+    }
+}
+
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -155,14 +186,8 @@ fn camera(by: f32) -> Camera {
 
 /// A renderer with ASCII on and its cell history kept (#277).
 fn ascii(frame: &Frame) -> SceneRenderer {
-    let mut renderer = SceneRenderer::new_headless(
-        frame.device,
-        frame.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut renderer =
+        SceneRenderer::new_headless(frame.device, frame.queue, FORMAT, SIZE, SIZE, with_invert());
     let mut config = renderer.post_process_config().clone();
     config.styles.set_enabled("ascii", true);
     config.styles.set_option("ascii", "temporal", "on");
@@ -259,7 +284,15 @@ fn a_changed_shader_builds_a_new_pipeline_not_the_kept_one() {
     }
     // `../palette.wgsl`, which a stylize shader names
     std::fs::copy(src.join("palette.wgsl"), root.join("palette.wgsl")).unwrap();
+    // The invert package's own file, in the folder itself: with no
+    // `invert/` beneath, a package's file is read from there (#1915)
     let file = dir.join("invert.wgsl");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../packages/invert/crates/flint-invert/src/invert.wgsl"),
+        &file,
+    )
+    .unwrap();
     dev_shader::set_dir(Some(dir.clone()));
     pipeline_cache::set_enabled(true);
     // The harness keeps the cache on (#913), and the copy's text is the
@@ -274,7 +307,7 @@ fn a_changed_shader_builds_a_new_pipeline_not_the_kept_one() {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            with_invert(),
         );
         let mut config = renderer.post_process_config().clone();
         config.styles.set_enabled("invert", true);
@@ -282,14 +315,8 @@ fn a_changed_shader_builds_a_new_pipeline_not_the_kept_one() {
         renderer.ensure_style_resources(frame.device);
         renderer
     };
-    let mut plain = SceneRenderer::new_headless(
-        frame.device,
-        frame.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    );
+    let mut plain =
+        SceneRenderer::new_headless(frame.device, frame.queue, FORMAT, SIZE, SIZE, with_invert());
     let plain = frame.draw(&mut plain, &world, &Camera::default());
     let inverted = frame.draw(&mut invert(), &world, &Camera::default());
     assert_ne!(inverted, plain, "invert drew nothing");
@@ -491,16 +518,10 @@ fn with_ascii(renderer: &SceneRenderer) -> flint_render::PostProcessConfig {
     config
 }
 
-/// A renderer with no style on.
+/// A renderer with no style on; its styles hold the invert package's,
+/// which the reveal test draws (#1915).
 fn plain(frame: &Frame) -> SceneRenderer {
-    SceneRenderer::new_headless(
-        frame.device,
-        frame.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig::default(),
-    )
+    SceneRenderer::new_headless(frame.device, frame.queue, FORMAT, SIZE, SIZE, with_invert())
 }
 
 /// What a frame said it built (#1077), as `<kind>: <detail>`.

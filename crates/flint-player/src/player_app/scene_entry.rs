@@ -9,9 +9,7 @@
 //! never what the last scene left. What tears the last scene down is
 //! `teardown_current_scene` in `transition.rs`.
 
-use super::scene_loading::{
-    build_model_load_config, load_scripts_from_world, terrain_surface, LoadedGrassInfo,
-};
+use super::scene_loading::{build_model_load_config, load_scripts_from_world};
 use super::PlayerApp;
 use anyhow::Result;
 use flint_core::frame_notes::{self, NoteKind};
@@ -77,9 +75,13 @@ impl PlayerApp {
         // the physics package's builder; none the last scene's
         self.core.resources.insert(Surfaces::default());
 
-        let grass = self.stage_scene_in_renderer();
-        // The run's debug HUD makes the scene's panels (#1559)
-        self.create_scene_debug_panels(grass);
+        self.stage_scene_in_renderer();
+        // The run's debug HUD makes the scene's panels (#1559): the HUD's
+        // time in a load report, like the fonts' (#1520: unnamed, they were
+        // 3-13 ms of a transition's 30, and the report's test went red)
+        load_report::timed(Stage::Hud, String::new, || {
+            self.create_scene_debug_panels();
+        });
         self.apply_camera_tuning();
 
         if entry == SceneEntry::Start {
@@ -138,7 +140,7 @@ impl PlayerApp {
     /// Run [`stage_scene`](Self::stage_scene) on the renderer, when there
     /// is one (a headless test has none). The renderer and its context are
     /// taken off `self` for the call and put back.
-    fn stage_scene_in_renderer(&mut self) -> Option<LoadedGrassInfo> {
+    fn stage_scene_in_renderer(&mut self) {
         // What spawns from here on is late, and its models load on their
         // own (#1107); what the staging spawns is the scene's
         self.late_models.enter_scene(&self.core.world);
@@ -146,38 +148,127 @@ impl PlayerApp {
         let mut renderer = self.scene_renderer.take();
         let gpu = context.as_ref().map(|c| (&c.device, &c.queue));
         let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
-        let grass = match (renderer.as_mut(), gpu) {
+        match (renderer.as_mut(), gpu) {
             (Some(renderer), Some((device, queue))) => self.stage_scene(renderer, device, queue),
             _ => {
                 // Nothing is drawn, but the scene is still stood on (#1343):
                 // the ground its packages would have bound, made with no GPU
+                // and its scatter's trunks (#1825), which the reader spawns
+                let scope = self.kept_asset_scope();
                 let ground = crate::packages::registry().read_ground(
                     self.core.packages.as_ref(),
-                    &flint_package::bind::GroundCtx {
-                        world: &self.core.world,
-                        scope: &self.kept_asset_scope(),
+                    &mut flint_package::bind::GroundCtx {
+                        world: &mut self.core.world,
+                        scope: &scope,
+                        // The scene's camera (#1889): the tiles near it
+                        focus: Some(self.camera.position.to_array()),
                     },
                 );
-                self.keep_scene_ground(ground);
-                None
+                self.core.keep_scene_ground(ground);
+                // ...on the meshes swept along its splines (#1651): the
+                // triangles the renderer would draw, swept with no GPU, and
+                // the paths' `spline_data` the script spline functions read
+                let splines = flint_geometry::scene_sweep::sweep_scene_splines(
+                    &self.core.scene_path,
+                    &self.core.project,
+                    &mut self.core.world,
+                    None,
+                );
+                self.keep_spline_surfaces(splines.colliders());
+                // ...and on its made meshes (#1769): the triangles its
+                // `mesh` and `convex` colliders name, made with no GPU
+                let config = build_model_load_config(
+                    &self.core.project,
+                    &self.core.scene_path,
+                    &self.core.world,
+                    self.assets.of(&self.core.project),
+                );
+                self.core.make_collider_meshes(&config, None);
             }
-        };
+        }
         self.render_context = context;
         self.scene_renderer = renderer;
         self.late_models.skip_to(&self.core.world);
-        grass
+    }
+
+    /// Each swept spline mesh's collider a surface for the physics
+    /// package's builder (#1617), drawn or not (#1651).
+    fn keep_spline_surfaces(
+        &mut self,
+        colliders: Vec<flint_geometry::scene_sweep::SplineCollider>,
+    ) {
+        let surfaces = self.core.resources.get_or_insert_with(Surfaces::default);
+        for c in colliders {
+            surfaces.meshes.push(SurfaceMesh {
+                entity: c.entity,
+                vertices: c.vertices,
+                triangles: c.triangles,
+                solid: c.solid,
+                friction: c.friction,
+                restitution: c.restitution,
+            });
+        }
+    }
+
+    /// Hand the renderer the render features and view composer of the
+    /// packages the scene's `[packages]` lets in (#1801), when they aren't
+    /// the ones it has: a transition into a project with another list. The
+    /// first scene's were made with the renderer. A feature kept across the
+    /// swap keeps its quality keys' values. A renderer the player didn't
+    /// make (a test's) is left as it is.
+    fn fit_render_features(&mut self, renderer: &mut SceneRenderer, device: &wgpu::Device) {
+        let run = crate::packages::registry().render_features();
+        let packages = self.core.packages.as_ref();
+        let made = run.made_for(packages);
+        if self.render_features.as_ref().is_none_or(|had| *had == made) {
+            return;
+        }
+        renderer.set_features(
+            device,
+            run.make("player", packages),
+            run.composer("player", packages),
+        );
+        self.render_features = Some(made);
+        tracing::info!(
+            target: "player",
+            "render features for this scene's packages: {}{}",
+            renderer.feature_names().collect::<Vec<_>>().join(", "),
+            if renderer.has_view_composer() {
+                " and the view composer"
+            } else {
+                ""
+            }
+        );
+        // The settings keep each key the new set still has
+        let mut features = renderer.quality().features.clone();
+        for (key, value) in std::mem::take(&mut self.quality.settings.features) {
+            if let Some(slot) = features.get_mut(&key) {
+                *slot = value;
+            }
+        }
+        let asked = flint_core::quality::QualitySettings {
+            render_scale: renderer.render_scale(),
+            features,
+            ..self.quality.settings.clone()
+        };
+        self.quality.settings.features = renderer.set_quality(device, &asked).features;
+        self.core
+            .script
+            .set_quality_state(self.quality.settings.clone());
     }
 
     /// The renderer's share of a scene: procgen and models, splines, the
     /// lighting levers, the skybox, post-processing and terrain, each set
-    /// from the scene's settings. Returns the grass the terrain loaded, for
-    /// its debug panel.
+    /// from the scene's settings.
     pub(super) fn stage_scene(
         &mut self,
         renderer: &mut SceneRenderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Option<LoadedGrassInfo> {
+    ) {
+        // The render features of the packages this scene's project lets in,
+        // before the bind binds them (#1801)
+        self.fit_render_features(renderer, device);
         // The scene, bound (#739): its project and folder, which the
         // renderer's styles find palettes, glyph sets and papers from (ADR
         // 0114); no style history, bones or levers of the last scene; and
@@ -189,11 +280,13 @@ impl PlayerApp {
         let binding = self
             .scene_binding
             .take()
-            .unwrap_or_else(|| flint_render::SceneBinding::new(self.kept_asset_scope()))
+            .unwrap_or_else(|| {
+                flint_render::SceneBinding::over(self.kept_asset_scope(), &self.core.styles)
+            })
             .with_archetypes(&schemas);
         let mut bound = renderer.bind_scene(device, queue, &self.core.world, &binding);
-        // The packages' share of the bind (#1623): the terrain's chunks and
-        // grass, which the renderer built in `bind_scene` until #1615, before
+        // The packages' share of the bind (#1623): the terrain's chunks, and
+        // what grows on the ground (the grass package's, #1742), which the renderer built in `bind_scene` until #1615, before
         // the models as it was, and the ground it hands back
         let ground = crate::packages::registry().bind_scene(
             self.core.packages.as_ref(),
@@ -203,8 +296,10 @@ impl PlayerApp {
                     device,
                     queue,
                 },
-                world: &self.core.world,
+                world: &mut self.core.world,
                 bound: &mut bound,
+                // The scene's camera (#1889): the tiles near it
+                focus: Some(self.camera.position.to_array()),
             },
         );
         // The core's registry is the scene's (#742), and a game style an
@@ -254,17 +349,7 @@ impl PlayerApp {
             device,
             queue,
         );
-        // Each a surface for the physics package's builder (#1617)
-        let surfaces = self.core.resources.get_or_insert_with(Surfaces::default);
-        for c in splines.colliders {
-            surfaces.meshes.push(SurfaceMesh {
-                entity: c.entity,
-                vertices: c.vertices,
-                triangles: c.triangles,
-                friction: c.friction,
-                restitution: c.restitution,
-            });
-        }
+        self.keep_spline_surfaces(splines.colliders);
         // The scene's draws, read once its models and splines are in (#739:
         // the frame's own inputs replace these at its first sync)
         renderer.prepare(
@@ -315,45 +400,15 @@ impl PlayerApp {
         // What a later frame would build on the frame it first shows:
         // the stage draws, `preload_looks`, `preload_styles` (#1159)
         self.preload_scene_styles(renderer, device);
-        // Comic panels (#880, ADR 0120): the scene's [panels], or one view,
-        // replacing the last scene's layout and its panels' views
-        renderer.set_panels(
-            flint_render::panels::PanelLayout::from_scene_tables(
-                &self.scene.tables,
-                &self.core.scene_path,
-            ),
+        // The view composer's share of the scene (ADR 0141 section 13, the
+        // panels package's [panels]), replacing the last scene's views
+        renderer.bind_scene_views(
+            &self.scene.tables,
+            &self.core.scene_path,
             self.scene.post_process.as_ref(),
         );
 
-        self.keep_scene_ground(ground);
-        bound.grass.map(|grass| LoadedGrassInfo {
-            config: grass.config,
-            terrain_entity_name: grass.entity_name,
-            component: grass.component,
-        })
-    }
-
-    /// The ground the bind made (#1623), or with no renderer the packages'
-    /// ground readers (#1343): its surface (a heightfield collider, #1219,
-    /// for the physics package, #1617), and the run resource the terrain
-    /// package's subsystem hands its scripts (`terrain_height`). None: the
-    /// last scene's goes.
-    fn keep_scene_ground(&mut self, ground: Option<flint_geometry::ground::SceneGround>) {
-        match ground {
-            Some(ground) => {
-                self.core
-                    .resources
-                    .get_or_insert_with(Surfaces::default)
-                    .grids
-                    .push(terrain_surface(&ground));
-                self.core.resources.insert(ground);
-            }
-            None => {
-                self.core
-                    .resources
-                    .remove::<flint_geometry::ground::SceneGround>();
-            }
-        }
+        self.core.keep_scene_ground(ground);
     }
 
     /// Physics, audio, animation, particles and scripts, in that order. The
@@ -413,6 +468,9 @@ impl PlayerApp {
                 self.core.script.call_scene_enters(&mut self.core.world);
             }
         }
+        // A script's own controller said who its player is (#1667): the
+        // cursor and the controls line, at the end of the entry, read it
+        self.core.settle_player();
         Ok(())
     }
 }

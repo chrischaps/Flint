@@ -45,12 +45,21 @@ fn json(out: &Output) -> serde_json::Value {
 }
 
 /// The directories the root `flint.toml` resolves to: the engine's
-/// `schemas`, each package's (#1332, brought by it), the examples' layer.
+/// `schemas`, each package's (#1332, brought by it) and their parts with
+/// each other (#1863), the examples' layer.
 fn layers() -> Vec<String> {
-    let mut dirs = vec!["schemas".to_string()];
-    for (package, _) in flint_core::project::package_schema_dirs(&repo().join("schemas")) {
-        dirs.push(format!("packages/{package}/schemas"));
-    }
+    let root = repo();
+    let mut dirs: Vec<String> =
+        flint_core::project::host_schema_dirs(&[root.join("schemas")], None)
+            .dirs
+            .iter()
+            .map(|d| {
+                d.strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
     dirs.push("schemas/examples".to_string());
     dirs
 }
@@ -317,6 +326,16 @@ fn the_json_schema_validates_every_example_scene() {
 
     let mut scenes = Vec::new();
     scenes_under(&repo().join("tests/fixtures/scenes"), &mut scenes);
+    // And the scenes only a package's goldens load (#1745, #1665)
+    for package in std::fs::read_dir(repo().join("packages"))
+        .unwrap()
+        .flatten()
+    {
+        let goldens = package.path().join("goldens/scenes");
+        if goldens.is_dir() {
+            scenes_under(&goldens, &mut scenes);
+        }
+    }
     assert!(scenes.len() > 25, "only {} fixture scenes", scenes.len());
     let mut failures = Vec::new();
     for scene in &scenes {

@@ -21,6 +21,11 @@ pub struct SurfaceMesh {
     pub entity: EntityId,
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+    /// The mesh is a solid, its triangles wound counter-clockwise seen from
+    /// outside: it is met from there alone, and nothing sliding over it
+    /// catches on the edges between its faces (#1674). A surface with no
+    /// inside is met from both sides, and has those bumps.
+    pub solid: bool,
     pub friction: f32,
     pub restitution: f32,
 }
@@ -43,14 +48,45 @@ pub struct SurfaceGrid {
     pub origin: [f32; 3],
     pub friction: f32,
     pub restitution: f32,
+    /// Its collider's shape, made already (#1889: a streamed tile's, on its
+    /// worker thread, by the [`ShapeMaker`] physics lends): the package
+    /// standing things on it takes it instead of making it on the frame.
+    /// `None`: it makes it itself.
+    pub shape: Option<MadeShape>,
 }
 
+/// A grid's collider shape made ahead of the frame (#1889): the physics
+/// package's own (its heightfield), held here without being read. Two are
+/// equal when they are the one shape.
+#[derive(Clone)]
+pub struct MadeShape(pub Arc<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for MadeShape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MadeShape")
+    }
+}
+
+impl PartialEq for MadeShape {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// How a grid's shape is made, lent in the run's resources by the package
+/// that makes colliders of grids (physics), so a package that makes a grid
+/// off the frame thread (the terrain's streamed tiles, #1889) makes its
+/// shape there too: building a heightfield of a million cells was 7 ms of
+/// a frame. A plain function, so it goes to any thread.
+#[derive(Clone, Copy)]
+pub struct ShapeMaker(pub fn(&SurfaceGrid) -> Option<MadeShape>);
+
 impl SurfaceGrid {
-    /// The surface of the ground a scene binder made (the terrain
-    /// package's): its drawn vertex grid where its transform puts it, the
+    /// The surface of a tile of the ground a scene binder made (the terrain
+    /// package's, one a terrain, #1888): its drawn vertex grid where its transform puts it, the
     /// same surface as the chunks' triangles with no seams. The one place
     /// a terrain's friction and bounce are set.
-    pub fn of_ground(ground: &flint_geometry::ground::SceneGround) -> Self {
+    pub fn of_ground(ground: &flint_geometry::ground::GroundTile) -> Self {
         let grid = &ground.grid;
         Self {
             entity: ground.entity,
@@ -62,6 +98,7 @@ impl SurfaceGrid {
             origin: ground.origin,
             friction: 0.8,
             restitution: 0.1,
+            shape: None,
         }
     }
 }
@@ -75,6 +112,10 @@ impl SurfaceGrid {
 pub struct Surfaces {
     pub meshes: Vec<SurfaceMesh>,
     pub grids: Vec<SurfaceGrid>,
+    /// Entities the change despawned (#1825: a rebake's old scatter): the
+    /// physics package removes their bodies, since a despawn is unheard.
+    /// Empty at a scene's entry.
+    pub gone: Vec<EntityId>,
 }
 
 /// The triangles of the meshes the asset makers made, by name: what the

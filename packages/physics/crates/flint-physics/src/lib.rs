@@ -6,6 +6,25 @@
 //! - `PhysicsSystem` — the fixed-step simulation the player steps; its contacts go
 //!   into the caller's `EventBus`
 
+mod between;
+#[cfg(test)]
+mod between_tests;
+mod broad;
+/// The names of physics' components (#1688), the one spelling its readers
+/// and the packages that read them use: the kernel names none of them
+/// since the scene pass's rules about them became `collider.toml`'s own.
+pub mod components {
+    /// `schemas/components/rigidbody.toml`.
+    pub const RIGIDBODY: &str = "rigidbody";
+    /// `schemas/components/collider.toml`.
+    pub const COLLIDER: &str = "collider";
+    /// `schemas/components/joint.toml`. Still flint-core's too: the
+    /// kernel's `set_joint_target` and `get_joint_target` read it.
+    pub use flint_core::components::JOINT;
+}
+mod contact;
+pub mod debug_view;
+pub mod gravity;
 pub mod layers;
 pub mod nav;
 /// The package's share of the player (#1617): what `[rust] player` names.
@@ -16,9 +35,19 @@ pub mod sync;
 pub mod world;
 
 #[cfg(test)]
+mod body_tests;
+#[cfg(test)]
+mod ccd_tests;
+#[cfg(test)]
 mod change_tests;
 #[cfg(test)]
 mod combine_tests;
+#[cfg(test)]
+mod contact_tests;
+#[cfg(test)]
+mod debug_view_tests;
+#[cfg(test)]
+mod gravity_tests;
 #[cfg(test)]
 mod heightfield_tests;
 #[cfg(test)]
@@ -28,11 +57,19 @@ mod layer_tests;
 #[cfg(test)]
 mod mass_tests;
 #[cfg(test)]
+mod mesh_edge_tests;
+#[cfg(test)]
 mod nav_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod place_tests;
+#[cfg(test)]
 mod push_tests;
+#[cfg(test)]
+mod still_tests;
+#[cfg(test)]
+mod touch_tests;
 
 use flint_core::resources::Resources;
 use flint_core::{EntityId, Result};
@@ -46,6 +83,8 @@ use rapier3d::prelude::*;
 use std::sync::Arc;
 use sync::PhysicsSync;
 use world::PhysicsWorld;
+
+pub use contact::BodyContact;
 
 /// Rapier, as this crate builds it, so a package reaches the same version
 /// (ADR 0137 section 3a; `flint_package::physics::rapier` until #1616).
@@ -167,6 +206,16 @@ pub struct PhysicsSystem {
     frame_span: f32,
     /// What scripts asked of bodies' motion since the last step (#1761)
     pushes: push::Pushes,
+    /// Contacts the last step began, published after the next step's
+    /// solve has met them (#1772, [`contact`])
+    starting: Vec<contact::Starting>,
+    /// The last step's time in Rapier and the steps taken since the scene
+    /// came up, for the F3 Physics panel (#1770)
+    last_step_ms: Option<f32>,
+    steps_taken: u64,
+    /// The dynamic bodies' poses as the last step began, for the frame to
+    /// draw them between steps (#1683, [`between`])
+    between: between::BetweenSteps,
 }
 
 impl Default for PhysicsSystem {
@@ -184,6 +233,10 @@ impl PhysicsSystem {
             step_in_frame: 0,
             frame_span: 1.0,
             pushes: push::Pushes::default(),
+            starting: Vec::new(),
+            last_step_ms: None,
+            steps_taken: 0,
+            between: between::BetweenSteps::default(),
         }
     }
 
@@ -211,6 +264,28 @@ impl PhysicsSystem {
         self.frame_steps = (ratio.floor() as usize).max(1);
         self.frame_span = ratio.max(1.0);
         self.step_in_frame = 0;
+    }
+
+    /// Draw the dynamic bodies between steps (#1683): after a frame's
+    /// steps, each body that moved in the last one is drawn `alpha` of the
+    /// way from where that step began to where it ended (the clock's
+    /// carried fraction, `GameClock::interpolation_alpha`), through the
+    /// world's drawn offsets ([`FlintWorld::set_drawn_offsets`]). Its
+    /// transform stays the stepped pose. The player's subsystem calls it
+    /// at `Stage::View`, on every frame physics runs.
+    pub fn draw_between_steps(&mut self, world: &mut FlintWorld, alpha: f64) {
+        flint_core::scope!("physics::draw_between_steps");
+        self.between
+            .draw(&self.sync, &self.physics_world, world, alpha);
+    }
+
+    /// The share of a step the frame's bodies were last drawn at
+    /// ([`draw_between_steps`](Self::draw_between_steps)); 1 (where the
+    /// last step left them) before any. A camera that follows a body blends
+    /// its own steps by it, so the body holds still in the shot: the
+    /// vehicle's chase camera, the first-person eye.
+    pub fn drawn_alpha(&self) -> f64 {
+        self.between.alpha()
     }
 
     /// The collision layers colliders are read against: `default` and the
@@ -288,6 +363,24 @@ impl PhysicsSystem {
     /// controller's fall, #1618).
     pub fn gravity(&self) -> Vector<Real> {
         self.physics_world.gravity
+    }
+
+    /// Set the world's gravity, metres a second a second (#1774): the
+    /// project's `[project.physics] gravity`, a scene's `[physics] gravity`,
+    /// a script's `set_gravity`. Every dynamic body is woken, since one at
+    /// rest would otherwise sleep through a pull that turned sideways. A
+    /// world [`clear`](Self::clear)ed for the next scene is Earth's again.
+    pub fn set_gravity(&mut self, gravity: [f32; 3]) {
+        let gravity = Vector::new(gravity[0], gravity[1], gravity[2]);
+        if self.physics_world.gravity == gravity {
+            return;
+        }
+        self.physics_world.gravity = gravity;
+        for (_, body) in self.physics_world.rigid_body_set.iter_mut() {
+            if body.is_dynamic() {
+                body.wake_up(true);
+            }
+        }
     }
 
     /// A kinematic body its controller moves itself (first-person's player,
@@ -613,7 +706,8 @@ impl PhysicsSystem {
     /// A dynamic body's linear velocity in m/s, what the solver moved it
     /// with. `None` for a kinematic or fixed body, or an entity with none:
     /// those move by their transforms, which a reader differences itself.
-    /// The ocean's contact foam takes it (#749).
+    /// The ocean package's contact foam takes it (#749, its `[with.physics]`
+    /// part since #1741).
     pub fn dynamic_velocity(&self, entity_id: EntityId) -> Option<[f32; 3]> {
         let body_handle = self.sync.body_map.get(&entity_id)?;
         let body = self.physics_world.get_rigid_body(*body_handle)?;
@@ -647,8 +741,14 @@ impl PhysicsSystem {
             self.physics_world.remove_collider(collider_handle);
         }
         self.sync.meshes.remove(&entity_id);
+        self.between.forget(entity_id);
         self.sync.carried.remove(&entity_id);
+        self.sync.bodies_seen.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
+        self.sync.unfile_body(entity_id);
+        // Still holding a rigidbody, it is made again at the next sync,
+        // as when every sync walked every body (#1839)
+        self.sync.recheck.insert(entity_id);
     }
 
     /// Reset all physics state for a scene transition.
@@ -659,9 +759,40 @@ impl PhysicsSystem {
         self.physics_world = PhysicsWorld::new();
         self.sync.clear();
         self.pushes.clear();
+        self.starting.clear();
+        self.last_step_ms = None;
+        self.steps_taken = 0;
+        self.between.clear();
     }
 
-    /// Register a static trimesh collider from raw geometry
+    /// Register a static trimesh collider for the surface of a solid (a
+    /// spline's swept road or wall), its triangles wound counter-clockwise
+    /// seen from outside, as a `mesh` collider's are (#1767): met from
+    /// outside alone, and a contact's normal held to what the neighbouring
+    /// faces allow, so a car on a flat road isn't stopped by the edge
+    /// between two of its triangles (#1674).
+    pub fn register_static_solid(
+        &mut self,
+        entity_id: EntityId,
+        vertices: Vec<[f32; 3]>,
+        indices: Vec<[u32; 3]>,
+        friction: f32,
+        restitution: f32,
+    ) {
+        self.sync.register_static_solid(
+            entity_id,
+            &mut self.physics_world,
+            vertices,
+            indices,
+            friction,
+            restitution,
+        );
+    }
+
+    /// Register a static trimesh collider from raw geometry, met from both
+    /// sides. What slides over it can catch on its inner edges, so the
+    /// surface of a solid is better off
+    /// [`register_static_solid`](Self::register_static_solid).
     pub fn register_static_trimesh(
         &mut self,
         entity_id: EntityId,
@@ -675,6 +806,29 @@ impl PhysicsSystem {
             &mut self.physics_world,
             vertices,
             indices,
+            friction,
+            restitution,
+        );
+    }
+
+    /// [`register_static_heightfield`](Self::register_static_heightfield)
+    /// with its shape made already (#1889: [`sync::heightfield_shape`] on a
+    /// streamed tile's worker): only its body and collider are added.
+    pub fn register_static_heightfield_shape(
+        &mut self,
+        entity_id: EntityId,
+        shape: rapier3d::prelude::SharedShape,
+        size: [f32; 2],
+        origin: [f32; 3],
+        friction: f32,
+        restitution: f32,
+    ) {
+        self.sync.register_static_heightfield_shape(
+            entity_id,
+            &mut self.physics_world,
+            shape,
+            size,
+            origin,
             friction,
             restitution,
         );
@@ -779,6 +933,10 @@ impl PhysicsSystem {
             self.sync.sync_to_rapier(world, &mut self.physics_world);
             self.sync.sync_joints(world, &mut self.physics_world);
 
+            // Body types, masses, dampings and gravity scales a script
+            // changed (#1773), before the kinematic poses read the types
+            self.sync.update_bodies(world, &mut self.physics_world);
+
             // Update kinematic bodies from ECS transforms (e.g., animated doors),
             // moving them an even share of the frame's motion per step
             self.sync.update_kinematic_bodies(
@@ -810,10 +968,38 @@ impl PhysicsSystem {
     /// triggers onto `events`, then dynamic poses back to the world
     /// (`StepStage::Integrate`, #1617).
     pub fn step_and_publish(&mut self, world: &mut FlintWorld, dt: f64, events: &mut EventBus) {
+        // The contacts the last step began are measured by this step's
+        // solve (#1772)
+        let collector = &self.physics_world.event_handler;
+        if !self.starting.is_empty() {
+            collector.expect(self.starting.iter().map(|s| (s.h1, s.h2)));
+        }
+
+        // Where the dynamic bodies begin the step, after every move made by
+        // hand before it (a `vehicle_place`, a push): the frame draws them
+        // between this and where the step leaves them (#1683)
+        self.between
+            .note_step_start(&self.sync, &self.physics_world);
+
         // Step physics
         {
             flint_core::scope!("physics::step", self.physics_world.rigid_body_set.len());
+            let began = web_time::Instant::now();
             self.physics_world.step(dt as f32);
+            self.last_step_ms = Some(began.elapsed().as_secs_f32() * 1000.0);
+            self.steps_taken += 1;
+        }
+
+        // Those contacts, where and how hard from the solve's impulses
+        if !self.starting.is_empty() {
+            let met = self.physics_world.event_handler.take();
+            for (start, met) in std::mem::take(&mut self.starting).into_iter().zip(met) {
+                events.push(GameEvent::CollisionStarted {
+                    entity_a: start.entity_a,
+                    entity_b: start.entity_b,
+                    contact: met.or(start.predicted),
+                });
+            }
         }
 
         // This step's collisions and triggers, onto the caller's bus
@@ -835,9 +1021,21 @@ impl PhysicsSystem {
                             let (trigger, entity) = if a_is_sensor { (a, b) } else { (b, a) };
                             events.push(GameEvent::TriggerEntered { entity, trigger });
                         } else {
-                            events.push(GameEvent::CollisionStarted {
+                            // Raised by the collision pass that ends the
+                            // step, before any solve has pushed the two
+                            // apart: published after the next step's
+                            // (#1772)
+                            let world = &self.physics_world;
+                            let predicted = world
+                                .narrow_phase
+                                .contact_pair(h1, h2)
+                                .and_then(|pair| contact::measure(pair, &world.collider_set, h1));
+                            self.starting.push(contact::Starting {
+                                h1,
+                                h2,
                                 entity_a: a,
                                 entity_b: b,
+                                predicted,
                             });
                         }
                     }

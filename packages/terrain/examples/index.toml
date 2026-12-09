@@ -1,0 +1,19 @@
+# The terrain package's examples (#1826): what `flint examples` lists and
+# `--check` holds to this folder (every scene here indexed, every entry a
+# scene that validates). The package ships its examples beside its code, as
+# the vehicle package ships its test track (#1629).
+#
+#   flint examples --dir packages/terrain/examples
+#   flint examples --dir packages/terrain/examples --check
+
+[[example]]
+scene = "mountain/mountain.scene.toml"
+topic = "terrain"
+purpose = "A 2 km slope: a bowl, an open apron, a glade and a forest of 2,000-odd pines, on four snow layers, with distance LOD; a ball rolled into the trees and a camera flight held to a frame time (#1826)"
+packages = ["terrain", "physics"]
+
+[[example]]
+scene = "range/range.scene.toml"
+topic = "terrain"
+purpose = "6 km of mountain in nine 2048 m tiles from one recipe, streamed round the camera with a stand-in where each isn't in, a forest of 66,000 pines drawn past 250 m as cards, auto exposure and a far ring to the horizon; a ball rolled into the trees and a camera flight across every tile held to a frame time (#1893)"
+packages = ["terrain", "physics"]

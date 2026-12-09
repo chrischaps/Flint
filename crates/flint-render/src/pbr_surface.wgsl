@@ -1,11 +1,14 @@
 // The PBR surface both mesh shaders draw (#738): the material group, the
-// material sampler, the fragment's inputs, and every fragment stage but the
-// entry that takes `front_facing` (`fs_main` in shader.wgsl, `fs_skinned` /
-// `fs_skinned_lighten` in skinned_shader.wgsl, each over its own vertex
-// stage). Before #738 skinned_shader.wgsl held a copy of all of this, which
-// had lost the clay levers and area sources. Needs `mesh_vertex.wgsl` (the
-// transform group, #1244), `light_bindings.wgsl`, `direct_light.wgsl`,
-// `tonemap.wgsl` and `fog_veil.wgsl`.
+// material sampler, the fragment's inputs, the lit colour, and the answers
+// the veils and the style albedo ask of it (`coverage_of`,
+// `light_coverage_of`, `albedo_of`; their stages are `coverage.wgsl`'s and
+// `albedo.wgsl`'s, #1914). The entry that takes `front_facing` is each
+// shader's own (`fs_main` in shader.wgsl, `fs_skinned` / `fs_skinned_lighten`
+// in skinned_shader.wgsl, each over its own vertex stage). Before #738
+// skinned_shader.wgsl held a copy of all of this, which had lost the clay
+// levers and area sources. Needs `mesh_vertex.wgsl` (the transform group,
+// #1244), `light_bindings.wgsl`, `direct_light.wgsl` and `tonemap.wgsl`, and
+// with `coverage.wgsl` and `albedo.wgsl` after it, `fog_veil.wgsl`.
 
 struct MaterialUniforms {
     base_color: vec4<f32>,
@@ -253,17 +256,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     return vec4<f32>(color, final_alpha);
 }
 
-// The style veil (#290): how much of the pixel this transparent surface
-// covers, the same alpha fs_main draws with, for the entity style mask, so
-// glass in front of a styled entity takes that share of the pixel back
-// from the style. Only the material group and the light group's sampler
-// are read; the targets are single-sample R8Unorm with "over" blending.
-@fragment
-fn fs_veil(in: VertexOutput) -> @location(0) vec4<f32> {
-    return vec4<f32>(veil_alpha(in));
-}
+// What the veils and the style albedo ask of a surface (`coverage.wgsl`,
+// `albedo.wgsl`, #1914): their stages are the style frame's, and these are
+// the mesh's answers. Only the material group and the light group's sampler
+// are read.
 
-fn veil_alpha(in: VertexOutput) -> f32 {
+// How much of the pixel this transparent surface covers (#290): the same
+// alpha fs_main draws with, so glass in front of a styled entity takes that
+// share of the pixel back from the style, and the fog weighs it so (#513).
+fn coverage_of(in: VertexOutput) -> f32 {
     let scaled_uv = in.uv * material.texture_scale;
     var alpha = material.base_color.a;
     if (material.use_vertex_color == 1u) {
@@ -278,26 +279,17 @@ fn veil_alpha(in: VertexOutput) -> f32 {
     return clamp(alpha * material.opacity * edge_feather(in), 0.0, 1.0);
 }
 
-// The fog veil (#513): this surface's weight (its coverage) and depth, as
-// `fog_veil.wgsl` lays them out.
-@fragment
-fn fs_fog_veil(in: VertexOutput) -> @location(0) vec4<f32> {
-    return fog_veil_texel(veil_alpha(in), in.clip_position.z);
+// A mesh that only adds light (additive, lighten) covers as its alpha says:
+// the fog weighs it by that, and the style veil draws every mesh through
+// `fs_veil`.
+fn light_coverage_of(in: VertexOutput) -> f32 {
+    return coverage_of(in);
 }
 
-// The fog veil of a surface that only adds light (additive)
-@fragment
-fn fs_fog_veil_light(in: VertexOutput) -> @location(0) vec4<f32> {
-    return fog_veil_light_texel(veil_alpha(in), in.clip_position.z);
-}
-
-// The style albedo (#869): the surface's own colour, as fs_main builds it
-// before any light reaches it, for a style that wants the light alone (the
-// pencil's `tone = "light"` divides the picture by it). The glowing share of
-// a vertex-emissive surface is no surface, so it is taken out as fs_main
-// takes it out. Alpha 1 says a surface was drawn here; the target clears to 0.
-@fragment
-fn fs_albedo(in: VertexOutput) -> @location(0) vec4<f32> {
+// The surface's own colour (#869), as fs_main builds it before any light
+// reaches it. The glowing share of a vertex-emissive surface is no surface,
+// so it is taken out as fs_main takes it out.
+fn albedo_of(in: VertexOutput) -> vec3<f32> {
     let scaled_uv = in.uv * material.texture_scale;
     var albedo = material.base_color.rgb;
     if (material.use_vertex_color == 1u) {
@@ -310,7 +302,7 @@ fn fs_albedo(in: VertexOutput) -> @location(0) vec4<f32> {
     if (material.has_base_color_tex == 1u) {
         albedo = textureSample(base_color_texture, material_sampler, scaled_uv).rgb * albedo;
     }
-    return vec4<f32>(clamp(albedo, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    return albedo;
 }
 
 // A soft silhouette (#582: a living prop's `softness`, in `unlit.z`): how

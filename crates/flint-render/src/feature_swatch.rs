@@ -9,9 +9,9 @@
 #![allow(clippy::disallowed_methods)] // a test helper's own few objects, made once a renderer (#1091)
 
 use crate::feature::*;
+use crate::gpu_counts::CountedDevice;
 use flint_ecs::FlintWorld;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// The swatch's colour, linear: unlit, so it reaches the picture magenta.
 pub const MAGENTA: [f32; 3] = [1.0, 0.0, 1.0];
@@ -28,6 +28,8 @@ static KINDS: [KindAnswers; 1] = [KindAnswers {
     coverage: Coverage::None,
     styled: false,
     selectable: true,
+    wooze: false,
+    wireframe: Lines::None,
 }];
 
 const WGSL: &str = r#"
@@ -59,6 +61,8 @@ static KNOBS: [Knob; 1] = [Knob {
     label: "Shown",
     kind: KnobKind::Bool,
     range: (0.0, 1.0),
+    // `--quality swatch.shown=off` (#1783): a host's quality key test
+    quality: true,
     help: "",
 }];
 
@@ -138,12 +142,12 @@ impl RenderFeature for Swatch {
             };
             let vertices = [v(-h, -h), v(-h, h), v(h, h), v(h, -h)];
             let indices: [u32; 12] = [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2];
-            let vertex = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let vertex = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                 label: Some("Swatch vertices"),
                 contents: bytemuck::cast_slice(&vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             });
-            let index = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let index = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
                 label: Some("Swatch indices"),
                 contents: bytemuck::cast_slice(&indices),
                 usage: wgpu::BufferUsages::INDEX,
@@ -171,6 +175,9 @@ impl RenderFeature for Swatch {
                     transform: Arc::new(bind),
                     material: None,
                     double_sided: true,
+                    bones: None,
+                    shadow_bones: None,
+                    kept: None,
                 },
                 transform,
             ));
@@ -199,8 +206,27 @@ impl RenderFeature for Swatch {
                 index: 0,
                 mesh: Some(mesh.clone()),
                 bounds: Some(([-h, 0.49, -h], [h, 0.51, h])),
+                triangles: 0,
+                pipeline: "",
+                instances: 1,
+                soft_edge: false,
+                lod: None,
             },
         );
+    }
+
+    fn entity_components(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    fn entity(
+        &mut self,
+        _: &mut EntityCx<'_>,
+        _: &FlintWorld,
+        _: flint_core::EntityId,
+        _: [[f32; 4]; 4],
+    ) -> bool {
+        false
     }
 
     fn camera(&mut self, cx: &CameraCx<'_>) {
@@ -216,11 +242,35 @@ impl RenderFeature for Swatch {
 
     fn draw(&self, _: Place, _: &mut PassCx<'_, '_>) {}
 
+    fn records(&self, _: Place) -> Records {
+        Records::Yes
+    }
+
+    fn casts_into(&self, _: usize, _: Option<f32>) -> bool {
+        false
+    }
+
+    fn grab(&self, _: &mut EncodeCx<'_>) {}
+
+    fn draws_at(&self, _: Place) -> bool {
+        false
+    }
+
+    fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
+        Vec::new()
+    }
+
+    fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
+        false
+    }
+
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
         let (PassKind::Scene, Some(pipeline)) = (pass, &self.pipeline) else {
             return;
         };
-        cx.pass.set_pipeline(pipeline);
+        if !cx.set_pipeline(pipeline) {
+            return;
+        }
         for item in items {
             let Some(m) = &item.mesh else { continue };
             cx.pass.set_bind_group(0, &*m.transform, &[]);
@@ -233,11 +283,41 @@ impl RenderFeature for Swatch {
 
     fn submitted(&mut self) {}
 
-    fn capture(&self) -> Option<serde_json::Value> {
+    fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
         None
     }
 
-    fn restore(&mut self, _: &serde_json::Value) {}
+    fn restore(
+        &mut self,
+        _: &mut RestoreCx<'_>,
+        _: RestoreSection<'_>,
+        _: &InputFiles,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    // It takes no input
+    fn fresh_only(&self, _: &FlintWorld) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn capture_input(
+        &self,
+        _: &FeatureInputs<'_>,
+        _: &FlintWorld,
+        _: &mut InputFiles,
+    ) -> Option<serde_json::Value> {
+        None
+    }
+
+    fn restore_input(
+        &self,
+        _: InputSection<'_>,
+        _: &FlintWorld,
+        _: &InputFiles,
+    ) -> Option<OwnedInput> {
+        None
+    }
 
     fn knobs(&self) -> &'static [Knob] {
         &KNOBS
@@ -245,6 +325,14 @@ impl RenderFeature for Swatch {
 
     fn knob_mut(&mut self, key: &str) -> Option<KnobMut<'_>> {
         (key == "shown").then_some(KnobMut::Bool(&mut self.shown))
+    }
+
+    fn models(&self) -> Option<&dyn crate::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn crate::feature::FeatureModels> {
+        None
     }
 }
 

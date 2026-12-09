@@ -33,6 +33,30 @@ pub(super) fn namespace_textures(
     data(&mut material.metallic_roughness_texture);
 }
 
+/// The import's textures its materials read as colour, and as data.
+fn texture_uses(import_result: &ImportResult) -> (HashSet<&String>, HashSet<&String>) {
+    let mut colour = HashSet::new();
+    let mut data = HashSet::new();
+    for m in &import_result.materials {
+        colour.extend(m.base_color_texture.iter().chain(&m.emissive_texture));
+        data.extend(m.normal_texture.iter().chain(&m.metallic_roughness_texture));
+    }
+    (colour, data)
+}
+
+/// The names of the import's textures read both as colour and as data:
+/// what [`SceneRenderer::upload_model_textures`] returns, without the
+/// upload, for [`namespace_textures`] before it.
+pub(super) fn textures_read_both_ways(import_result: &ImportResult) -> HashSet<String> {
+    let (colour, data) = texture_uses(import_result);
+    import_result
+        .textures
+        .iter()
+        .filter(|t| data.contains(&t.name) && colour.contains(&t.name))
+        .map(|t| t.name.clone())
+        .collect()
+}
+
 impl SceneRenderer {
     /// Get an immutable reference to the texture cache.
     pub fn texture_cache(&self) -> Option<&TextureCache> {
@@ -43,21 +67,17 @@ impl SceneRenderer {
     /// Used by the preview command when drag-and-dropping a replacement model.
     pub fn clear_model_data(&mut self) {
         self.mesh_cache.clear();
+        self.clear_feature_models();
         self.draw_bind_cache.clear();
-        self.skinning.bone_binds.clear();
         self.box_mesh_cache.clear();
         if let Some(tc) = &mut self.texture_cache {
             tc.clear_user_textures();
         }
         self.draws.clear_extracted();
-        self.sprite2d_batches.clear();
         self.wireframe_overlay_draws.clear();
         self.normal_arrow_draws.clear();
         self.skeleton_overlay_draws.clear();
         self.debug_overlay_draws.clear();
-        self.particle_draws.clear();
-        self.draws.set_particles(std::iter::empty());
-        self.particle_texture_bind_groups.clear();
         self.bitmap_font_cache.clear();
         self.bitmap_font_scope = None;
     }
@@ -85,36 +105,6 @@ impl SceneRenderer {
         }
     }
 
-    /// Load skinned meshes from an imported model into the GPU mesh cache
-    pub fn load_skinned_model(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        name: &str,
-        import_result: &ImportResult,
-    ) {
-        flint_core::scope!("upload_model", name);
-        if let Some(sp) = &self.pipelines.skinned {
-            self.mesh_cache.upload_skinned(
-                device,
-                name,
-                import_result,
-                super::SKINNED_MODEL_FALLBACK_COLOR,
-                &sp.bone_bind_group_layout,
-            );
-        }
-
-        // Also upload textures, namespaced by asset name
-        let both = self.upload_model_textures(device, queue, name, import_result);
-
-        // Patch material texture references on cached skinned meshes
-        if let Some(gpu_meshes) = self.mesh_cache.get_skinned_mut(name) {
-            for mesh in gpu_meshes.iter_mut() {
-                namespace_textures(&mut mesh.material, name, &both);
-            }
-        }
-    }
-
     /// Upload a model's textures as `<asset>::<texture>`, each in the colour
     /// space its materials read it in: normal and metallic-roughness maps
     /// linear, base-colour and emissive maps (and unreferenced textures)
@@ -128,12 +118,7 @@ impl SceneRenderer {
         name: &str,
         import_result: &ImportResult,
     ) -> HashSet<String> {
-        let mut colour = HashSet::new();
-        let mut data = HashSet::new();
-        for m in &import_result.materials {
-            colour.extend(m.base_color_texture.iter().chain(&m.emissive_texture));
-            data.extend(m.normal_texture.iter().chain(&m.metallic_roughness_texture));
-        }
+        let (colour, data) = texture_uses(import_result);
         let mut both = HashSet::new();
         if let Some(cache) = &mut self.texture_cache {
             for texture in &import_result.textures {
@@ -237,7 +222,15 @@ impl SceneRenderer {
             Ok(font) => match &mut self.texture_cache {
                 Some(cache) => {
                     let (rgba, [w, h]) = font.rgba();
-                    match cache.upload_rgba(device, queue, &font.texture, w, h, &rgba, false) {
+                    match cache.upload_rgba(
+                        device,
+                        queue,
+                        &font.texture,
+                        w,
+                        h,
+                        &rgba,
+                        crate::MapKind::Colour,
+                    ) {
                         Ok(_) => Some(font),
                         Err(e) => {
                             tracing::warn!("ui_text font `{spec}`: {e}");
@@ -328,7 +321,15 @@ impl SceneRenderer {
         is_normal_map: bool,
     ) -> Result<bool, String> {
         if let Some(cache) = &mut self.texture_cache {
-            cache.upload_rgba(device, queue, name, width, height, data, is_normal_map)
+            cache.upload_rgba(
+                device,
+                queue,
+                name,
+                width,
+                height,
+                data,
+                crate::MapKind::linear_if(is_normal_map),
+            )
         } else {
             Err("Texture cache not initialized".to_string())
         }
@@ -453,13 +454,15 @@ impl SceneRenderer {
         self.ray_scene.clone()
     }
 
-    /// Remove the named mesh. Returns whether it existed. Entities still
-    /// naming it in `model.asset` draw nothing (or their `bounds` box, if
-    /// they have one) until a mesh with that name is uploaded again (ADR 0074).
+    /// Remove the named mesh, and any model a render feature holds by the
+    /// name (#1843). Returns whether either existed. Entities still naming
+    /// it in `model.asset` draw nothing (or their `bounds` box, if they have
+    /// one) until a mesh with that name is uploaded again (ADR 0074).
     pub fn remove_mesh(&mut self, name: &str) -> bool {
         self.ray_meshes.remove(name);
         self.runtime_mesh_generation += 1;
-        self.mesh_cache.remove(name)
+        let held = self.unload_feature_model(name);
+        self.mesh_cache.remove(name) || held
     }
 
     /// Get a mutable reference to the mesh cache

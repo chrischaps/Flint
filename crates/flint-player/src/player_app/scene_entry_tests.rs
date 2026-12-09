@@ -436,7 +436,17 @@ fn fonts_resolve_beside_the_scene_a_transition_reaches() {
     };
     const TOWN: &str = "game/levels/town/town.scene.toml";
     vfs::scoped(Arc::new(two_folder_game()), || {
-        let registry = flint_schema::SchemaRegistry::new();
+        // The sprite package's `ui_text`, whose `font` its schema types a
+        // font: what the kernel loads with the scene (#1852)
+        let mut registry = flint_schema::SchemaRegistry::new();
+        registry
+            .load_component_string(
+                r#"[component.ui_text.fields]
+text = { type = "string", default = "" }
+font = { type = "asset", kind = ["glyph-sets", "fonts"], builtins = ["builtin"], default = "" }
+"#,
+            )
+            .unwrap();
         let (world, file) = flint_scene::load_scene(TOWN, &registry).expect("town loads");
         let mut app = PlayerApp::new(world, TOWN.into(), false, None, None);
         app.apply_scene_settings(&file);

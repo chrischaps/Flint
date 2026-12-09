@@ -13,6 +13,8 @@
 //! 2.5   up     KeyW
 //! 3.0   tap    KeyF 0.4           # down now, up 0.4 s later (default 0.06)
 //! 3.0   axis   LeftStickX -0.35   # stick value on the script pad
+//! 3.2   stick  LeftStick 0.4 0.7  # both of a stick's axes at once (#1820)
+//! 3.5   stick  LeftStick -0.7 0 2 #   gliding there over 2 s: a sweep
 //! 4.0   press  South              # gamepad button down
 //! 4.2   release South
 //! 4.5   pull   RightTrigger2 0.6  # a trigger pulled part-way (0 lets go)
@@ -57,6 +59,13 @@
 //! and take a real finger's path: the on-screen touch controls first
 //! (#133), then egui, then `InputState`. Each finger glides on its own, so
 //! a thumb on a stick and another on a button can move at once.
+//!
+//! `stick <name> <x> <y> [seconds]` sets a stick's two axes together
+//! (`<name>X` and `<name>Y`: `LeftStick`, `RightStick`), so an `axis2d`
+//! action never reads a frame with one axis moved and not the other. With
+//! seconds it glides from where the script last put that stick, in a
+//! straight line, a step every frame: on `--frame-step` a sweep lands the
+//! same values on the same frames every run.
 //!
 //! `pull` is an analog button's travel, as a real pad's trigger sends it
 //! (gilrs' `ButtonChanged`): a binding to that button reads the value, not
@@ -210,6 +219,8 @@ enum Action {
     ButtonUp(String),
     /// An analog button's travel (a trigger part-way), 0 to 1.
     Pull(String, f32),
+    /// A stick's two axes to (x, y), at once or gliding over the seconds.
+    Stick(String, f64, f64, f64),
     Wheel(f32, f32),
     /// Pointer to (x, y), at once or gliding over the seconds given.
     Pointer(f64, f64, f64),
@@ -285,6 +296,8 @@ pub struct InputScript {
     sweeps: Vec<Sweep>,
     /// Fingers down, where the script last put each, and any glide.
     fingers: std::collections::BTreeMap<u64, ((f64, f64), Option<Glide>)>,
+    /// Each stick the script moved, where it last put it, and any glide.
+    sticks: std::collections::BTreeMap<String, ((f64, f64), Option<Glide>)>,
     /// How much later than written every line now plays: what the `wait`s
     /// so far waited (#714).
     delay: f64,
@@ -296,6 +309,12 @@ pub struct InputScript {
     last_checked: f64,
     /// How each `expect` and `wait` came out, in the order settled.
     outcomes: Vec<CheckOutcome>,
+}
+
+/// A stick's two axes on the script pad, together.
+fn set_stick(input: &mut InputState, stick: &str, (x, y): (f64, f64)) {
+    input.process_gamepad_axis(SCRIPT_PAD, format!("{stick}X"), x as f32);
+    input.process_gamepad_axis(SCRIPT_PAD, format!("{stick}Y"), y as f32);
 }
 
 fn parse_mouse_button(name: &str) -> Option<MouseButton> {
@@ -370,6 +389,18 @@ impl InputScript {
                         .parse()
                         .map_err(|_| bad("bad pull value"))?;
                     events.push((t, Action::Pull(f[2].to_string(), v)));
+                }
+                "stick" => {
+                    let x = number(3, "stick needs x and y")?;
+                    let y = number(4, "stick needs x and y")?;
+                    let over = match f.get(5) {
+                        Some(_) => number(5, "bad stick seconds")?,
+                        None => 0.0,
+                    };
+                    if over < 0.0 {
+                        return Err(bad("bad stick seconds"));
+                    }
+                    events.push((t, Action::Stick(f[2].to_string(), x, y, over)));
                 }
                 "press" => events.push((t, Action::ButtonDown(f[2].to_string()))),
                 "release" => events.push((t, Action::ButtonUp(f[2].to_string()))),
@@ -582,6 +613,24 @@ impl InputScript {
                 Action::Pull(b, v) => {
                     input.process_gamepad_button_changed(SCRIPT_PAD, b.clone(), *v)
                 }
+                Action::Stick(name, x, y, over) => {
+                    let (at, glide) = self
+                        .sticks
+                        .entry(name.clone())
+                        .or_insert(((0.0, 0.0), None));
+                    if *over > 0.0 {
+                        *glide = Some(Glide {
+                            from: *at,
+                            to: (*x, *y),
+                            start: *t,
+                            seconds: *over,
+                        });
+                    } else {
+                        *glide = None;
+                        *at = (*x, *y);
+                        set_stick(input, name, *at);
+                    }
+                }
                 Action::Wheel(dx, dy) => {
                     if jumped {
                         break;
@@ -739,6 +788,18 @@ impl InputScript {
                     now_at.0,
                     now_at.1,
                 ));
+            }
+            if arrived {
+                *glide = None;
+            }
+        }
+        // Each gliding stick moves every frame until it arrives.
+        for (name, (at, glide)) in self.sticks.iter_mut() {
+            let Some(g) = *glide else { continue };
+            let (now_at, arrived) = g.at(now);
+            if now_at != *at {
+                *at = now_at;
+                set_stick(input, name, now_at);
             }
             if arrived {
                 *glide = None;
@@ -930,6 +991,46 @@ gamepad = "any"
         s.apply(2.0, &mut input);
         assert_eq!(input.action_value("zoom_in"), 0.0, "let go");
         assert!(InputScript::parse("0 pull RightTrigger2").is_err());
+    }
+
+    #[test]
+    fn a_stick_moves_both_axes_at_once_and_glides_a_sweep() {
+        let mut input = InputState::new();
+        input
+            .load_bindings(
+                flint_runtime::InputConfig::from_toml_str(
+                    r#"
+version = 1
+[actions.lean]
+kind = "axis2d"
+bindings = [{ type = "gamepad_stick", stick = "LeftStick", deadzone = 0.0, outer = 1.0 }]
+"#,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let mut s =
+            InputScript::parse("1.0 stick LeftStick 0.6 0.3\n2.0 stick LeftStick -0.6 0.5 1\n")
+                .unwrap();
+        s.apply(1.0, &mut input);
+        let (x, y) = input.action_vec2("lean");
+        assert!(
+            (x - 0.6).abs() < 1e-6 && (y - 0.3).abs() < 1e-6,
+            "({x}, {y})"
+        );
+        // Half-way through the glide: half-way along the line.
+        s.apply(2.0, &mut input);
+        s.apply(2.5, &mut input);
+        let (x, y) = input.action_vec2("lean");
+        assert!(x.abs() < 1e-6 && (y - 0.4).abs() < 1e-6, "({x}, {y})");
+        s.apply(3.0, &mut input);
+        let (x, y) = input.action_vec2("lean");
+        assert!(
+            (x + 0.6).abs() < 1e-6 && (y - 0.5).abs() < 1e-6,
+            "({x}, {y})"
+        );
+        assert!(InputScript::parse("0 stick LeftStick 0.5").is_err());
+        assert!(InputScript::parse("0 stick LeftStick 0.5 0 -1").is_err());
     }
 
     #[test]

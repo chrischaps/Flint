@@ -64,6 +64,7 @@ impl SceneRenderer {
                 material_bind_group: mbg.clone(),
                 material_key,
                 touched: frame,
+                kept: false,
             }
         });
         if entry.material_key != material_key {
@@ -142,8 +143,8 @@ impl SceneRenderer {
     /// A draw call over cached geometry and cached binds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_from_cache(
-        vertex_buffer: &Arc<wgpu::Buffer>,
-        index_buffer: &Arc<wgpu::Buffer>,
+        vertex_buffer: &Arc<CountedBuffer>,
+        index_buffer: &Arc<CountedBuffer>,
         index_count: u32,
         is_wireframe: bool,
         binds: &CachedDrawBinds,
@@ -166,6 +167,7 @@ impl SceneRenderer {
             style_aabb: None,
             lod: None,
             double_sided: false,
+            fade: None,
         }
     }
 
@@ -201,8 +203,9 @@ impl SceneRenderer {
 
     /// Cull the draws whose level of detail isn't the one for a camera at
     /// `eye`, or which are past their draw distance, before the shadow pass:
-    /// a far chunk's shadow comes from its simple level too. Only static
-    /// draws have a level of detail.
+    /// a far chunk's shadow comes from its simple level too. Static draws
+    /// and a feature's items that carry a `FeatureLod` (#1822: terrain
+    /// chunks) have a level of detail.
     pub(super) fn cull_draws_to_lod(&mut self, eye: [f32; 3]) {
         flint_core::scope!("cull_lod", self.draws.len());
         let LodSettings {
@@ -211,16 +214,15 @@ impl SceneRenderer {
         } = self.lod_settings();
         let mut culled = 0u32;
         for item in self.draws.iter_mut() {
-            let lod = match &item.draw {
-                Draw::Static(d) => d.lod,
-                Draw::Skinned(_)
-                | Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_)
-                | Draw::Feature(_) => None,
+            let out = match &item.draw {
+                Draw::Static(d) => d
+                    .lod
+                    .is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale)),
+                // A feature's level (#1822): the same rule, the switch
+                // distances times `lod_scale`
+                Draw::Feature(d) => d.lod.is_some_and(|l| !l.drawn_from(eye, lod_scale)),
+                Draw::Billboard(_) => false,
             };
-            let out = lod.is_some_and(|l| !l.visible_from(eye, lod_scale, draw_distance_scale));
             item.set_lod_culled(out);
             culled += out as u32;
         }
@@ -229,8 +231,8 @@ impl SceneRenderer {
 
     /// Cull the static draws whose world bounds miss the camera frustum, for
     /// the rest of the frame after the shadow pass. Wireframe draws and
-    /// draws without bounds always stay (ADR 0074); terrain chunks are
-    /// tested by each pass that draws them.
+    /// draws without bounds always stay (ADR 0074); a feature's items by
+    /// their kind's `cull` answer.
     pub(super) fn cull_draws_to_camera(&mut self) {
         let Some(frustum) = &self.camera_frustum else {
             return;
@@ -245,11 +247,7 @@ impl SceneRenderer {
                         && d.bounds
                             .is_some_and(|(min, max)| !frustum.aabb_visible(min, max))
                 }
-                Draw::Skinned(_)
-                | Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_) => false,
+                Draw::Billboard(_) => false,
             };
             item.set_camera_culled(out);
         }
@@ -297,31 +295,15 @@ impl SceneRenderer {
             style_aabb: None,
             lod: None,
             double_sided: false,
+            fade: None,
         }
-    }
-
-    /// A skinned draw's bind group over `bones`, the entity's own bone
-    /// buffer or the asset's shared one.
-    pub(super) fn create_bone_bind(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        bones: &wgpu::Buffer,
-    ) -> wgpu::BindGroup {
-        device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: bones.as_entire_binding(),
-            }],
-            label: Some("Skinned Draw Bone Bind Group"),
-        })
     }
 
     pub(super) fn create_transform_bind(
         device: &wgpu::Device,
         layouts: &SceneLayouts,
         uniforms: &TransformUniforms,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Transform Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),
@@ -345,7 +327,7 @@ impl SceneRenderer {
         layouts: &SceneLayouts,
         uniforms: &MaterialUniforms,
         texture_cache: &TextureCache,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         Self::create_material_bind_with_textures(
             device,
             layouts,
@@ -365,7 +347,7 @@ impl SceneRenderer {
         normal_view: &wgpu::TextureView,
         mr_view: &wgpu::TextureView,
         emissive_view: &wgpu::TextureView,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Material Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),
@@ -432,7 +414,7 @@ impl SceneRenderer {
     pub(crate) fn wooze_built(&self) -> (bool, bool, bool) {
         (
             self.pipelines.wooze_standard.is_some(),
-            self.pipelines.wooze_skinned.is_some(),
+            false,
             self.shadow_pass
                 .as_ref()
                 .is_some_and(|sp| sp.wooze.is_some()),
@@ -448,18 +430,13 @@ impl SceneRenderer {
         let map = &self.shallow_wooze;
         let drift = |id: Option<flint_core::EntityId>| Some(map.get(&id?)?.uniforms());
 
-        let (mut any_standard, mut any_skinned) = (false, false);
+        let mut any_standard = false;
         for item in self.draws.iter_mut() {
-            // The kinds whose meshes have a woozy vertex stage
+            // The kinds whose meshes have a woozy vertex stage. A feature's
+            // item drifts when its kind says so, at its push (#1744)
             let woozy = match &item.draw {
                 Draw::Static(d) => !d.is_wireframe,
-                Draw::Skinned(_) => true,
-                // A feature's vertex stage is its own (ADR 0141 section 4)
-                Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_)
-                | Draw::Feature(_) => false,
+                Draw::Billboard(_) | Draw::Feature(_) => false,
             };
             let Some(wooze) = drift(item.entity).filter(|_| woozy) else {
                 continue;
@@ -471,19 +448,13 @@ impl SceneRenderer {
                     }
                     any_standard = true;
                 }
-                Draw::Skinned(_) => any_skinned = true,
-                Draw::Echo(_)
-                | Draw::Billboard(_)
-                | Draw::Terrain(_)
-                | Draw::Particles(_)
-                | Draw::Feature(_) => {}
+                Draw::Billboard(_) | Draw::Feature(_) => {}
             }
             item.vertex = VertexStage::Wooze(wooze);
         }
 
-        self.pipelines
-            .ensure_wooze(device, any_standard, any_skinned);
-        if any_standard || any_skinned {
+        self.pipelines.ensure_wooze(device, any_standard);
+        if any_standard {
             if let Some(shadow_pass) = &mut self.shadow_pass {
                 shadow_pass.ensure_wooze(device);
             }

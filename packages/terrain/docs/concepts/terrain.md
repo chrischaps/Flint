@@ -2,30 +2,52 @@
 
 > **Package:** `terrain`: standard, so every game has it unless its `flint.toml` writes `terrain = false` under `[packages]` ([Packages](packages.md)). Without it a scene's `terrain` is `unlisted-package`, and neither launcher links the `flint-terrain` crate.
 
-Flint's terrain system provides heightmap-based outdoor environments via the `flint-terrain` crate. Rolling hills, mountains, valleys, and open landscapes are defined by a grayscale heightmap image and textured with up to four blended surface layers controlled by an RGBA splat map.
+The terrain package gives a game outdoor ground: hills, mountains and valleys from a grayscale heightmap, painted by hand or baked from a `.terrain.toml` recipe, and textured with up to four layers blended by an RGBA splat map. You want it when the ground is bigger than a model: it is drawn in chunks, physics holds bodies up on it, grass grows on it, and scripts read its height.
 
 ![Relief: an island grown from one terrain recipe, under a sea and a sky](../images/terrain-relief-island.jpg)
 
 *[Relief](https://github.com/chrischaps/flint-demos/tree/main/demos/relief), the terrain package's showcase in flint-demos. Its island is one `.terrain.toml` and four texture specs, and nothing in it is painted. The stills on this page are Relief's.*
 
+## On this page
+
+| To | Read |
+|---|---|
+| Put a terrain in a scene | [Adding Terrain to a Scene](#adding-terrain-to-a-scene), [Heightmap](#heightmap), [Splat Map](#splat-map), [Component Schema](#component-schema) |
+| Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
+| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
+| Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
+| Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
+| See it all at once | [An Example: The Mountain](#an-example-the-mountain) |
+| Know how it is built | [How It Works](#how-it-works), [Architecture](#architecture), [Limitations](#limitations) |
+
 ## How It Works
 
-A single `terrain` component on an entity defines the entire terrain surface:
+A single `terrain` component on an entity defines the entire terrain surface. When a scene is bound, the terrain package makes each terrain from its files: the heightmap and splat map the component names, or the two maps baked from its recipe. The heights are cut into chunks and the splat map and the four layer textures become the material. Two things come out. The package's render feature draws the chunks, lit and shadowed as meshes are. And the scene's ground, the kernel's plain data (heights, normals and splat weights), is handed back to the host, where everything that stands on the terrain or asks about it reads it: physics makes a static heightfield from it, the grass package grows the terrain's grass on it, the `terrain_*` script functions answer from it, and a package's fixed step reads it as `SceneGround`.
 
+```mermaid
+flowchart TB
+    hm["heightmap PNG<br/>grayscale, 8 or 16 bit"] --> make
+    sp["splat map PNG<br/>RGBA, one channel a layer"] --> make
+    rec["or a .terrain.toml recipe<br/>baked into both maps"] --> make
+    tex["up to four layer textures"] --> make
+    make["the terrain package, at the scene's bind<br/>heights cut into chunks,<br/>the splat map and layers made the material"]
+    make --> draw["its render feature<br/>one draw a chunk,<br/>lit and shadowed as meshes are"]
+    make --> ground["the scene's ground<br/>heights, normals, splat weights"]
+    ground --> phys["physics<br/>a static heightfield"]
+    ground --> grass["the grass package<br/>the terrain's grass"]
+    ground --> scr["scripts<br/>terrain_height, terrain_normal,<br/>terrain_slope, terrain_surface"]
+    ground --> pk["a package's fixed step<br/>SceneGround"]
+    class hm,sp,rec,tex file
+    class make,phys,grass,scr,pk pkg
+    class draw gpu
+    class ground kernel
 ```
-Heightmap PNG          flint-terrain              flint-render
-  grayscale    ──►  Chunked mesh generation  ──►  TerrainPipeline
-  257x257           positions/normals/UVs          PBR lighting
-                    triangle indices               splat-map blending
-                                                   cascaded shadows
 
-Splat Map PNG                                    flint-physics
-  RGBA channels  ──►  4-layer texture blend      Rapier heightfield
-  R=grass G=dirt       tiled from world pos       collision collider
-  B=rock  A=sand
-```
+<p class="diagram-key"><span class="file">files</span><span class="pkg">a package</span><span class="kernel">the kernel's data</span><span class="gpu">GPU work</span></p>
 
 The heightmap is a grayscale PNG (8-bit or 16-bit) where black is the lowest point and white is the highest. The terrain is divided into chunks for efficient rendering --- each chunk is an independent draw call with its own vertex and index buffers.
+
+A host with no renderer, such as `flint playtest` without `--render`, makes the same ground with no GPU, so its bodies stand on the terrain and its scripts read the same heights. A [far ring](#a-far-ring) is the one terrain that is drawn and is no one's ground.
 
 ## Adding Terrain to a Scene
 
@@ -67,7 +89,7 @@ The heightmap is a grayscale PNG image. Each pixel encodes a height value:
 - **8-bit** grayscale --- 256 height levels
 - **16-bit** grayscale --- 65,536 height levels (recommended for large terrains)
 
-The heightmap resolution determines mesh detail. A 257x257 image with `chunk_resolution = 64` produces a 4x4 grid of chunks, each with 65x65 vertices (16,641 vertices per chunk, 24,576 triangles per chunk).
+The heightmap resolution determines mesh detail. A 257x257 image with `chunk_resolution = 64` produces a 4x4 grid of chunks, each 64 quads a side: 65x65 vertices (4,225 per chunk) and 8,192 triangles per chunk.
 
 Heights are sampled with **bilinear interpolation** for smooth surfaces, even with lower-resolution heightmaps.
 
@@ -95,6 +117,8 @@ The splat map is an RGBA PNG that controls how four texture layers blend across 
 
 At each pixel, the RGBA weights are normalized so they always sum to 1.0. A pixel with `(255, 0, 0, 0)` shows pure grass; `(128, 128, 0, 0)` shows a 50/50 grass-dirt blend.
 
+The values are weights, not colours: `(64, 191, 0, 0)` is a quarter grass and three quarters dirt, as written, with no sRGB curve between the file and the blend. Between pixels the weights blend smoothly, and past the outermost pixels they hold the edge's value rather than wrapping round to the far side, so a map whose left and right edges differ draws no seam along its border (Flint#1835). This is the blend a script reads back with `terrain_surface`.
+
 If no splat map is provided, the terrain uses the default white texture uniformly.
 
 ### Creating Splat Maps
@@ -120,7 +144,26 @@ flint gen --describe terrain_v1                                              # e
 
 A terrain spec is a procgen spec for the `terrain_v1` generator (Flint#1168). `flint gen` reads a `.terrain.toml` as one: `[meta]` and `[seed]` stay where they are, and the other tables are its `[params]`, so `--print-spec` writes the same recipe as a `*.procgen.toml` (`generator = "terrain_v1"`, `[params.geometry]`, `[[params.height_layers]]`), which bakes the same maps. Everything a procgen spec has, a terrain spec has: `--register` keeps both maps in the project's store and hands them back while the spec, seed and generator are unchanged; `--batch` makes variants by seed; `--validate` reads the written maps back; and the AI steps write and refine recipes (`flint gen --ai-create "rolling hills with a river valley" --ai-generator terrain_v1 -o terrain/`, where a word such as hills, mountains or valley picks `terrain_v1` without the flag).
 
-The height layers run in order, and each one works on the heights so far. Here is Relief's recipe cut after each of its seven layers:
+One bake turns a recipe into its two maps, and it is the same bake whoever asks. The height layers run in order, each on the heights so far. The result is normalized to 0..1. Then the splat rules paint the four layers over those heights. `flint gen` writes the two maps as PNGs, a terrain that names the spec bakes them when its scene loads (and keeps them in a cache), and the terrain editor bakes them for its preview and its export. A recipe's `[[scatter]]` rules are not part of the bake: they place trees and rocks over it when a scene loads ([What Grows On It](#what-grows-on-it)).
+
+```mermaid
+flowchart TB
+    spec[".terrain.toml<br/>geometry, height layers, splat rules, a seed"] --> h
+    h["the height layers run in order<br/>noise, flatten, erosion, falloff<br/>each on the heights so far"] --> n["the heights are normalized to 0..1"]
+    n --> s["the splat rules paint the four layers<br/>by height, slope and noise"]
+    s --> maps["two maps at the recipe's resolution<br/>16-bit heights, RGBA8 layer weights"]
+    maps --> gen["flint gen<br/>writes STEM_height.png and STEM_splat.png"]
+    maps --> load["a terrain that names the spec<br/>baked when its scene loads, then cached"]
+    maps --> ed["the terrain editor<br/>its preview and its Ctrl+E export"]
+    load --> sc["the recipe's scatter rules<br/>place trees and rocks over the bake"]
+    class spec file
+    class h,n,s,maps,load,sc pkg
+    class gen,ed host
+```
+
+<p class="diagram-key"><span class="file">a file</span><span class="pkg">the terrain package</span><span class="host">a command</span></p>
+
+Here is Relief's recipe cut after each of its seven layers:
 
 ![Relief's recipe after each height layer: perlin hills, a ridged spine kept with max, a slow swell multiplied in, an island falloff, the sea floor flattened, hydraulic erosion, thermal erosion](../images/terrain-relief-strata.jpg)
 
@@ -274,6 +317,71 @@ density = 45.0
 flint check scenes/island.scene.toml      # the terrain against its recipe, and the recipe against its format
 ```
 
+## What Grows On It
+
+Nobody should write two thousand tree entities by hand. A recipe's `[[scatter]]` rules place its trees and rocks by the same tests its splat rules paint with: height, slope and layer (Flint#1825). Each placement is spawned when the scene loads, as a child of the terrain, and drawn and stood on like any model:
+
+```toml
+# land/pine_slope.terrain.toml
+[[scatter]]
+name = "pines"                   # seeds the rule, and names its trees
+model = "pine"                   # models/pine.glb or a spec's name; a file path is from this recipe
+density = 0.05                   # placements a square metre where every test passes in full
+spacing = 3.0                    # no two closer, in metres
+height_max = 0.8                 # the treeline, in normalized height
+height_fade = 0.7                # thin over most of the band: a forest that thins with altitude
+slope_max = 0.9                  # rise over run, as a splat rule's
+noise_amount = 0.6               # clumps and glades
+scale = [0.7, 1.35]              # a uniform scale, picked between the two
+sink = 0.15                      # metres into the ground, so a trunk on a slope shows no gap
+collider = { radius = 0.25, height = 5.0 }   # a static capsule from the ground up
+
+[[scatter]]
+name = "boulders"
+models = ["rock_a", { asset = "rock_b", weight = 3 }]
+layer = 2                        # only where the splat map is rock...
+layer_min = 0.6                  # ...for at least this much of the texel
+density = 0.004
+spacing = 6.0
+```
+
+![A mountainside the recipe forested: pines thick on the valley's meadow, thinning up the slope to the treeline, none on the ridge](../images/terrain-scatter-forest.jpg)
+
+*The terrain package's golden `terrain-forest`: one `[[scatter]]` rule, 391 pines, and no tree in the scene file.*
+
+**A rule's tests are a splat rule's.** `height_min` / `height_max` are normalized heights (0 the lowest point, 1 the summit), `slope_min` / `slope_max` rise over run, and each fades its density toward its edges as a splat rule fades its weight; `height_fade` is how much of the band each inner end fades over (0.1, a splat rule's edge, is a sharp treeline). `layer` keeps a rule to ground the splat map paints that layer, and `noise_amount` and `noise_scale` break the density into clumps. `yaw` turns each placement about Y by up to that many degrees (360 unless said), and `max` caps a rule's count (a terrain places at most 100,000, with a warning past it).
+
+**The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
+
+**Trunks a skier hits.** `collider = { radius, height }` gives each placement a static body and a `capsule` standing on the ground, in the model's metres and scaled with it; `collider = false` (the default) gives none, for distant or decorative rules. A playtest stands on them as the window does: `crates/flint-cli/tests/terrain_scatter_cli.rs` throws a ball at a trunk and it stops short of the trunk's axis by the two radii. **Colliders cost a step.** Measured in a release build of `flint playtest` on a 160 m slope with 20 falling balls (RTX 5070 laptop, a busy machine): the scene loads in 2 ms bare, 23 ms with 5,000 placements and no colliders, 45 ms with them; a frame of one physics step is 0.2 ms bare, 0.3 ms with 5,000 placements and no colliders, and was 1.7 to 2.9 ms with 5,000 trunk colliders, about the same with nothing moving. Since #1839 a physics step with 5,000 still trunks costs about 10 us, and about 0.2 ms with a few balls rolling among them, most of it Rapier's broad phase (#1962). Give colliders to the trees a player can reach, and `collider = false` to a second rule for the rest.
+
+**A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
+
+**Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
+
+### Trees past a distance
+
+A forest that reaches the horizon is tens of thousands of trees, and past a few hundred metres each is a few pixels. A rule's `impostor` draws its trees there as **impostors** (Flint#1892): a card that turns to the camera and shows the model as it was baked from that side, every tree of a model in one draw.
+
+```toml
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"     # a model file: its impostor is baked from it
+density = 0.07
+spacing = 4.0
+impostor = { distance = 300.0, fade = 40.0, thin = 700.0 }
+```
+
+- **`distance`** (250 unless said) is where a tree's card starts to take over from its mesh, measured from the camera to the tree; over the next **`fade`** metres (40) the two trade pixels in a fine dither, so a tree never pops as it changes (the mesh keeps a pixel the card doesn't, and the other way about). Both scale with the renderer's draw-distance setting. `fade = 0` is a cut.
+- **`thin`** (0: never) thins the cards out past that many metres, as the grass does: a forest seen from twice as far keeps half its trees, each leaving one shrinking away rather than vanishing, and the ones left widen a little so the hillside stays covered.
+- **`mesh = false`** makes trees that are only ever cards: no entity, no mesh, no collider, for hillsides no one reaches. A terrain places up to 1,000,000 of those, apart from the 100,000 trees it spawns.
+
+The impostor is baked on the CPU the first time a scene loads it: the model from 64 directions over the upper half of the sphere, colour and normal, kept in `.flint/procgen-cache/` by the model's bytes (a pine took 162 ms, then 29 ms from the cache). The cards are lit by the sun from their baked normals and cast into the sun's shadows. A scatter model named by a procgen spec has no file to bake yet: its trees stay meshes, with a warning.
+
+**What it costs.** On an RTX 5070 laptop at 1080p, the Mountain grown to 50,142 pines (`tests/fixtures/scenes/terrain/forest_far.scene.toml`, every tree past 300 m a card, thinned past 700 m) draws a frame in 2.2 ms of GPU from the bowl's lip, against 2.8 ms with every tree a mesh and 1.35 ms for the Mountain's own 2,300 pines. The cards save about half of what the meshes cost, but drawing twenty times the trees still costs more: a forest to the horizon wants fewer trees far off (`thin`), and later the far ring's forest tiles.
+
+**`flint check` holds them as it holds the rest of the recipe.** A key a rule doesn't read is a `bad-terrain-spec` warning naming what was meant (`scatter[0].spacnig`), a model neither a file nor a spec is a `missing-asset` error at the rule, and a rule with no model, two rules of one name, an empty band or `collider = true` (which has no size) are warnings. `flint gen --describe terrain_v1` lists every key.
+
 ## Texture Tiling
 
 Layer textures are **tiled** across the terrain surface based on world position, not the terrain UV. The `texture_tile` field controls how many times the texture repeats per 100 world units:
@@ -284,7 +392,58 @@ Layer textures are **tiled** across the terrain surface based on world position,
 | 12.0 | 12x | General ground cover |
 | 24.0 | 24x | Fine detail (grass blades) |
 
-Higher values produce finer detail but may show visible tiling at a distance. Future updates will add detail textures and triplanar mapping to mitigate this.
+Higher values produce finer detail but may show visible tiling at a distance.
+
+## Layer Surfaces
+
+A layer can say more than its colour. Each of the four takes three keys, on the component or in its recipe's `[textures.layers.layerN]`, and each is blended by the splat weights as the colours are:
+
+| Component key | Recipe key | What it does |
+|---|---|---|
+| `layerN_normal` | `normal` | A tangent-space normal map: ripples, crust, strata. Green up (OpenGL's, glTF's), read linear, tiled as the colour is |
+| `layerN_roughness` | `roughness` | The layer's own roughness. Unset, the terrain's `roughness` |
+| `layerN_triplanar` | `triplanar` | Sample the layer from all three world axes, blended by the surface's normal, so it doesn't stretch down a cliff. Off by default |
+
+This is what makes snow readable. Ice and powder are both white-ish; what tells them apart under a sun is how they take its light: ice is glossy (`roughness` 0.1 to 0.2) and throws the sun's sheen back at you, powder is matt (0.9 and up) and only brightens. Wind ripples in a normal map show which way the snow lies, and a rock band drawn triplanar keeps its strata level on a 60-degree wall instead of smearing them down it.
+
+```toml
+[entities.slope.terrain]
+heightmap = "snow/height.png"
+splat_map = "snow/splat.png"
+texture_tile = 20.0
+roughness = 0.9
+layer0_texture = "snow/powder.png"          # R: powder
+layer0_normal = "snow/ripples_normal.png"
+layer0_roughness = 0.95
+layer1_texture = "snow/ice.png"             # G: an ice chute
+layer1_roughness = 0.12
+layer2_texture = "rock.png"                 # B: the cliff
+layer2_triplanar = true
+```
+
+The same in a recipe, its paths from the recipe's folder:
+
+```toml
+[textures.layers.layer1]
+path = "snow/ice.png"
+roughness = 0.12
+
+[textures.layers.layer2]
+path = "rock.png"
+triplanar = true
+```
+
+![A snow slope under a low sun: matt rippled powder, a glossy ice chute down its middle, and a rock cliff drawn triplanar behind](../images/terrain-snow.jpg)
+
+*The terrain package's `terrain-snow` golden (`packages/terrain/goldens/scenes/snow.scene.toml`): the powder is rippled and matt, the ice chute takes the sun, and the cliff's rock stands up its face.*
+
+A terrain that sets none of these draws through the shader it always did, byte for byte. One that sets any draws through the layered one, which costs a few more texture reads a pixel: a normal map one more for its layer, a triplanar layer three reads where it had one (six with a normal map). Turn on only what a layer needs. The [debug views](#rendering) show what the layers do: `--debug-mode normals` draws the mapped normals, `--debug-mode metalrough` the blended roughness in green.
+
+A layer's surface is read when the scene loads. A script's `set_field` on `roughness` at run time moves the layers that take the terrain's, but `layerN_*` changes wait for the next load.
+
+To tune them by eye, open the recipe in the terrain editor (`flint edit x.terrain.toml`). Each row of its **Texture Layers** panel has the layer's colour and normal map paths (each with a browse button, which writes the picked file as a path from the recipe's folder), a **Roughness** slider and a **Triplanar** box. A layer with no roughness of its own shows the terrain's, dimmed and marked *terrain's*; dragging it gives the layer its own, and **Unset** hands it back. A roughness or a triplanar box draws on the next frame: it is written into the material in place, with no bake and no file read, so you can drag the ice from 0.4 to 0.15 and watch the sheen come up. A path is read again once you stop typing. Save writes only what you changed into the recipe as it lies on disk, so setting the ice to 0.15 adds `roughness = 0.15` under `[textures.layers.layer1]` and leaves every comment, blank line and other key where it was.
+
+The editor draws its heights quantized as a scene's terrain from the recipe has them, so its still (`flint edit x.terrain.toml --render out.png`, which takes `flint render`'s camera flags) is pixel for pixel `flint render`'s of a scene holding the recipe and nothing else, from the same camera.
 
 ## Component Schema
 
@@ -298,7 +457,10 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `width` | f32 | 256.0 | World-space extent along X axis |
 | `depth` | f32 | 256.0 | World-space extent along Z axis |
 | `height_scale` | f32 | 50.0 | Maximum height in world units |
-| `chunk_resolution` | i32 | 64 | Vertices per chunk edge (higher = more detail) |
+| `chunk_resolution` | i32 | 64 | Quads per chunk edge, so a chunk has one more vertex than that a side |
+| `lod_distance` | f32 | 0.0 | Metres within which a chunk draws every vertex; coarser past it ([Distance LOD](#distance-lod)). 0 draws every chunk whole |
+| `load_radius` | f32 | 0.0 | Metres from the camera within which a streamed terrain is in ([Tiles That Stream](#tiles-that-stream)). 0 keeps it in always |
+| `unload_radius` | f32 | 1.25 x `load_radius` | Metres past which a streamed terrain goes; never less than `load_radius` |
 | `texture_tile` | f32 | 16.0 | Texture tiling factor per 100 world units |
 | `splat_map` | string | the bake's | Path to RGBA splat map PNG |
 | `layer0_texture` | string | none | Layer 0 texture (splat R channel) |
@@ -307,10 +469,17 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `layer3_texture` | string | none | Layer 3 texture (splat A channel) |
 | `metallic` | f32 | 0.0 | PBR metallic value for terrain surface |
 | `roughness` | f32 | 0.85 | PBR roughness value for terrain surface |
+| `layer0_normal` ... `layer3_normal` | string | none | A layer's normal map ([Layer Surfaces](#layer-surfaces)) |
+| `layer0_roughness` ... `layer3_roughness` | f32 | `roughness` | A layer's own roughness |
+| `layer0_triplanar` ... `layer3_triplanar` | bool | false | Sample the layer from all three axes |
 
 ## Grass
 
-Terrain can carry a GPU-instanced grass layer. Blades are scattered by a compute shader, drawn as crossed quads with wind sway and bend-on-contact, and cast into the two nearest shadow cascades. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
+The grass is grown by the grass package's `[with.terrain]` part (#1742), so with `grass = false` under `[packages]` a terrain grows no grass and its `grass.*` keys draw nothing ([Grass on Any Ground](grass-ground.md)).
+
+Terrain can carry a GPU-instanced grass layer. A compute shader scatters **tufts**, each a handful of slim curved blades fanned from one root; gusts cross the field as waves, a passing foot bends it, and the blades near the camera cast shadows. Nothing is authored by hand: density comes from the splat map, so grass grows exactly where the grass layer is painted.
+
+Far from the camera the tufts thin out while the ones left are drawn wider, so the field stays as full at 60 metres as at 6 for a fraction of the triangles, and a blade is never thinner than a pixel. Over the last stretch before `max_distance` the tufts sink into the ground, so the grass has no edge.
 
 ![Rolling meadow with instanced grass](../images/grass-meadow.png)
 
@@ -325,60 +494,100 @@ splat_map = "terrain/splatmap.png"
 width = 384.0
 depth = 384.0
 "grass.enabled" = true
-"grass.density" = 50.0
+"grass.preset" = "meadow"
+"grass.density" = 30.0
 "grass.max_distance" = 100.0
 "grass.fade_start" = 70.0
 "grass.blade_height" = 0.43
-"grass.color_base" = [0.12, 0.42, 0.08]
-"grass.color_tip" = [0.35, 0.72, 0.18]
+"grass.color_base" = [0.05, 0.18, 0.03]
+"grass.color_tip" = [0.17, 0.42, 0.08]
 "grass.wind_direction" = [0.8, 0.0, 0.6]
 "grass.wind_strength" = 0.09
 ```
 
+### From natural to toon
+
+`grass.preset` names a bundle of the keys below, and every key written beside it wins: a preset is where a field starts, never a lock. It leaves the field's colours, its reach, where it grows and the wind's direction alone, so a scene keeps its palette.
+
+| Preset | What it is |
+|--------|------------|
+| `meadow` | The defaults: a soft natural meadow, knee-high, lightly curved |
+| `lawn` | Short, dense and even, with little wind in it |
+| `wild` | Tall, bent over, patchy and half dry: an unmown field |
+| `tufts` | Separate tight tufts of pointed blades, softly shaded |
+| `toon` | Broad blunt blades in flat bands of colour, lit as one smooth surface |
+
+![The five grass presets on one hillside](../images/terrain-grass-presets.jpg)
+
+*The five presets on the same slope, with nothing else changed: `flint render scene.toml --sweep ground.terrain.grass.preset=meadow,lawn,wild,tufts,toon`.*
+
+Between them the look runs on a few keys. `blades`, `spread`, `blade_width`, `blade_taper`, `blade_curve` and `blade_lean` shape a tuft, from fine upright blades to broad leaves. `soft_shading` chooses between each blade catching the light on its own face (0, the realistic end) and the whole field lit as its ground lies (1, the painted end); `color_bands` cuts colour and light into flat steps. `patchiness` gathers height, dryness and tone into drifts `patch_size` across rather than varying tuft by tuft.
+
+**Colours are the grass's own, lit as the ground is.** Grass takes the sun as the ground under it does, so pick greens near your ground texture's: a natural green is about `[0.05, 0.16, 0.03]` at the root and `[0.17, 0.4, 0.08]` at the tip. A green that looks right as a flat swatch on a screen is far too bright in sunlight.
+
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `grass.enabled` | bool | false | Turn the grass layer on |
-| `grass.density` | f32 | 8.0 | Blades per square metre |
-| `grass.max_distance` | f32 | 80.0 | Distance from the camera at which grass stops |
-| `grass.fade_start` | f32 | 60.0 | Distance where probabilistic thinning begins |
-| `grass.blade_width` | f32 | 0.08 | Blade width in metres |
-| `grass.blade_height` | f32 | 0.4 | Base blade height in metres |
-| `grass.height_variation` | f32 | 0.3 | Random height scale, 0 to 1 |
-| `grass.color_base` | vec3 | [0.15, 0.45, 0.1] | Colour at the root, linear RGB |
-| `grass.color_tip` | vec3 | [0.3, 0.7, 0.15] | Colour at the tip |
-| `grass.color_dry` | vec3 | [0.55, 0.5, 0.2] | Dry tint mixed in per blade |
-| `grass.dry_amount` | f32 | 0.15 | How much of the field is dry, 0 to 1 |
-| `grass.wind_direction` | vec3 | [1.0, 0.0, 0.3] | Wind direction in the XZ plane |
-| `grass.wind_speed` | f32 | 1.0 | Sway frequency multiplier |
-| `grass.wind_strength` | f32 | 0.15 | Maximum sway displacement in metres |
-| `grass.bend_radius` | f32 | 2.0 | Radius around an entity within which blades bend away |
-| `grass.bend_strength` | f32 | 0.8 | How far they bend, 0 to 1 |
+| `grass.preset` | string | "meadow" | A bundle of the keys below to start from: `meadow`, `lawn`, `wild`, `tufts` or `toon` |
+| `grass.density` | f32 | 16 | Tufts per square meter |
+| `grass.max_distance` | f32 | 80 | Meters from the camera where the grass ends |
+| `grass.fade_start` | f32 | 60 | Meters from the camera where tufts start sinking into the ground, gone by max_distance |
+| `grass.lod_distance` | f32 | 10 | Meters from the camera where tufts start thinning out, the ones left drawn wider so the cover holds; 0 never thins |
 | `grass.density_source` | string | "splat" | `splat` reads the splat map; `map` is reserved for a dedicated density texture |
-| `grass.density_layer` | i32 | 0 | Which splat channel drives density (0 = R, 1 = G, 2 = B, 3 = A) |
-| `grass.density_threshold` | f32 | 0.1 | Minimum splat weight before a blade may spawn |
-| `grass.wooze` | bool | false | Sway on the scene's `[wooze]` field instead of the wall clock, and comb the tips each beat. See [Woozy grass](procgen.md#woozy-grass) |
-| `grass.wooze_amplitude` | f32 | 0.12 | Metres a woozy blade's tip leans at full swing, times the field's amplitude. 0 keeps only the clock |
-| `grass.wooze_wavelength` | f32 | 2.5 | Metres from one combed patch to the next |
+| `grass.density_layer` | i32 | 0 | Which splat layer drives grass density, 0=R |
+| `grass.density_threshold` | f32 | 0.1 | Min splat weight to spawn grass 0..1 |
+| `grass.blades` | i32 | 4 | Blades in a tuft, 1 to 8 |
+| `grass.spread` | f32 | 0.85 | How far a tuft's blades stand from its root, as a share of the room between tufts: 0 a tight tuft, 1 an even field |
+| `grass.blade_width` | f32 | 0.03 | A blade's width at its widest, in meters |
+| `grass.blade_height` | f32 | 0.4 | Base blade height in meters |
+| `grass.height_variation` | f32 | 0.35 | Random height scale variation 0..1 |
+| `grass.blade_taper` | f32 | 0.35 | Where a blade narrows: 0 parallel sides and a blunt round tip, 1 a straight taper from root to point |
+| `grass.blade_curve` | f32 | 0.6 | How a blade leans: 0 straight as a spike, 1 upright at the root and curling over at the tip |
+| `grass.blade_lean` | f32 | 0.4 | How far blades lean out from their tuft, 0 bolt upright |
+| `grass.color_base` | vec3 | [0.05, 0.16, 0.03] | Dark base color (RGB linear) |
+| `grass.color_tip` | vec3 | [0.17, 0.4, 0.08] | Bright tip color (RGB linear) |
+| `grass.color_dry` | vec3 | [0.4, 0.34, 0.13] | Dry/dead tint (RGB linear) |
+| `grass.dry_amount` | f32 | 0.15 | Dry grass mix amount 0..1 |
+| `grass.patch_size` | f32 | 3 | Meters across a patch of taller or drier grass |
+| `grass.tone_variation` | f32 | 0.35 | How much tufts differ in brightness, 0 all one green |
+| `grass.patchiness` | f32 | 0.6 | How much height, dryness and tone gather in patches rather than varying tuft by tuft, 0..1 |
+| `grass.color_bands` | i32 | 0 | Flat steps of colour and light, for a toon look; 0 shades smoothly |
+| `grass.soft_shading` | f32 | 0.5 | 0 each blade catches the light on its own face, 1 the field is lit as one smooth surface |
+| `grass.root_shade` | f32 | 0.5 | How dark the grass is down among its roots, 0..1 |
+| `grass.translucency` | f32 | 0.5 | Light glowing through blades with the sun behind them, 0..1 |
+| `grass.gloss` | f32 | 0.2 | Sheen where blades catch the sun, 0 matt |
+| `grass.shadow_distance` | f32 | 25 | Meters from the camera within which blades cast shadows; 0 casts none |
+| `grass.wind_direction` | vec3 | [1, 0, 0.3] | Wind direction (XZ plane) |
+| `grass.wind_speed` | f32 | 1 | How fast gusts cross the field and blades flutter |
+| `grass.wind_strength` | f32 | 0.15 | Max sway displacement in meters |
+| `grass.gust_size` | f32 | 7 | Meters from one gust to the next |
+| `grass.bend_radius` | f32 | 2 | Entity bend influence radius in meters |
+| `grass.bend_strength` | f32 | 0.8 | Entity bend amount 0..1 |
+| `grass.wooze` | bool | false | Sway on the scene's `[wooze]` field: hold and glide with the trees, and comb the tips with the field's noise each beat (#252). See [Woozy grass](procgen.md#woozy-grass) |
+| `grass.wooze_amplitude` | f32 | 0.12 | Meters the tips lean at full swing on a woozy field, times the field's amplitude; 0 keeps only the clock |
+| `grass.wooze_wavelength` | f32 | 2.5 | Meters from one combed patch of grass to the next |
 
-![Grass density 5, 15, 45 and 90 blades a square metre on the same slope](../images/terrain-grass-density.jpg)
+![Grass density 5, 15, 45 and 90 tufts a square metre on the same slope](../images/terrain-grass-density.jpg)
 
-*`grass.density` at 5, 15, 45 and 90 blades a square metre, on Relief's grass slope: `flint render relief.scene.toml --set island.terrain.grass.density=<n>` for each, or `--sweep island.terrain.grass.density=5,15,45,90` for one sheet ([Sweeping an Entity's Field](../guides/headless-rendering.md#sweeping-an-entitys-field)).*
+*`grass.density` at 5, 15, 45 and 90 tufts a square metre on one slope: `flint render scene.toml --set ground.terrain.grass.density=<n>` for each, or `--sweep ground.terrain.grass.density=5,15,45,90` for one sheet ([Sweeping an Entity's Field](../guides/headless-rendering.md#sweeping-an-entitys-field)).*
 
 How it works, per frame:
 
-1. A **compute pass** walks the cells within `max_distance` of the camera on a grid whose spacing is `1 / sqrt(density)`, samples the splat map's `density_layer` at each cell, skips cells under `density_threshold`, applies a probabilistic falloff between `fade_start` and `max_distance`, and writes a 32-byte instance (position on the heightmap, rotation, height scale, packed tint) into a storage buffer, in grid order, so the buffer is the same every run (a count, a scan and a write; see [Grass on Any Ground](grass-ground.md)). A blade's root takes the heightmap's bilinear blend at its spot, the same blend `sample_height` makes, so the blades stand on the terrain's surface ([ADR 0098](https://github.com/chrischaps/Flint/blob/main/docs/adr/0098-grass-stands-on-blended-heights.md)).
-2. A **render pass** draws one shared blade mesh per instance. The vertex shader sways blades by a time-driven wind term (on the wall clock, or the wooze field's with `grass.wooze`) and pushes them away from up to eight entity positions within `bend_radius`; the fragment shader blends `color_base` to `color_tip` along the blade, mixes in `color_dry`, and shades with the same lighting levers and PCSS shadows as other geometry. The player feeds the camera position as the bend entity.
-3. The **shadow pass** renders the instances into the nearest two cascades, so grass darkens the ground under it.
+1. A **compute pass** walks the cells within `max_distance` of the camera on a grid whose spacing is `1 / sqrt(density)`, samples the splat map's `density_layer` at each cell and skips cells under `density_threshold`. Past `lod_distance` it keeps a share of the cells that falls as one over the distance, chosen evenly (every other cell each way for a quarter, never at random), and draws each tuft left as much wider, so the cover holds and a blade keeps the width on screen it had at `lod_distance`. From `fade_start` to `max_distance` a tuft's height runs down to nothing. It writes a 32-byte tuft (its root on the heightmap, rotation, height, width, how dry it is, its tone and the ground's slope under it) into a storage buffer, in grid order, so the buffer is the same every run (a count, a scan and a write; see [Grass on Any Ground](grass-ground.md)). A root takes the heightmap's bilinear blend at its spot, the same blend `sample_height` makes, so the grass stands on the terrain's surface ([ADR 0098](https://github.com/chrischaps/Flint/blob/main/docs/adr/0098-grass-stands-on-blended-heights.md)).
+2. A **render pass** draws each tuft's blades from one shared mesh, every blade a strip of real triangles. The vertex shader stands each blade in its tuft and bends it as an arc: its own lean, the wind (gusts carried downwind on the wall clock, or the wooze field's with `grass.wooze`), and a push away from up to eight entity positions within `bend_radius`. A blade keeps its length however it is bent. The fragment shader runs `color_base` to `color_tip` up the blade, lays `color_dry` over the dry patches, and lights it as the ground is lit, with the scene's shadows.
+3. The **shadow pass** draws the tufts within `shadow_distance` of the camera into the nearest cascades, as fewer and simpler blades than the picture's, so grass darkens the ground under it for a tenth of what the picture costs. At `shadow_distance = 0` it casts none.
+
+Its cost is its triangles and the pixels it covers, so the keys that buy speed are `density`, `blades`, `lod_distance` (nearer thins sooner), `max_distance` and `shadow_distance`. The design and its measurements are [ADR 0142](https://github.com/chrischaps/Flint/blob/main/docs/adr/0142-grass-is-tufts-of-blades-thinned-by-distance.md).
 
 The pipeline participates in MSAA when the player runs with `--msaa 4`, and grass appears in `flint render` snapshots at time zero, so the wind is frozen but the field is fully populated. `--time` sways it as the player would at that moment.
 
 The grass isn't tied to a terrain. A game with mesh ground gives it a density mask and a height instead: see [Grass on Any Ground](grass-ground.md).
 
-The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debug-panels.md)) exposes every field above live and can commit them back to the scene file, which is how the meadow demo's numbers were found.
+The **Grass Debug** panel (`F3` in the player, see [Debug Panels](../guides/debug-panels.md)) exposes every field above live, with a preset picker, and can commit what you changed back to the scene file (only the keys that differ from what the file already reads, a preset as its name), which is how the meadow demo's numbers were found.
 
 ### Changing the grass and the ground while the game runs
 
-A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: every `grass.*` key above, `texture_tile`, `metallic` and `roughness`.
+A script changes the terrain's grass and material the way it changes a light: with `set_field`, or eased over time with `tween`. The terrain package reads the fields again after every frame's scripts and hands the renderer what moved, so the next frame draws it. `terrain_live_fields()` lists them: `texture_tile`, `metallic` and `roughness`, and every `grass.*` key above when the game has the grass package.
 
 ```rust
 fn on_update() {
@@ -427,6 +636,8 @@ fn on_update() {
 }
 ```
 
+It gives the same answer in `flint-player`, `flint playtest` and `flint render --scripts`, so a capture draws a camera that follows the ground where the player draws it.
+
 This is useful for:
 
 - **NPC placement** --- keep characters on the ground
@@ -435,6 +646,46 @@ This is useful for:
 - **Vegetation scattering** --- place objects at correct heights
 
 The function uses bilinear interpolation on the heightmap data, matching the rendered surface exactly wherever the terrain entity's `transform.position` puts it: a terrain centred at `[-128, 0, -128]` answers for world (0, 0) with the height at the middle of its map, and one sunk to y = -51 answers 51 m lower. A point off the map reads the nearest edge's height. It returns 0.0 if no terrain is loaded.
+
+### The surface at a point: normal, slope and layers
+
+Three more functions say what the ground *is* there. A ski needs them for its edge angle and its snow, and a footstep for its sound:
+
+```rust
+fn on_update() {
+    let me = self_entity();
+    let pos = get_position(me);
+
+    let n = terrain_normal(pos.x, pos.z);       // #{x, y, z}, unit length, pointing up
+    let steep = terrain_slope(pos.x, pos.z);    // degrees from level
+    let under = terrain_surface(pos.x, pos.z);  // #{weights: [w0, w1, w2, w3], layer}
+
+    if under.layer == 3 && steep > 30.0 {
+        // ice on a steep pitch: the edges lose their bite
+    }
+}
+```
+
+- **`terrain_normal(x, z)`** is the normal the drawn mesh shades with: the vertex normals of the triangle the point lies in, blended as the GPU blends them, then normalized. Straight up (`#{x: 0, y: 1, z: 0}`) when no terrain is loaded.
+- **`terrain_slope(x, z)`** is the angle between that normal and straight up. It is 0 on level ground and 45 where the ground rises a metre every metre. It returns 0.0 when no terrain is loaded.
+- **`terrain_surface(x, z)`** gives the splat map's four layer weights there, red to alpha, as `weights`. Each weight is 0..1, and a painted or baked map's sum to about 1. They are bilinear between the map's texel centres, which is where the renderer samples them, and they hold at the edge's texels past the map. `layer` is the index of the heaviest weight, the first of a tie. A terrain with no splat map is all layer 0. With no terrain, the weights are all 0.0 and `layer` is -1.
+
+Like `terrain_height`, they give the same answers in `flint-player`, `flint playtest` and `flint render --scripts`, and they follow the terrain's transform. Off the map they read the nearest edge.
+
+A package asks the same thing from Rust, once a fixed step, in one call: the scene's ground is in the run's resources.
+
+```rust
+use flint_package::bind::SceneGround;
+
+fn fixed_update(&mut self, ctx: &mut FixedCtx) {
+    let Some(ground) = ctx.resources.get::<SceneGround>() else { return };
+    let p = ground.at(x, z);  // a GroundPoint
+    let (height, normal, weights) = (p.height, p.normal, p.weights);
+    let (slope, layer) = (p.slope_degrees(), p.layer());
+}
+```
+
+`SceneGround::height`, `normal` and `weights` answer one part each. The script functions are these same calls, so a script and a package read one surface.
 
 ## Rendering
 
@@ -457,11 +708,199 @@ flint render levels/island.scene.toml --debug-mode normals --output normals.png 
 
 Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
 
+### Distance LOD
+
+A mountain the player sees whole is mostly far away, and a far chunk drawn at every vertex spends triangles on bumps smaller than a pixel. Give the terrain a `lod_distance` and each chunk draws at one of three levels, picked from its distance to the camera:
+
+```toml
+[entities.mountain.terrain]
+spec = "mountain.terrain.toml"
+lod_distance = 160.0   # every vertex within 160 m, every second to 320 m, every fourth past that
+```
+
+The coarse levels take every second or fourth vertex of the same grid, with its own height and normal, so the light on a far slope stays the light of its full mesh. A level needs a `chunk_resolution` it divides: 64 gives all three, an odd number only the full one.
+
+**No seams.** Where a chunk drawn coarser meets a finer neighbour, the coarse edge runs straight between the vertices it keeps while the fine one follows every bump, and the two part. Each chunk hangs a *skirt* under every edge it shares with another chunk: a strip straight down from the edge, deep enough to close the widest slit any two levels can open there, shaded as the ground beside it. Wherever no slit opens, the skirt is under the ground and out of sight. The terrain's own border has none.
+
+**The shadows cast the level the camera sees.** The level is picked once for each camera, before the shadow cascades are drawn, so a slope's shadow comes from the same triangles as the slope. The quality key `lod_scale` multiplies the switch distances, as it does a model's levels: `--quality lod_scale=0.5` drops to the coarse levels sooner, `lod_scale=1000` draws every chunk in view whole.
+
+**The ground doesn't change.** Physics' heightfield, `terrain_height`, `terrain_normal` and the grass all read the full grid; only the drawing does.
+
+On a 2 km mountainside at 1 m texels (2049 x 2049 heights, 1,024 chunks, `lod_distance = 160`), seen whole from high on the slope at 1080p, the scene pass drew 0.53 million triangles where it drew 6.5 million, and the shadow cascades 1.6 million where they drew 19.6 million. On an integrated GPU the frame went from 22.6 ms to 12.9 ms; on a discrete one the GPU's share of it fell from 3.6 ms to 1.6 ms (Flint#1822).
+
+**The switch doesn't read at a skier's speed.** A chunk changes level in one frame, with no morph between, so the question is whether that frame shows. A camera skied down that mountainside at 25 m/s, 2 m over the ground, drawn at 1080p with `lod_distance = 160` and again with every chunk whole, never put a patch of the picture more than 8 levels (of 255) from the whole frame, in any frame: what differs is single pixels of texture shimmer on chunks past 320 m, and a far ridge line crawling by a pixel, which the whole run does too. The geometry says why: at 1 m texels, 99.9% of the vertices a coarse level skips lie within a pixel of where it draws the ground, at the distance it starts drawing. The Mountain's flight, from 14 m up, held the same down to `lod_distance = 40` (Flint#1861). A terrain at coarser texels, or with sharper bumps between them, can pop where these don't: `tests/fixtures/scenes/terrain/lod_pops.py` measures a run of yours against the same run drawn whole.
+
+**A chunk keeps its level until the camera is clear of the switch.** The level the camera last drew a chunk at holds it 1/16 of `lod_distance` past each switch (10 m at 160), out and back, so a camera rocking on a switch distance doesn't flip a chunk between two levels frame to frame. A still picture has no last frame, and draws the switches where they are.
+
+Look at the levels with the wireframe view (`--debug-mode wireframe`), where the coarse chunks' wider triangles show.
+
+## A Range in Tiles
+
+A recipe makes one terrain, and one terrain is one heightmap: 2049 x 2049 is 2 km at 1 m texels. A mountain range bigger than that is several terrains side by side, and where two meet, nothing may notice the border: not the light, not the snow, not a ski (Flint#1888).
+
+A recipe says it is a range by how many tiles it is cut in, a side. Its `[geometry]` is the whole range's; each tile is a terrain entity that names the recipe and its place in it:
+
+```toml
+# range.terrain.toml: 4 km of mountains, cut 2 x 2 into 2048 m tiles
+[geometry]
+width = 4096.0
+depth = 4096.0
+height_scale = 900.0
+resolution = 1025      # 4 m texels; resolution - 1 must divide by tiles
+chunk_resolution = 32
+tiles = 2
+```
+
+```toml
+# Every tile names the same transform: the range's first corner
+[entities.range_sw]
+archetype = "terrain"
+[entities.range_sw.transform]
+position = [-2048, 0, -2048]
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]           # [column along x, row along z]
+
+[entities.range_se]
+archetype = "terrain"
+[entities.range_se.transform]
+position = [-2048, 0, -2048]
+[entities.range_se.terrain]
+spec = "range.terrain.toml"
+tile = [1, 0]
+# ...and [0, 1], [1, 1]
+```
+
+![Four terrain tiles meeting at the middle of the frame, ridges and shadows running across both borders](../images/terrain-range.jpg)
+
+*The terrain package's golden `terrain-range-above`: four tiles of one recipe, their shared corner in the middle of the frame. Rendered against the same recipe drawn whole as one terrain, 103 pixels of a 1280 x 720 frame differ by more than two levels of 255: single pixels, each alone, on the borders where they cross the far ridges, and only with distance LOD on. The depth there is the whole range's to the bit, so it is shading, not a gap (Flint#1922). From a skier's height no pixel differs by more than one level.*
+
+**The range is baked whole, then cut.** The recipe bakes once, as a recipe of one terrain would (through the same cache), so its falloffs, its erosion and its splat rules see the whole range: water that runs across a border carries its sediment with it, and a falloff's island is the range's island. Each tile is then its share of the bake:
+
+- **Heights:** `(resolution - 1) / tiles + 1` samples a side. A border's samples belong to both tiles, so the two stand at the same height along it, and their colliders meet edge to edge.
+- **Normals:** each tile keeps a ring of its neighbours' samples just past its edge, and its border vertices take their normal from both sides, so the two tiles shade the border alike, to the bit.
+- **Snow:** each tile reads the window of the range's splat map it covers, with a texel or two of its neighbours' past the edge, so the blend runs on over the border.
+- **Levels of detail:** with `lod_distance`, a chunk on a border with another tile hangs its skirts there too, so either side may draw any level.
+- **What grows on it:** a recipe's `[[scatter]]` is placed over the whole range and each tile spawns what stands on its own area, so no tree stands twice on a seam and none is missing from one.
+
+A tile stands where its entity's transform puts the range's corner, plus its column's widths and its row's depths. A recipe with `tiles` named by a terrain with no `tile` draws the whole range as one terrain. A tile takes no `heightmap` or `splat_map` of its own (it is cut from its recipe), and `flint check` names a tile outside its range or a resolution that can't be cut.
+
+**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
+
+**Not yet:** grass, one field a scene, grows on the first tile.
+
+## Tiles That Stream
+
+A range's tiles can't all be in memory at once: at 1 m texels a 2048 m tile is about 4.2 million heights, plus its splat map, its collider and its forest. A skier crossing into the next valley should find it already there, and the frame should never stall while it comes (Flint#1889).
+
+A tile streams when it says how near the camera must be:
+
+```toml
+[entities.range_sw.terrain]
+spec = "range.terrain.toml"
+tile = [0, 0]
+load_radius = 1200.0     # in while the camera is within 1200 m of the ground it covers
+# unload_radius = 1500.0 # out past this; 1.25 times load_radius when left out
+```
+
+The distance is to the nearest point of the ground the tile covers, measured flat. Between the two radii a tile stays as it is, so a camera that wanders along the edge doesn't load and drop it every frame.
+
+**What happens as the camera moves.** The scene's load builds only the streamed tiles near where the camera starts. As the camera nears another, its work goes to a thread of its own, one tile at a time: the recipe's bake (from the bake cache, which the first tile filled), the tile cut from it, its chunks and their levels of detail, its ground and what its scatter rules place. Its collider's shape is made there too. The frame then puts its ground in (the collider, `terrain_height` and the other `terrain_*` calls), and from the next frame uploads the rest in slices of half a millisecond: its splat map a band of rows at a time, its chunks one by one. It draws from the frame its last chunk is up, whole, and its trees come 64 a frame after it. A tile past its unload radius goes the same way, one a frame: out of the renderer, off the ground, its trees despawned 64 a frame. What a tile no longer needs is freed on a thread of its own, slowly, since freeing tens of megabytes at once stalls every thread. Its layer textures stay, so the next tile that uses them decodes no image.
+
+The same steps as a loop, for one tile. The streamer runs at the frame's `PreScripts` stage ([A Frame, Start to Finish](../architecture/frame.md#the-stages-of-tick)), before the scripts and before physics' frame, so both see a tile's ground in the frame it goes in.
+
+```mermaid
+flowchart TB
+    o(["the tile is out<br/>its stand-in draws"]) -- "the camera comes within load_radius" --> w
+    w["on a worker thread, one tile at a time<br/>the bake from the cache, the tile cut from it,<br/>chunks and levels of detail, the ground,<br/>scatter placements, the collider's shape"]
+    w --> g["one frame<br/>the ground goes in:<br/>the collider, and what terrain_height reads"]
+    g --> u["the next frames, half a millisecond each<br/>the splat map in bands of rows,<br/>then the chunks one by one"]
+    u --> d["the last chunk is up<br/>the tile draws whole, its stand-in goes"]
+    d --> t["its trees spawn, 64 a frame"]
+    t --> i(["the tile is in"])
+    i -- "the camera passes unload_radius" --> l["it leaves, one tile a frame<br/>out of the renderer, off the ground,<br/>its trees despawned 64 a frame"]
+    l --> o
+    class w,g,t,l pkg
+    class u,d gpu
+```
+
+<p class="diagram-key"><span class="pkg">the terrain package</span><span class="gpu">GPU uploads and draws</span></p>
+
+**Two things don't wait.** The tile the camera stands on is finished in the frame it is needed: a cut to another valley costs one long frame, never a fall through missing ground. And a host that must be the same every run loads each tile in the frame it decides to: `flint render` and `flint capture` load every tile their camera needs before the first frame, and `flint playtest` (or any player run on `--frame-step`) streams in lockstep with its clock, so two runs write the same report byte for byte. On the web, where threads aren't assumed, the work runs in slices on the main thread instead.
+
+```bash
+flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine tiles, a camera across three of them
+```
+
+![A 6 km range from above: only the middle tile and the four beside it are drawn, a cross, the corner tiles left out](../images/terrain-stream-above.jpg)
+
+*Flint's streaming bench (`tests/fixtures/scenes/terrain/stream_bench.scene.toml`): nine 2048 m tiles that each stream in within 1,200 m of the camera. From above the middle of the range the camera is 1,024 m from the four side tiles and 1,448 m from the corners, so `flint render` builds five of the nine. No seam shows between them.*
+
+**What it costs.** On the bench, a camera flown across the range at 40 m/s (release, a discrete laptop GPU, vsync off), the frame's own time spent streaming was under 0.2 ms in 99 frames of 100, and 4.9 ms at worst, over a pass with twelve tiles coming and going. The frame's median was 5.9 ms with streaming, against 16.6 ms with all nine tiles drawn at once.
+
+**A tile that isn't in still stands (Flint#1893).** A range is in view from anywhere on it, out to its far edge kilometres off, so every tile that streams keeps a *stand-in* from the scene's load on: the tile as one mesh at its coarsest level of detail (every fourth vertex of a 64-quad chunk, each with the position, normal and uv the tile's own chunk gives it), a skirt hung round its edge, with the tile's own material. It draws, and casts its shadow, whenever the tile isn't in, and goes the frame the tile's chunks are all up. A tile past twice its `lod_distance` draws exactly those triangles, so with a load radius past that (the Range example's 600 m against 320) nothing of the shape changes as a tile comes or goes. The trees a tile's `[[scatter]]` places are handed to the [impostors](#trees-past-a-distance) at the load too, every tile's, so the far forest stands on the stand-ins: a tile that streams in spawns its trees' meshes, which fade in near the camera over cards already there, and one that streams out leaves its cards. A [far ring](#a-far-ring) stands round the whole range, the tiles not in as well, stitched to their border. On the bench the eight stand-ins (and their trees) are made in 90 ms at the load from the bake cache, about 450 ms with the Range example's 66,000 trees to place.
+
+**Not yet:** grass grows on the first tile the scene's load built. Saving a far ring's recipe while the game runs doesn't rebake it (Flint#1945), and a tile's stand-in keeps the recipe it was loaded with.
+
+## A Far Ring
+
+Ridges that stop at the edge of the map make the world feel small. Past the ground a player can reach, a far ring is the rest of the range: mountains out to the horizon, seen and never touched, drawn at the cost of one draw (Flint#1890).
+
+A far ring is a terrain with a recipe of its own, wider and coarser than the ground (16 to 32 m texels are plenty), and one key:
+
+```toml
+# The Mountain's far ring: 32 km of peaks round its 2 km slope
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-16000, -150, -16000]   # centred on the playable ground
+[entities.peaks.terrain]
+spec = "peaks.terrain.toml"         # 2049 x 2049 over 32 km: 15.6 m texels
+far = true
+far_blend = 1000.0                  # metres to rise from the ground's border to its own heights
+lod_distance = 2000.0               # here, measured from the playable ground
+```
+
+![From the top of the Mountain, its forest below and a valley running on down the fall line to a snowy range on the horizon](../images/terrain-far-ring.jpg)
+
+*The terrain package's golden `terrain-far-ring`, from the Mountain example's headwall. Everything past the forest's edge is the far ring: one draw.*
+
+**It is only seen.** It has no collider and isn't part of the scene's ground: `terrain_height` and the other ground calls, grass, physics and the playtest's ground never see it. It places none of its recipe's `[[scatter]]` and casts no shadow (it lies past the last cascade). Its colour comes from its recipe's splat rules and layers, as any terrain's does, and the scene's fog fades it into the sky with distance.
+
+**One mesh, coarser with distance.** The ring is cut into chunks of its `chunk_resolution`, and each chunk takes one step through its samples for good, by how far it lies from the playable ground: every sample within `lod_distance`, every second out to twice that, every fourth to four times, every eighth past. A cell then covers about the same share of the screen near and far. Where two steps meet, each side hangs a skirt as deep as the slit can open. The player never leaves the playable ground, so the steps are fixed when the scene loads, and the whole ring is one mesh: the Mountain's is 628,536 triangles, 7% of what its 2049 x 2049 grid makes whole, built in about 90 ms at the load.
+
+**A hole where the ground is.** The ring leaves out every cell over the other terrains of the scene (the box around them all, a streamed range's tiles not yet in among them), so the two never draw over each other and nothing fights in depth. A strip stitches the ring's inner edge to the ground's own border vertices, at their heights, so the two surfaces meet along one line with no slit.
+
+**Its heights lean on the border.** At the ground's border the ring takes the border's height, and it rises (or falls) to its recipe's heights over `far_blend` metres. What it leans on is the border's height averaged along it over as far as the point is from it, so the ground's ridges run on into the ring and soften, rather than every bump of the edge drawing a streak out across the valley. Shape the recipe as the land past the ground should lie: the Mountain's presses a valley down its fall line out of ridged noise, and lays a high range across the valley's end, 9 to 17 km from the top.
+
+**What it costs.** From the Mountain's headwall at 1080p, the ring adds 0.25 ms of GPU time a frame on a laptop RTX 5070: 0.20 in the scene pass and 0.03 in SSAO. Out there SSAO finds nothing (its half-metre radius is a third of a pixel at 2 km) but would still run its whole kernel on every pixel the ring puts where the sky was: 0.8 ms more, and the ring 1.06 ms in all. So the scene stops it at 2 km with `[post_process] ssao_max_distance = 2000`, past which a pixel is treated as the sky's. Set it in any scene with a far ring, and the camera's `far` past the ring's edge.
+
+## An Example: The Mountain
+
+The package ships an example, [`packages/terrain/examples/mountain/`](https://github.com/chrischaps/Flint/tree/main/packages/terrain/examples/mountain): one 2 km slope with everything on this page at once, and the regression test for all of it (Flint#1826), with a [far ring](#a-far-ring) of peaks round it (`peaks.terrain.toml`, Flint#1890). From the top down: a granite headwall over a bowl, an open apron below it, a glade on a bench, and a forest of about 2,300 pines, on four layers (powder with wind ripples, crust carved into sastrugi, ice, and the rock triplanar) with `lod_distance = 160`.
+
+![The Mountain from the top: the bowl and its apron sweeping down to the glade, the forest below it](../images/terrain-mountain.jpg)
+
+*The terrain package's golden `terrain-mountain`. Nothing in the scene names a tree.*
+
+The recipe's shape is a stack of `gradient` falloffs, each one section of the fall line, added together. A falloff's `curve` shapes its rise: under 1 the rise starts at once, which stands the apron up off the glade in about 50 m, and over 1 it steepens toward the top, which turns the bowl up into the headwall. Keep the profile concave from the top to where you want the player to look: a slope that steepens on the way down hides what's below its lip from anyone above it.
+
+The forest keeps to ground that is neither flat nor steep (`slope_min = 0.17`, `slope_max = 0.55`) and below a treeline (`height_max = 0.17`, fading over the top 40% of the band), so the glade's bench and the apron above it stay open with no rule naming either.
+
+```bash
+flint play packages/terrain/examples/mountain/mountain.scene.toml       # a camera flight down it, on a loop
+flint playtest packages/terrain/examples/mountain/mountain.scene.toml \
+  --input-script packages/terrain/examples/mountain/playtests/roll.input --timeout 150
+flint examples --dir packages/terrain/examples --check
+```
+
+The playtest lets a 3 m ball go on the apron and waits for it to reach the glade (at 32.4 s) and for a trunk to stop it (at 66.6 s, 75 m into the forest); two runs write the same report byte for byte, and CI plays it. The flight is what the frame time is measured on: at 1080p and the default quality, the frame's median was 14.8 ms on a discrete laptop GPU and 17.2 ms on an integrated one, both bound by the CPU, most of which is the renderer's per-tree work each frame (Flint#1831). The pines themselves draw as one instanced batch, about 270 draw calls a frame for the whole scene.
+
 ## Scene Transitions
 
 Terrain is fully cleared and reloaded during [scene transitions](scripting.md). When `load_scene()` is called:
 
-1. Current terrain draw calls and physics collider are removed
+1. Current terrains' draw calls and physics colliders are removed
 2. New scene is loaded
 3. New terrain (if any) is generated, uploaded to GPU, and registered with physics
 4. `terrain_height()` reads the new heightmap
@@ -471,8 +910,9 @@ Terrain is fully cleared and reloaded during [scene transitions](scripting.md). 
 Terrain is the `terrain` package (`packages/terrain/`), its one crate `flint-terrain`. The engine names no terrain code: the package registers its parts, and the plain data on either side is the kernel's.
 
 - **`flint-terrain`** --- the package's crate. With no feature it is pure data (no GPU dependency): heightmap reading, the spec format and its bake, chunked mesh geometry (positions, normals, UVs, indices). Its `render` part builds a scene's terrain into the renderer; its `player` part registers that as a *scene binder*, which every host runs right after binding a scene (the player, the scene viewer and `flint render`), a *ground reader*, which makes the same ground with no GPU for a host that binds no renderer (`flint playtest` without `--render`), and the `terrain` script module; its `cli` part is the terrain editor.
-- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the grass settings (`GrassConfig`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
-- **`flint-render`** --- `TerrainPipeline` and `terrain_shader.wgsl`. Assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738). `GrassPipeline` with `grass_compute.wgsl` and `grass_render.wgsl` owns the grass layer; `flint-terrain` only holds its `GrassConfig`.
+- **`flint-geometry`** --- the kernel's plain data: the chunk mesh (`TerrainChunk`), the height grid and `GroundField`, and the `SceneGround` the binder hands back to the host.
+- **`flint-render`** --- the render-feature seam the terrain's pipeline and `terrain_shader.wgsl` draw through. The package's `render` part assembles GPU vertex buffers from terrain data and handles splat-map texture blending; its lighting is the meshes' own (`direct_light.wgsl`, #738).
+- **The grass package** (`flint-grass`) --- the grass on a terrain, its part *with* terrain: its settings (`GrassConfig`), its pipelines, the terrain component's `grass.*` fields (a schema part the project reads only when it has both packages) and the recipe's `[grass]`, which the terrain carries without reading. A game with `grass = false` draws its terrain bare, and `flint check` names any `grass.*` key it still writes.
 - **`flint-physics`** --- `register_static_heightfield()` takes the ground's grid (the chunks' vertices as one grid) for collision; the player registers it from the `SceneGround`, so physics reads no terrain files and the terrain names no physics crate. A rebaked recipe hands physics the kernel's `Surfaces` again, and physics makes that entity's heightfield anew.
 - **`terrain_height(x, z)`** --- the package's `terrain` script module, which reads the ground the player kept for the scene.
 - **`flint-procgen`** --- `terrain_v1`, which `flint gen x.terrain.toml` runs, is the procgen package's part *with* terrain: a game that lists both has it.
@@ -481,13 +921,15 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 ## Limitations
 
-- **One terrain per scene** --- currently only the first terrain entity is loaded
-- **No mesh LOD** --- all chunks render at full resolution regardless of distance (chunks outside the camera frustum are culled; grass thins with distance)
+- **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with (every tile of a streamed range, in or not), and saving its recipe while the game runs doesn't rebake it (Flint#1945)
+- **A body needs its tile in** --- physics stands a body only on ground that is in, which is ground within a tile's load radius of the camera: a dynamic body the camera leaves behind falls through once its tile streams out (Flint#1975)
+- **One grass field a scene** --- of several terrains, grass grows on the first
+- **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
-- **Fixed PBR parameters** --- metallic and roughness are uniform across the entire terrain surface
+- **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 
-See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features: chunk LOD, per-layer normal maps, triplanar mapping, several terrains a scene, and more.
+See the [Terrain Roadmap](https://github.com/chrischaps/Flint/blob/main/docs/TERRAIN_ROADMAP.md) for planned features.
 
 ## Further Reading
 

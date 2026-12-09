@@ -1,0 +1,76 @@
+# The reality package's goldens with the rig (#1971, ADR 0143): the five
+# styles' cases and the tear's that draw one, which were the rig's list's
+# (the kernel's stylize list's before #1811), their goldens moved byte for
+# byte. A case is the package's when it draws a reality style, by a scene's
+# table, its own `--style matrix`.., or the deprecated `--render-mode`
+# (the manifest's `[provides] flags`, `golden_lists::arg_uses`), so a build
+# without the package skips it.
+#
+# Their scenes, the props benches, draw the skinned YBot too, which is the
+# rig's, so the list runs only in a build with both.
+#
+#   cargo run --bin flint -- goldens packages/reality/goldens/reality-with-rig.goldens.toml
+
+[suite]
+name = "reality-with-rig"
+package = "reality"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+
+# A tear with no scale given (#395): `tear_scale` defaults to 3 (#746 named
+# it), and a scale of 0 or less still draws as 3, so a partial tear tears in
+# patches. Before #395 the scale sat at ~0, the fbm was one value over the
+# whole screen, and a mix of 0.55 tore nothing at all
+[[case]]
+name = "tear-default-params"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "matrix:blend_source=tear", "--set", "post.tear=0.55", "--set", "post.tear_scale=0"]
+matches = ["--no-grid", "--style", "matrix:blend_source=tear", "--set", "post.tear=0.55"]
+
+# The reality styles (#746): render modes 1-5 of the composite until then,
+# each a display style with named params now. Whole frame, on the plain bench
+[[case]]
+name = "reality-matrix"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "matrix"]
+
+[[case]]
+name = "reality-blood"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "blood"]
+
+[[case]]
+name = "reality-drunk"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "drunk:blend=0.8", "--style-time", "2"]
+
+[[case]]
+name = "reality-tron"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "tron"]
+
+[[case]]
+name = "reality-underwater"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "underwater:depth=0.4,churn=0.3,daylight=1"]
+
+# Tron through an iris tear, the other shape
+[[case]]
+name = "reality-tron-iris"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "tron:blend_source=tear", "--set", "post.tear=0.45", "--set", "post.tear_iris=true"]
+
+# Its cases that draw ASCII (#1982) are the list
+# packages/ascii/goldens/ascii-with-reality-rig.goldens.toml

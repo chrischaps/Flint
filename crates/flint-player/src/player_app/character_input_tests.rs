@@ -271,3 +271,99 @@ fn a_scene_nobody_walks_has_no_player_and_leaves_the_cursor_free() {
         assert_eq!(app.camera.position, before);
     });
 }
+
+/// The room nobody walks, with `script` on a driver of its own and a door
+/// 1 m from `player`.
+fn driven(script: &str) -> MemorySource {
+    let mut files = without_a_player();
+    let room = ROOM.replace(
+        "[entities.player.character_controller]\nmove_speed = 5.0\n",
+        "[entities.door.transform]\nposition = [0.0, 1.0, 1.0]\n\
+         [entities.door.interactable]\nrange = 2.0\n\n\
+         [entities.driver.script]\nsource = \"driver.rhai\"\n",
+    );
+    files.insert("game/scenes/room.scene.toml", room.as_str());
+    files.insert("game/scripts/driver.rhai", script);
+    files
+}
+
+/// #1667: a script's own controller says who its player is in `on_init`,
+/// and the cursor and the controls line at the end of the entry read it,
+/// before the first frame, as they read physics' walker's.
+#[test]
+fn a_scripts_player_is_settled_at_the_entry_before_the_first_frame() {
+    const DRIVER: &str = r#"
+        fn on_init() {
+            set_player(get_entity("player"));
+            set_mouse_look(true);
+            let near = find_nearest_interactable();
+            persist_set("at_init", if near == () { "nobody" } else { entity_name(near.entity) });
+        }
+        fn on_update() { persist_set("later", player()); }
+    "#;
+    vfs::scoped(Arc::new(driven(DRIVER)), || {
+        let mut app = entered();
+        let player = app.core.world.get_id("player");
+        assert!(player.is_some());
+        let view = app.core.player_view().clone();
+        assert_eq!((view.player, view.mouse_look), (player, true));
+        assert_eq!(view.eye, None, "the camera stays the scene's");
+        assert!(app.is_cursor_captured(), "the entry caught the cursor");
+        let said = app.input_layers.said_controls.clone().unwrap_or_default();
+        assert!(said.contains("mouse look"), "{said}");
+        assert_eq!(
+            app.core.store.get("at_init").and_then(|v| v.as_str()),
+            Some("door"),
+            "on_init itself measures from it"
+        );
+        frame(&mut app);
+        frame(&mut app);
+        assert_eq!(app.core.player_view().player, player, "it stays said");
+        assert_eq!(
+            app.core.store.get("later").and_then(|v| v.as_integer()),
+            player.map(|id| id.raw() as i64)
+        );
+    });
+}
+
+/// A player said in `on_draw_ui`, after the frame's scripts, is the next
+/// frame's; `set_player(())` is none. What a scene's scripts said last goes
+/// with the scene.
+#[test]
+fn a_scripts_player_holds_until_it_says_another_or_the_scene_goes() {
+    const DRIVER: &str = r#"
+        fn on_draw_ui() {
+            let n = persist_get("say");
+            if n == "player" { set_player(get_entity("player")); }
+            if n == "none" { set_player(()); }
+        }
+        fn on_update() { persist_set("seen", player()); }
+    "#;
+    vfs::scoped(Arc::new(driven(DRIVER)), || {
+        let mut app = entered();
+        let player = app.core.world.get_id("player").unwrap();
+        let seen = |app: &PlayerApp| app.core.store.get("seen").and_then(|v| v.as_integer());
+        frame(&mut app);
+        assert_eq!(seen(&app), Some(-1));
+
+        // `on_draw_ui` runs after the frame's scripts: the next frame's
+        app.core.store.set("say", "player".into());
+        frame(&mut app);
+        assert_eq!(seen(&app), Some(-1));
+        frame(&mut app);
+        assert_eq!(app.core.player_view().player, Some(player));
+        assert_eq!(seen(&app), Some(player.raw() as i64));
+
+        // Said, and the scene gone before a frame took it
+        app.core.store.set("say", "none".into());
+        frame(&mut app);
+        app.core.enter_player_view();
+        app.core.player_view_mut().player = Some(player);
+        app.core.settle_player();
+        assert_eq!(
+            app.core.player_view().player,
+            Some(player),
+            "the old scene's last word isn't the new scene's"
+        );
+    });
+}

@@ -1,0 +1,21 @@
+# A scene's own mixer buses (#2078, ADR 0144): `flint.toml`'s `[audio.buses]`
+# table, in the scene, over the project's for as long as the scene is loaded.
+# Its own buses go with it, and what it changed of a bus the project has (the
+# built-in sfx and music included) goes back to what it was. `flint_audio`'s
+# `Buses::with_scene` reads it and checks every key, which `flint check` asks.
+#
+#   [audio.buses.world]
+#
+#   [audio.buses.bells]
+#   parent = "world"
+#
+#   [audio.buses.signal]
+#
+#   [audio.buses.music]
+#   duck = { under = "signal", by_db = -12 }
+
+[table.audio]
+description = "A scene's [audio] table: its own mixer buses, over the project's while it is loaded."
+
+[table.audio.fields]
+buses = { type = "table", description = "[audio.buses.<name>]: one bus each, as flint.toml's. parent (another bus, or master for the main track: the default), volume (where it starts, linear; 1), lowpass (its own cutoff in Hz, 10 to 20000; open), duck ({ under, by_db, attack, release }: dips while anything plays on that bus), reverb ({ mix, feedback, damping }) and echo ({ time, feedback, mix }). A bus the project has takes the volume, lowpass, duck, reverb and echo written here and keeps its parent" }

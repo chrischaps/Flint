@@ -28,7 +28,7 @@
 
 use super::*;
 use flint_render::frame_capture::{AssetDescription, FrameDescription};
-use flint_render::frame_replay::{OwnedFrameInputs, ReplayInputs, ReplayParticles};
+use flint_render::frame_replay::{OwnedFrameInputs, ReplayInputs};
 use std::path::PathBuf;
 
 /// What a replay leaves out of the frame, by name (#1089).
@@ -145,7 +145,6 @@ pub struct ReplayHost {
     ctx: HeadlessContext,
     stage: Stage,
     inputs: OwnedFrameInputs,
-    particles: ReplayParticles,
     /// The drawn config and quality as captured.
     config: flint_render::PostProcessConfig,
     quality: flint_render::QualitySettings,
@@ -216,7 +215,7 @@ impl ReplayHost {
                     .unwrap_or("an older writer"),
             );
         };
-        let inputs: ReplayInputs = serde_json::from_slice(&read(dir, "replay/inputs.json")?)
+        let mut inputs: ReplayInputs = serde_json::from_slice(&read(dir, "replay/inputs.json")?)
             .context("replay/inputs.json")?;
         if inputs.version > 1 {
             anyhow::bail!(
@@ -238,9 +237,16 @@ impl ReplayHost {
             &dir.join("replay"),
             &inputs.renderer.style_history,
         );
-        let particle_bytes = read(dir, "replay/particles.bin")?;
+        // Each render feature's files, by the names its section gave, or a
+        // capture's from before sections (#1738: particles' `particles.bin`)
+        let feature_files_missing = flint_render::frame_replay::read_feature_files(
+            &dir.join("replay"),
+            &replay.files,
+            &mut inputs,
+        );
 
         let mut notes = history_missing;
+        notes.extend(feature_files_missing);
         let recorded = description.scene.as_ref().map(|s| s.path.clone());
         let scene_path = match (scene, &recorded) {
             (Some(path), _) => path.to_path_buf(),
@@ -335,7 +341,10 @@ impl ReplayHost {
         // Every pipeline's description kept from here, so the overdraw
         // view can make its twins (#1203); a replay builds a bounded set
         flint_render::pipeline_twins::keep(true);
-        let binding = flint_render::SceneBinding::for_scene(&scene_path);
+        let binding = flint_render::SceneBinding::over(
+            flint_core::project::AssetScope::for_scene(&scene_path),
+            &crate::base_styles_for(Some(&scene_path)),
+        );
         for message in binding.style_messages() {
             notes.push(format!("style: {message}"));
         }
@@ -373,9 +382,10 @@ impl ReplayHost {
                 .context("replay/world.toml")?;
         notes.extend(lay_world(stage.game.world_mut(), &captured));
 
-        // The particles' textures, when the frame drew any
-        let particles = ReplayParticles::read(&particle_bytes, &inputs.particles);
-        if inputs.frame.particles {
+        // The particles' textures, when the frame drew any: a capture's from
+        // before #1738 says so, and any later with a feature's section may
+        // be particles' (their feature makes them again from it below)
+        if inputs.frame.particles || !inputs.frame.features.is_empty() {
             load_particles(
                 &stage.project,
                 &scene_text,
@@ -400,14 +410,22 @@ impl ReplayHost {
         {
             stage.renderer.set_debug_mode(mode);
         }
-        let owned = inputs.frame.owned(world);
+        // The core's fields, and each render feature's input from its
+        // section (#1737); a section this build has no feature for is said
+        let owned = stage.renderer.replay_inputs(&inputs, world);
         for name in &owned.unknown {
             notes.push(format!(
                 "the frame's inputs name {name:?}, which the replay's world has no entity of"
             ));
         }
+        notes.extend(owned.notes.iter().cloned());
 
-        let mut quality = flint_render::QualitySettings::default();
+        // Over the replay's own feature keys (#1783), so a captured
+        // `<package>.<key>` reads back where this build has the feature
+        let mut quality = flint_render::QualitySettings {
+            features: stage.renderer.quality().features.clone(),
+            ..Default::default()
+        };
         for e in quality.apply_str(&quality_text.join(",")) {
             notes.push(format!("quality: {e}"));
         }
@@ -440,7 +458,6 @@ impl ReplayHost {
             ctx,
             stage,
             inputs: owned,
-            particles,
             config,
             quality,
             scene: scene_text,
@@ -460,7 +477,7 @@ impl ReplayHost {
     pub fn draw(&mut self, controls: &Controls, out: &Path) -> Result<Drawn> {
         let mut refused = Vec::new();
         let mut config = self.config.clone();
-        let mut quality = self.quality;
+        let mut quality = self.quality.clone();
         for pass in &controls.skip {
             if !switch_off(pass, &mut config, &mut quality) {
                 refused.push(format!("the {pass} pass can't be switched off"));
@@ -648,9 +665,6 @@ impl ReplayHost {
             ..self.inputs.inputs()
         };
         renderer.prepare(&ctx.device, &ctx.queue, world, &inputs);
-        if self.inputs.state.particles {
-            renderer.update_particles(&ctx.device, &ctx.queue, &self.particles.draws());
-        }
         renderer.render_frame_to(
             &ctx.device,
             &ctx.queue,

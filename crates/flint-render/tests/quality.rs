@@ -117,13 +117,21 @@ fn spawn(world: &mut FlintWorld, name: &str, mesh: &str) {
 /// A ground and a slab floating over it, so the slab's shadow and edges
 /// are in the frame.
 fn scene(gpu: &Gpu) -> (SceneRenderer, FlintWorld) {
+    // Particles draw through the particles package's render feature
+    // (#1738), as every host's renderer does
     let mut renderer = SceneRenderer::new_headless(
         gpu.device,
         gpu.queue,
         FORMAT,
         SIZE,
         SIZE,
-        RendererConfig::default(),
+        RendererConfig {
+            features: vec![
+                Box::new(flint_particles::render::ParticlesFeature::new()),
+                Box::new(flint_rig::render::RigFeature::new()),
+            ],
+            ..Default::default()
+        },
     );
     let mut world = FlintWorld::new();
     for (name, (vertices, indices)) in [
@@ -159,26 +167,19 @@ impl Gpu {
         extras: &Extras,
     ) -> Vec<u8> {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        renderer.prepare(
-            self.device,
-            self.queue,
-            world,
-            &flint_render::FrameInputs {
-                shallow_wooze: &extras.shallow,
-                ..Default::default()
-            },
-        );
+        let particles = flint_particles::ParticleFrame::of(&[flint_particles::ParticleDraw {
+            instances: &extras.particles,
+            blend_mode: flint_particles::ParticleBlendMode::Additive,
+            ..Default::default()
+        }]);
+        let mut inputs = flint_render::FrameInputs {
+            shallow_wooze: &extras.shallow,
+            ..Default::default()
+        };
         if !extras.particles.is_empty() {
-            renderer.update_particles(
-                self.device,
-                self.queue,
-                &[flint_render::ParticleDraw {
-                    instances: &extras.particles,
-                    blend_mode: flint_render::ParticleBlendMode::Additive,
-                    ..Default::default()
-                }],
-            );
+            inputs.features.give(&particles);
         }
+        renderer.prepare(self.device, self.queue, world, &inputs);
         renderer.render_to(
             self.device,
             self.queue,
@@ -265,45 +266,48 @@ fn toggling_every_setting_brings_the_frame_back() {
 
     let d = QualitySettings::default();
     let settings = [
-        QualitySettings { msaa: 4, ..d },
+        QualitySettings {
+            msaa: 4,
+            ..d.clone()
+        },
         QualitySettings {
             render_scale: 0.5,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             msaa: 4,
             render_scale: 0.75,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             shadows: false,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             shadow_cascades: 1,
             shadow_resolution: 512,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             shadow_cascades: 2,
             shadow_distance: 40.0,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             post_process: false,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             post_process: false,
             msaa: 4,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             bloom: false,
             ssao: false,
             fog: false,
             volumetric: false,
-            ..d
+            ..d.clone()
         },
         QualitySettings {
             render_scale: 0.6,
@@ -312,7 +316,7 @@ fn toggling_every_setting_brings_the_frame_back() {
             shadow_resolution: 1024,
             ssao_samples: 16,
             bloom: false,
-            ..d
+            ..d.clone()
         },
     ];
     // Round and round, a frame at each, as a menu or an auto-tuner would.
@@ -359,27 +363,30 @@ fn each_setting_changes_what_is_drawn() {
         renderer.set_quality(gpu.device, &q);
         gpu.frame(&mut renderer, &world)
     };
-    let msaa = at(QualitySettings { msaa: 4, ..d });
+    let msaa = at(QualitySettings {
+        msaa: 4,
+        ..d.clone()
+    });
     let half = at(QualitySettings {
         render_scale: 0.5,
-        ..d
+        ..d.clone()
     });
     let unshadowed = at(QualitySettings {
         shadows: false,
-        ..d
+        ..d.clone()
     });
     let one_cascade = at(QualitySettings {
         shadow_cascades: 1,
-        ..d
+        ..d.clone()
     });
     let two_cascades = at(QualitySettings {
         shadow_cascades: 2,
-        ..d
+        ..d.clone()
     });
     let one_near = at(QualitySettings {
         shadow_cascades: 1,
         shadow_distance: 40.0,
-        ..d
+        ..d.clone()
     });
 
     let edges = differing(&base, &msaa, 8);
@@ -513,7 +520,7 @@ fn the_distance_levers_are_quality_keys() {
     let far = QualitySettings {
         draw_distance_scale: 10.0,
         lod_scale: 0.5,
-        ..*renderer.quality()
+        ..renderer.quality().clone()
     };
     let applied = renderer.set_quality(gpu.device, &far);
     assert_eq!(
@@ -622,7 +629,7 @@ fn set_material(world: &mut FlintWorld, name: &str, keys: &[(&str, toml::Value)]
 #[derive(Default)]
 struct Extras {
     shallow: Vec<(flint_core::EntityId, flint_render::ShallowWoozeDraw)>,
-    particles: Vec<flint_render::ParticleInstance>,
+    particles: Vec<flint_particles::ParticleInstance>,
 }
 
 fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
@@ -653,19 +660,23 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
     );
 
     for name in ["prop", "woozy_figure"] {
-        renderer.load_skinned_model(gpu.device, gpu.queue, name, &skinned_square(name, 0.7, 2.5));
+        renderer.load_feature_model(gpu.device, gpu.queue, name, &skinned_square(name, 0.7, 2.5));
         spawn(&mut world, name, name);
     }
     let prop = world.get_id("prop").unwrap();
     let figure = world.get_id("woozy_figure").unwrap();
-    renderer.write_entity_bones(
+    // The rig package's render half holds the bones (#1744)
+    let rig = renderer
+        .feature_mut::<flint_rig::render::RigFeature>()
+        .expect("the rig's feature");
+    rig.write_entity_bones(
         gpu.device,
         gpu.queue,
         prop,
         0,
         &[translation(-2.0, 0.0, 0.0)],
     );
-    renderer.write_entity_echo_bones(
+    rig.write_entity_echo_bones(
         gpu.device,
         gpu.queue,
         prop,
@@ -674,15 +685,15 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
         0,
         &[translation(-2.5, 0.3, 0.5)],
     );
-    renderer.set_entity_echo_lighten(prop, true);
-    renderer.write_entity_bones(
+    rig.set_entity_echo_lighten(prop, true);
+    rig.write_entity_bones(
         gpu.device,
         gpu.queue,
         figure,
         0,
         &[translation(2.0, 0.0, 0.0)],
     );
-    renderer.set_entity_part_softness(figure, 0, 0.5);
+    rig.set_entity_part_softness(figure, 0, 0.5);
 
     let woozy = flint_render::ShallowWoozeDraw {
         amplitude: 0.3,
@@ -710,8 +721,8 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
         .set_component(sprite_id, "sprite", sprite.into())
         .unwrap();
 
-    let instances: Vec<flint_render::ParticleInstance> = (0..8)
-        .map(|i| flint_render::ParticleInstance {
+    let instances: Vec<flint_particles::ParticleInstance> = (0..8)
+        .map(|i| flint_particles::ParticleInstance {
             pos_size: [i as f32 * 0.4 - 1.6, 1.5, 2.5, 0.4],
             color: [1.0, 0.5, 0.2, 0.8],
             rotation_frame: [0.0, 0.0, 1.0, 1.0],
@@ -737,7 +748,10 @@ fn every_draw_kind(gpu: &Gpu) -> (SceneRenderer, FlintWorld, Extras) {
 fn msaa_switches_with_every_draw_kind_on_screen() {
     let gpu = gpu_or_skip!();
     let d = QualitySettings::default();
-    let four = QualitySettings { msaa: 4, ..d };
+    let four = QualitySettings {
+        msaa: 4,
+        ..d.clone()
+    };
     for built_first in [true, false] {
         let (mut renderer, world, extras) = every_draw_kind(&gpu);
         let base = if built_first {

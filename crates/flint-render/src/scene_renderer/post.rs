@@ -31,15 +31,21 @@ impl SceneRenderer {
         // display-stage targets are too, and they hold ASCII's per-cell
         // history (#277): keep them, and a step doesn't reset it. HDR-stage
         // targets in the set are remade at the new size on their next use.
+        // The stage's hand-offs are the chain's (#1912) and the styles'
+        // own textures the style frame's: both are kept so, and both go
+        // with a new surface size.
         let kept = same_surface
             .then(|| self.postprocess_resources.take())
             .flatten()
-            .map(|old| old.styles);
+            .map(|old| old.stage);
         let mut resources = PostProcessResources::new(device, w, h);
-        if let Some(styles) = kept {
-            resources.styles = styles;
+        if let Some(stage) = kept {
+            resources.stage = stage;
         }
         self.postprocess_resources = Some(resources);
+        if !same_surface {
+            self.style_frame.targets = Default::default();
+        }
         // Below the surface's size the scene keeps a depth buffer of its own
         // (#122); at scale 1 it draws into the caller's, as it always has.
         if (w, h) == (width, height) {
@@ -89,15 +95,33 @@ impl SceneRenderer {
         } else if std::mem::take(&mut self.mask_view_forced) {
             styles.set_enabled("mask_view", false);
         }
-        // The `edges` view (#349) is drawn by the ASCII style itself, so a
-        // scene without it gets it, at its defaults, for the view
+        // The `edges` view (#349) is drawn by the style that answers it
+        // (`StyleDescriptor::debug_view`: ASCII's, #1982), so a scene
+        // without it gets it, at its defaults, for the view. With no such
+        // style the view is unavailable, and says so once
+        let drawer = self
+            .styles
+            .debug_view(DebugMode::StyleEdges)
+            .map(|(d, _)| d.name);
         if self.debug_state.mode == DebugMode::StyleEdges {
-            if !styles.is_enabled("ascii") {
-                styles.set_enabled("ascii", true);
-                self.ascii_forced = true;
+            match drawer {
+                Some(name) => {
+                    if !styles.is_enabled(name) {
+                        styles.set_enabled(name, true);
+                        self.debug_view_forced = Some(name);
+                    }
+                }
+                None if !self.debug_view_missing_said => {
+                    self.debug_view_missing_said = true;
+                    tracing::warn!(
+                        "the `edges` debug view is drawn by a style, and none this scene can \
+                         see draws it: the frame is the plain scene"
+                    );
+                }
+                None => {}
             }
-        } else if std::mem::take(&mut self.ascii_forced) {
-            styles.set_enabled("ascii", false);
+        } else if let Some(name) = self.debug_view_forced.take() {
+            styles.set_enabled(name, false);
         }
     }
 
@@ -175,6 +199,35 @@ impl SceneRenderer {
         &self.authored_postprocess
     }
 
+    /// The auto exposure meter's state after the last frame submitted
+    /// (#1891): `None` before a frame metered. It waits on the GPU, so it
+    /// is for tests and tools, never a frame.
+    pub fn read_exposure(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<crate::auto_exposure::ExposureState> {
+        let state = &self.postprocess_resources.as_ref()?.exposure.get()?.state;
+        let size = std::mem::size_of::<crate::auto_exposure::ExposureState>() as u64;
+        let staging = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Auto Exposure Read-back"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Auto Exposure Read-back"),
+        });
+        encoder.copy_buffer_to_buffer(state, 0, &staging, 0, size);
+        queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        crate::wait_for_gpu(device).ok()?;
+        let read = *bytemuck::from_bytes::<crate::auto_exposure::ExposureState>(
+            &staging.slice(..).get_mapped_range().ok()?,
+        );
+        Some(read)
+    }
+
     /// The configuration drawn: [`post_process_config`](Self::post_process_config)
     /// with the quality settings' caps applied.
     pub fn effective_post_process_config(&self) -> &PostProcessConfig {
@@ -187,6 +240,24 @@ impl SceneRenderer {
         self.postprocess_config = crate::quality::mask_post_process(&config, &self.quality);
         self.authored_postprocess = config;
         self.post_config_generation = next_post_config_generation();
+    }
+
+    /// Tonemap for an HDR display (#1356): the composite's HDR variant with
+    /// `tone`'s curve, into a target of
+    /// [`hdr_output::STAGE_FORMAT`](crate::hdr_output::STAGE_FORMAT) (a
+    /// window presenting HDR: [`RenderContext::hdr_tone`](crate::RenderContext::hdr_tone)).
+    /// `None`, the default, is the SDR composite.
+    pub fn set_hdr_tone(&mut self, tone: Option<crate::HdrTone>) {
+        if let Some(post) = &mut self.postprocess_pipeline {
+            post.set_hdr_tone(tone);
+        }
+    }
+
+    /// The curve [`Self::set_hdr_tone`] set.
+    pub fn hdr_tone(&self) -> Option<crate::HdrTone> {
+        self.postprocess_pipeline
+            .as_ref()
+            .and_then(|p| p.hdr_tone())
     }
 
     /// A number that changes whenever [`effective_post_process_config`]
@@ -220,12 +291,19 @@ impl SceneRenderer {
     ///   leaves it as set.
     /// - `lod_scale`, `draw_distance_scale`: the distance levers, as
     ///   [`set_lod_settings`](Self::set_lod_settings) sets them (#1149).
+    /// - `features`: each render feature's quality keys (ADR 0141 section
+    ///   10, #1783), handed to its knob clamped to the knob's range when it
+    ///   differs from the value last applied. A key `quality` leaves out is
+    ///   kept as it is; the settings returned hold every key at its value.
     pub fn set_quality(
         &mut self,
         device: &wgpu::Device,
         quality: &crate::quality::QualitySettings,
     ) -> crate::quality::QualitySettings {
-        let q = quality.clamped();
+        let mut q = quality.clamped();
+        let held = std::mem::take(&mut self.quality.features);
+        self.apply_feature_quality(&held, &q.features);
+        q.features = self.feature_quality();
         self.set_render_scale(device, q.render_scale);
         self.set_msaa(device, q.msaa);
         if q.shadow_resolution != self.shadow_resolution() {
@@ -236,7 +314,7 @@ impl SceneRenderer {
             sp.set_cascades(q.shadow_cascades as usize);
             sp.set_distance(q.shadow_distance);
         }
-        self.quality = q;
+        self.quality = q.clone();
         self.postprocess_config = crate::quality::mask_post_process(&self.authored_postprocess, &q);
         self.post_config_generation = next_post_config_generation();
         q
@@ -302,11 +380,11 @@ impl SceneRenderer {
         every_draw: &[&str],
     ) -> Vec<&'static str> {
         flint_core::scope!("prepare_styles");
-        let Some(pp) = &mut self.postprocess_pipeline else {
+        let Some(pp) = &self.postprocess_pipeline else {
             return Vec::new();
         };
         let surface_format = pp.surface_format;
-        pp.styles.prepare_with(
+        self.style_frame.set.prepare_with(
             device,
             surface_format,
             config,
@@ -319,17 +397,12 @@ impl SceneRenderer {
     /// The styles [`prepare_styles`](Self::prepare_styles) has building
     /// that no frame has taken in yet, by name.
     pub fn styles_preparing(&self) -> Vec<&'static str> {
-        self.postprocess_pipeline
-            .as_ref()
-            .map(|pp| pp.styles.preparing())
-            .unwrap_or_default()
+        self.style_frame.set.preparing()
     }
 
     /// Whether style `name`'s passes are built (prepared or drawn).
     pub fn style_built(&self, name: &str) -> bool {
-        self.postprocess_pipeline
-            .as_ref()
-            .is_some_and(|pp| pp.styles.is_built(name))
+        self.style_frame.set.is_built(name)
     }
 
     /// Build the pipelines of every stylize pass the config switches on
@@ -343,12 +416,12 @@ impl SceneRenderer {
     /// shaders; a style that fails stays off and marks the device lost.
     pub fn ensure_style_resources(&mut self, device: &wgpu::Device) {
         flint_core::scope!("ensure_style_resources");
-        let Some(pp) = &mut self.postprocess_pipeline else {
+        let Some(pp) = &self.postprocess_pipeline else {
             return;
         };
         let surface_format = pp.surface_format;
         let mut failures = Vec::new();
-        for failed in pp.styles.ensure(
+        for failed in self.style_frame.set.ensure(
             device,
             surface_format,
             &self.postprocess_config,
@@ -359,7 +432,7 @@ impl SceneRenderer {
         }
         // A style built again from a changed shader file (#418) made new
         // buffers: the kept bind groups hold the old ones
-        if pp.styles.take_rebuilt() {
+        if self.style_frame.set.take_rebuilt() {
             if let Some(resources) = &self.postprocess_resources {
                 resources.binds.clear();
             }
@@ -422,9 +495,7 @@ impl SceneRenderer {
     /// fragment per cell and a copy to the CPU a frame, so it's off unless
     /// asked for. Does nothing without post-processing, where no style runs.
     pub fn set_style_text_capture(&mut self, on: bool) {
-        if let Some(pp) = &mut self.postprocess_pipeline {
-            pp.styles.set_text_capture(on);
-        }
+        self.style_frame.set.set_text_capture(on);
     }
 
     /// The character grid style `name` drew in the last frame rendered
@@ -435,31 +506,27 @@ impl SceneRenderer {
         device: &wgpu::Device,
         name: &str,
     ) -> Option<crate::stylize::GlyphText> {
-        self.postprocess_pipeline
-            .as_ref()?
-            .styles
-            .read_text(name, device)
+        self.style_frame.set.read_text(name, device)
+    }
+
+    /// The character grid the last frame drew, of the first style that
+    /// keeps one (`StyleDescriptor::keeps_text`, #1982) and drew it: what
+    /// `--ascii-text`, flip counts and look measures read, naming no style.
+    pub fn drawn_text(&self, device: &wgpu::Device) -> Option<crate::stylize::GlyphText> {
+        self.styles
+            .text_styles()
+            .find_map(|d| self.style_frame.set.read_text(d.name, device))
     }
 
     pub fn style_edge_runs(&self) -> u64 {
-        self.postprocess_pipeline
-            .as_ref()
-            .map_or(0, |pp| pp.styles.edge_runs())
+        self.style_frame.set.edge_runs()
     }
 
     /// How many times the framework's cross-fade (#396) has been drawn:
     /// once after each style it fades, on each frame some mask pixel is
     /// below a blend of 1.
     pub fn style_fade_runs(&self) -> u64 {
-        self.postprocess_pipeline
-            .as_ref()
-            .map_or(0, |pp| pp.styles.fade_runs())
-    }
-
-    /// The old name of [`ensure_style_resources`](Self::ensure_style_resources),
-    /// from when Kuwahara was the only style.
-    pub fn ensure_kuwahara_resources(&mut self, device: &wgpu::Device, _queue: &wgpu::Queue) {
-        self.ensure_style_resources(device);
+        self.style_frame.set.fade_runs()
     }
 
     /// Validate the configured MSAA sample count (ADR 0058): 1 or 4;
@@ -480,42 +547,46 @@ impl SceneRenderer {
     /// Forget what styles remember of earlier frames (ASCII's temporal
     /// stability, #277): call it when the picture stops following on from
     /// the last one, on a scene change or a camera cut. The next frame is
-    /// drawn as if it were the first.
+    /// drawn as if it were the first, auto exposure included: it meters
+    /// that frame and settles at once instead of adapting (#1891).
     pub fn reset_style_history(&mut self) {
-        self.style_history_epoch = self.style_history_epoch.wrapping_add(1);
+        self.style_frame.set.reset_history();
+        if let Some(resources) = &self.postprocess_resources {
+            resources.exposure_settle.ask();
+        }
     }
 
     /// The post time styles, grain and the tear read this frame: the
-    /// `ocean_time` clock wrapped as [`motion_hold::post_time`]
+    /// look clock wrapped as [`motion_hold::post_time`]
     /// (crate::motion_hold::post_time) does, held to the start of its tick
     /// under a whole-frame `[post_process] motion_hold` (#405).
     pub fn post_time(&self) -> f32 {
-        let time = crate::motion_hold::post_time(self.ocean_time);
+        let time = crate::motion_hold::post_time(self.look_clock);
         crate::motion_hold::held_time(time, self.postprocess_config.motion_hold)
     }
 
     /// The style chain's textures (#302): see
     /// [`StyleTargets::summary`](crate::stylize::StyleTargets::summary).
     pub fn style_target_summary(&self) -> crate::stylize::TargetSummary {
-        self.postprocess_resources
-            .as_ref()
-            .map(|r| {
-                r.styles.summary(
-                    self.surface_format,
-                    self.surface_size.0,
-                    self.surface_size.1,
-                )
-            })
-            .unwrap_or_default()
+        crate::post_targets::TargetSummary::of(
+            &self.style_target_entries(),
+            self.surface_format,
+            self.surface_size.0,
+            self.surface_size.1,
+        )
     }
 
     /// Each of the style chain's textures with its size and bytes (#412):
     /// the built-ins' and every user style's targets (`<style>.<target>`,
     /// `.a`/`.b` for a history pair), sorted by name.
     pub fn style_target_entries(&self) -> Vec<crate::stylize::TargetEntry> {
-        self.postprocess_resources
-            .as_ref()
-            .map(|r| r.styles.entries())
-            .unwrap_or_default()
+        // The stage's hand-offs are the chain's since #1912, the styles'
+        // own textures the style frame's: one listing, as before
+        let mut entries = self.style_frame.targets.entries();
+        if let Some(r) = &self.postprocess_resources {
+            entries.extend(r.stage.entries());
+        }
+        entries.sort_by(|a, b| a.name.cmp(b.name));
+        entries
     }
 }

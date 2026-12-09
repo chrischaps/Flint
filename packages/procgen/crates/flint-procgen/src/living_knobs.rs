@@ -17,10 +17,6 @@
 //! The boil's knobs aren't here: a species can't set them, being one pass over
 //! the whole frame.
 
-// What the wooze field samples: only with the field (#1516)
-#[cfg(feature = "living")]
-use flint_wooze::WoozeSample;
-
 use crate::scene_tables::{
     LivingDef, LivingEchoesDef, LivingSpeciesDef, LivingVarianceDef, WoozeKnobs, WoozePreset,
 };
@@ -315,7 +311,9 @@ macro_rules! living_take {
 }
 
 /// A knob's slot in each shape it's kept in: a preset, a scene's `[living]`, a
-/// species table (whose clock knobs are its own fields) and a wooze sample.
+/// species table (whose clock knobs are its own fields) and a preset's
+/// `[wooze]`. A wooze sample's is the living package's (#1659): it reads a
+/// sample as a `WoozeKnobs` with all four set.
 macro_rules! knob_slots {
     (get preset $p:expr, wooze . $f:ident) => {
         $p.wooze.$f.clone()
@@ -379,12 +377,6 @@ macro_rules! knob_slots {
         $w.$f
     };
     (get wooze $w:expr, $g:ident . $f:ident) => {
-        None
-    };
-    (sample $s:expr, wooze . $f:ident) => {
-        Some($s.$f)
-    };
-    (sample $s:expr, $g:ident . $f:ident) => {
         None
     };
     (is_clock wooze) => {
@@ -547,14 +539,6 @@ macro_rules! procgen_knobs {
                     $(LivingKnob::$knob => knob_slots!(get wooze knobs, $group . $path),)*
                 }
             }
-
-            /// Its value in a wooze sample: the clock's four only.
-            #[cfg(feature = "living")]
-            pub fn in_sample(self, sample: &WoozeSample) -> Option<f32> {
-                match self {
-                    $(LivingKnob::$knob => knob_slots!(sample sample, $group . $path),)*
-                }
-            }
         }
     };
 }
@@ -596,18 +580,6 @@ pub fn species_keys() -> Vec<&'static str> {
         keys.push(knob.key());
     }
     keys
-}
-
-/// A wooze sample's four knobs as a preset's `[wooze]` sets them, every one.
-#[cfg(feature = "living")]
-pub fn wooze_knobs_of(sample: &WoozeSample) -> WoozeKnobs {
-    let mut preset = WoozePreset::default();
-    for knob in LivingKnob::ALL {
-        if let Some(value) = knob.in_sample(sample) {
-            knob.set_in_preset(&mut preset, &KnobValue::Number(value));
-        }
-    }
-    preset.wooze
 }
 
 /// What a species table says for the knobs a preset sets (#247): the shape
@@ -678,15 +650,5 @@ mod tests {
         assert_eq!(keys[echoes + 1], "echoes.count");
         assert!(LivingKnob::VarianceAmount.named_by("variance"));
         assert!(!LivingKnob::VarianceAmount.named_by("var"));
-    }
-
-    #[test]
-    #[cfg(feature = "living")]
-    fn a_sample_is_its_four_clock_knobs() {
-        let knobs = wooze_knobs_of(&WoozeSample::NEUTRAL);
-        assert_eq!(knobs.step, Some(WoozeSample::NEUTRAL.step));
-        assert_eq!(knobs.amplitude, Some(WoozeSample::NEUTRAL.amplitude));
-        assert_eq!(knobs.glide, Some(WoozeSample::NEUTRAL.glide));
-        assert_eq!(knobs.jitter, Some(WoozeSample::NEUTRAL.jitter));
     }
 }

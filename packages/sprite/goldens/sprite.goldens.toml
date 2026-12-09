@@ -1,0 +1,47 @@
+# The sprite package's goldens (#1665): its cases and their goldens, beside
+# the package. Each case's scene has a `sprite` (a billboard wisp), which a
+# build without the package doesn't draw, so the kernel's list can't hold
+# them (crates/flint-cli/src/commands/golden_lists.rs holds where each case
+# belongs). They moved from the kernel's list unchanged, goldens and all.
+#
+#   cargo run --bin flint -- goldens packages/sprite/goldens/sprite.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The scenes only they load are here, in scenes/, and name the fixtures'
+# shared models and textures by path (tests/fixtures/scenes/models/,
+# textures/): the same bytes twice is a duplicate scripts/size-check.py
+# refuses.
+
+# Every case here draws its scene in ASCII, the ascii package's since
+# #1982, so the list runs only in a build with it (`with`).
+
+[suite]
+name = "sprite"
+package = "sprite"
+with = ["ascii"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# --- billboards in the style mask and the veil (#737, #1011) ---------------
+
+# Billboards need no veil (#737): their alpha cuts them out and what's
+# kept writes depth, so the mask's own depth test leaves the two wisps out
+# of the stone behind them. #1011 masks a styled billboard; this one must
+# stay byte for byte
+[[case]]
+name = "style-veil-billboard"
+scene = "packages/sprite/goldens/scenes/style_veil_billboard.scene.toml"
+args = ["--no-grid"]
+
+# The pencil package's cases (#1980) are its lists:
+# packages/pencil/goldens/pencil-with-sprite.goldens.toml

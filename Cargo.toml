@@ -21,7 +21,8 @@ members = [
     "crates/flint-cli",
     "packages/*/crates/*",
     # A game's launcher, which `flint build` writes for a game package with
-    # Rust (#1562, ADR 0137 decision 6): gitignored, and in no default build
+    # Rust (#1562, ADR 0137 decision 6): gitignored, in no default build, and
+    # here only while that build runs (#1608: parked in target/ after)
     "launch/*",
     "crates/flint-android",
     "tools/arch-analyzer",
@@ -75,7 +76,6 @@ disallowed_methods = "deny"
 [workspace.dependencies]
 # Core dependencies
 serde = { version = "1.0", features = ["derive"] }
-ab_glyph = "0.2"
 serde_json = "1.0"
 toml = "0.8"
 indexmap = { version = "2", features = ["serde"] }
@@ -96,7 +96,13 @@ pest_derive = "2.7"
 
 # Rendering
 wgpu = "30.0.2"
-winit = "0.30"
+# winit's defaults but `wayland-csd-adwaita-notitle` for `wayland-csd-adwaita`
+# (#1359): that one draws the title on a Wayland window's own decorations
+# with ab_glyph, which is the last thing that built the unmaintained
+# ttf-parser (RUSTSEC-2026-0192). The bar and its buttons stay; only GNOME
+# (no server-side decorations) shows it, untitled. egui-winit's defaults
+# turn `winit/default` back on, so it lists its own below.
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita-notitle"] }
 pollster = "0.4"
 # Frame profiler scopes: nothing at all without a backend feature (ADR 0109)
 profiling = "1.0"
@@ -150,6 +156,10 @@ gilrs = { version = "0.11", default-features = false, features = ["xinput"] }
 # synchronous XInputSetState. Same crate gilrs already depends on. Native
 # only (flint-input-capture's rumble path); a browser can't drive motors this way.
 gilrs-core = { version = "0.6", default-features = false, features = ["xinput"] }
+# The frame's own XInput read (#1847): gilrs's XInput thread reads every
+# 10 ms, so the player reads the pads itself at its poll. The loader gilrs-core
+# already uses, so nothing new is built. Windows only.
+rusty-xinput = "1.3"
 
 # Android
 android-activity = { version = "0.6", features = ["game-activity"] }
@@ -183,13 +193,23 @@ rfd = "0.15"
 
 # GUI
 egui = "0.36.2"
-egui-wgpu = "0.36.2"
-egui-winit = "0.36.2"
+# Its defaults less `wgpu/webgl` (and `wgpu/default`, which the `wgpu` line
+# above already gives native builds): 0.36's defaults turned on wgpu's WebGL2
+# backend, which links wgpu-core, wgpu-hal, naga and glow into the web player,
+# a page that only ever runs on WebGPU: 0.73 MB of the gzipped wasm (#1526).
+egui-wgpu = { version = "0.36.2", default-features = false, features = ["fragile-send-sync-non-atomic-wasm"] }
+# Its defaults less `winit/default` (#1359, the winit line above)
+egui-winit = { version = "0.36.2", default-features = false, features = ["clipboard", "links", "wayland", "x11"] }
 egui-snarl = "0.12.0"
 # egui's own font reader (epaint 0.36's version and features): the player
 # opens a project face with it first, so a file egui can't parse is a
 # warning and not egui's panic (#1262). Bump it with egui.
+# The glyph atlas reads TTF glyph sets with it too (#1359).
 skrifa = { version = "0.44", default-features = false, features = ["std", "autohint_shaping"] }
+# epaint's rasterizer (its version, its features): the glyph atlas fills a
+# TTF set's outlines with it (#1359), so the HUD's text and the ASCII glyphs
+# go through one rasterizer and no ttf-parser is built. Bump it with egui.
+vello_cpu = { version = "0.1", default-features = false, features = ["std", "u8_pipeline", "f32_pipeline"] }
 
 # Internal crates
 flint-core = { path = "crates/flint-core" }
@@ -235,6 +255,8 @@ flint-flipbook = { path = "packages/flipbook/crates/flint-flipbook", default-fea
 # The rig package (ADR 0139, #1621): skeletons, node clips, blending and IK
 # as clip kinds; `player` registers them, `cli` is the model previewer
 flint-rig = { path = "packages/rig/crates/flint-rig", default-features = false }
+# The rig-2d package (#1625): cutout rigs and skinned 2D sprites
+flint-rig-2d = { path = "packages/rig-2d/crates/flint-rig-2d", default-features = false }
 flint-script = { path = "crates/flint-script" }
 flint-asset-gen = { path = "packages/ai/crates/flint-asset-gen" }
 flint-particles = { path = "packages/particles/crates/flint-particles" }
@@ -242,8 +264,49 @@ flint-particles = { path = "packages/particles/crates/flint-particles" }
 # subsystem and the `terrain` module; `cli` the terrain editor; `render` the
 # chunks built into a renderer, which both turn on
 flint-terrain = { path = "packages/terrain/crates/flint-terrain", default-features = false }
-# Its `living` feature (the [wooze] table's field and knob checks) is the
-# living package's to turn on (#1516)
+# The panels package (#1739): comic panels, the kernel's view composer;
+# `player` registers it with the subsystem and the `panels` module
+flint-panels = { path = "packages/panels/crates/flint-panels", default-features = false }
+# The grass package (#1742): `render` its feature, `player` its registration,
+# `terrain` and `living` its parts with those packages
+flint-grass = { path = "packages/grass/crates/flint-grass", default-features = false }
+# The ocean package (#1741): the sea and water bodies; `render` its render
+# feature, `player` registers it with the subsystem and the `ocean` module,
+# `physics` the hulls' solver velocities
+flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = false }
+# The sprite package (#1665): the sprite component and its 2D UI, the 2D
+# sprite pass as a render feature; `player` registers it with the `sprite`
+# and `screen_ui` modules
+flint-sprite = { path = "packages/sprite/crates/flint-sprite", default-features = false }
+# The invert package (#1915, ADR 0143): the first style family out of the
+# kernel; `player` registers its style on the Package API
+flint-invert = { path = "packages/invert/crates/flint-invert", default-features = false }
+# The palette-style package (#1916, ADR 0143): the palette style, the first
+# style package reading the kernel's palettes; `player` registers it
+flint-palette-style = { path = "packages/palette-style/crates/flint-palette-style", default-features = false }
+# The contour package (#1916, ADR 0143): the contour style, the first style
+# package reading the frame's shared edges; `player` registers it
+flint-contour = { path = "packages/contour/crates/flint-contour", default-features = false }
+# The kuwahara package (#1957, ADR 0143): the Kuwahara style and its look
+# ink_wash; `player` registers both
+flint-kuwahara = { path = "packages/kuwahara/crates/flint-kuwahara", default-features = false }
+# The display-bloom package (#1966, ADR 0143): the display bloom style, the
+# first package style with a mip chain of its own; `player` registers it
+flint-display-bloom = { path = "packages/display-bloom/crates/flint-display-bloom", default-features = false }
+# The reality package (#1971, ADR 0143): the five reality styles and the
+# render modes' style half; `player` registers them
+flint-reality = { path = "packages/reality/crates/flint-reality", default-features = false }
+# The watercolor package (#1973, ADR 0143): the watercolor style, its
+# watercolor_style component and its look; `player` registers them
+flint-watercolor = { path = "packages/watercolor/crates/flint-watercolor", default-features = false }
+# The pencil package (#1980, ADR 0143): the pencil style, its pencil_style
+# component and its five looks; `player` registers them
+flint-pencil = { path = "packages/pencil/crates/flint-pencil", default-features = false }
+# The ascii package (#1982, ADR 0143): the ASCII style, its ascii_style
+# component and its two looks; `player` registers them
+flint-ascii = { path = "packages/ascii/crates/flint-ascii", default-features = false }
+# The [wooze] table's field and knob checks are the living package's, in
+# flint-living (#1659): procgen names no crate of a package requiring it
 flint-procgen = { path = "packages/procgen/crates/flint-procgen", default-features = false }
 flint-procgen-cli = { path = "packages/procgen/crates/flint-procgen-cli" }
 flint-living = { path = "packages/living/crates/flint-living" }
@@ -332,6 +395,17 @@ opt-level = 3
 [profile.dev.package.fearless_simd]
 opt-level = 3
 
+# And the physics (#1839): Rapier and Parry, where nalgebra's maths is
+# instantiated. Unoptimized, a step of the Mountain's forest (2,300 static
+# trunks, a ball rolling) cost a debug playtest ~21 ms, and CI's two runs of
+# it 3 minutes. With nothing moving, 5,000 trunks cost Rapier's step 1.5 ms
+# in debug against 10 us optimized. No float maths is reordered at any
+# opt-level, so a debug playtest's report is the same bytes either way.
+[profile.dev.package.rapier3d]
+opt-level = 3
+[profile.dev.package.parry3d]
+opt-level = 3
+
 # A sampling profiler's build (#1101; book: guides/profiling.md, "When
 # scopes aren't enough"): release's code with line tables in every crate,
 # dependencies included, so Superluminal, samply and WPA name the function
@@ -351,13 +425,15 @@ debug = "line-tables-only"
 
 # The web player's build (#123): `trunk build --release --cargo-profile
 # web-release` in crates/flint-player, as .github/workflows/play.yml does.
-# Every first visit downloads the wasm before the world appears, so it
-# trades build time and some speed for bytes. docs/design/web.md (Size) has
-# what each line saved. `panic = "abort"` keeps the panic message: the
-# console_error_panic_hook flint-web installs runs before the abort.
+# Built for speed: games are CPU-bound, and size-built physics (opt-level z,
+# #123) took Flint Kart from about 60 fps to under 20. LTO, one codegen unit
+# and abort still drop what no one calls. docs/design/web.md (Size) has the
+# measurements ("Speed over size"). `panic = "abort"` keeps the panic
+# message: the console_error_panic_hook flint-web installs runs before the
+# abort.
 [profile.web-release]
 inherits = "release"
-opt-level = "z"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -371,35 +447,6 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
-
-# The web player's hot path, built for speed inside the size-built wasm
-# (#137): scripts (rhai, flint-script), the renderer (flint-render, wgpu),
-# math (glam), and sound (kira, cpal, symphonia, flint-audio), which decodes
-# on the main thread and mixes there where there is no AudioWorklet. The
-# overrides survive fat LTO, since LLVM keeps each function's size attributes,
-# and they cost 0.45 MB gzipped. On a Pixel 8 Pro they cut scripts by about a
-# fifth and frame CPU by about a tenth. docs/design/web.md (Size) has the
-# measurements, and why the player and ECS crates aren't on the list.
-[profile.web-release.package.kira]
-opt-level = 3
-[profile.web-release.package.cpal]
-opt-level = 3
-[profile.web-release.package.symphonia-core]
-opt-level = 3
-[profile.web-release.package.symphonia-codec-vorbis]
-opt-level = 3
-[profile.web-release.package.rhai]
-opt-level = 3
-[profile.web-release.package.flint-script]
-opt-level = 3
-[profile.web-release.package.flint-render]
-opt-level = 3
-[profile.web-release.package.flint-audio]
-opt-level = 3
-[profile.web-release.package.wgpu]
-opt-level = 3
-[profile.web-release.package.glam]
-opt-level = 3
 
 # egui-winit 0.36.2 (and 0.37.0) do not compile for wasm32 (#945): egui 0.36's
 # `DroppedFile` trait asks for `bytes_async` there, and egui-winit's

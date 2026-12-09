@@ -14,9 +14,14 @@
 //! - **The page's sleep and hold** ([`SoundPoint::page`], [`Sound::hold`],
 //!   #162): a hidden page's sound sleeps, and the game holds with it.
 //! - **The game's buses** ([`Sound::declare_buses`], #730), from the
-//!   project's `flint.toml`, when the project is read.
+//!   project's `flint.toml`, when the project is read. A scene's own (#2078)
+//!   are the package's, as it builds the scene.
 //! - **The player's own volumes** ([`Sound::user_volumes`] and the rest,
-//!   #1217): the host keeps them in its settings file.
+//!   #1217): the host keeps them in its settings file. A script's change
+//!   reaches the host as a [`UserVolume`], and the scripts read them as
+//!   [`UserVolumes`].
+//! - **The run's account** ([`Sound::report`], #2076): what was started,
+//!   refused, stolen and never found.
 //! - **The perf readout** ([`Sound::meter`], #138) and the web's old mix
 //!   (`?mix=old`, [`Sound::set_old_mix`]).
 //!
@@ -26,7 +31,7 @@
 
 use crate::Resources;
 use flint_core::project::Project;
-use flint_core::sound::MixCounts;
+use flint_core::sound::{Mix, MixCounts, SoundReport};
 use flint_ecs::FlintWorld;
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -38,8 +43,15 @@ pub enum Output {
     /// gesture lets it start ([`Sound::start`]).
     Device,
     /// No device, nothing heard and nothing said of it: sounds still load,
-    /// so a missing file still warns (a headless playtest, #714).
+    /// so a missing file still warns, and none plays.
     Silent,
+    /// No device, mixed on the game clock (#2070): every sound plays and
+    /// nothing is heard, the mix moving a frame's game time a frame, so a
+    /// script that waits on a sound (`is_sound_playing`, `audio_position`)
+    /// does what it does in the game, the same every run. A headless
+    /// playtest's, and a stepped run's (`--frame-step`, #2067), whose mix
+    /// a filmed take keeps ([`Sound::keep_mix`]).
+    Stepped,
 }
 
 /// The sound's lines in the perf readout.
@@ -78,6 +90,11 @@ pub trait Sound: Any {
     /// What the perf readout says of the sound.
     fn meter(&self) -> Meter;
 
+    /// What became of the sounds the run asked for (#2076): the exit
+    /// report's `[sound]` lines, and `sound` in `--perf-report`'s file and a
+    /// playtest's report.
+    fn report(&self) -> SoundReport;
+
     /// Mix as before #138, to compare against (the web's `?mix=old`). Set
     /// it before the scene's sounds start.
     fn set_old_mix(&mut self, old: bool);
@@ -95,6 +112,14 @@ pub trait Sound: Any {
     /// Says whether it changed: a bus that isn't one, or the volume it
     /// already had, didn't.
     fn set_user_volume(&mut self, bus: &str, volume: f64) -> bool;
+
+    /// Keep every sample the mix makes from now on (#2067): a stepped
+    /// run's sound for a filmed take (`--sound-out`). Only a mix on the
+    /// game clock ([`Output::Stepped`]) can; says whether it does.
+    fn keep_mix(&mut self) -> bool;
+
+    /// The samples kept since [`keep_mix`](Self::keep_mix), handed over.
+    fn take_mix(&mut self) -> Option<Mix>;
 }
 
 /// The audio package's registration point (`Registry::point::<SoundPoint>()`):
@@ -111,10 +136,39 @@ pub struct SoundPoint {
     /// has been: a host that saw another count last frame slept in between
     /// (#162). `(false, 0)` off the web.
     pub page: fn() -> (bool, u64),
-    /// Read `project`'s `flint.toml` `[audio.buses]` (#730) as the player
-    /// would at start: `flint check`'s `bad-manifest` when it doesn't read.
-    pub check_buses: fn(&Project) -> Result<(), String>,
+    /// The name of every bus the player would mix (#730): `project`'s
+    /// `flint.toml` `[audio.buses]`, and over it the `[audio.buses]` of a
+    /// scene when one is asked of (#2078: its file and its tables). For
+    /// `flint check`: `bad-manifest` when the manifest's doesn't read, and
+    /// what a script's bus may be called.
+    pub buses: SceneBusNames,
 }
+
+/// [`SoundPoint::buses`]: a project, and a scene's file and tables if one
+/// is asked of, to the names.
+pub type SceneBusNames =
+    fn(&Project, Option<(&std::path::Path, &toml::Table)>) -> Result<Vec<String>, String>;
+
+/// A script's `set_user_bus_volume` (#1217): the player's own volume for a
+/// bus, which the host gives the sound ([`Sound::set_user_volume`]) and
+/// keeps in its settings file. The audio module's command payload
+/// (`flint_script::ModuleCommand`), and the one the audio package leaves to
+/// the host, since the file is the host's (#1705).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UserVolume {
+    pub bus: String,
+    /// 0..1.
+    pub volume: f64,
+}
+
+/// The player's own bus volumes as the scripts read them
+/// (`user_bus_volume`), by bus name: the audio module's state
+/// (`flint_script::ScriptSystem::set_module_state`). The host sets it at
+/// start and after each change; `set_user_bus_volume` writes it too, so a
+/// script reads back what it set on the same frame. A bus missing from it
+/// reads as 1.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UserVolumes(pub std::collections::HashMap<String, f64>);
 
 /// The run's sound, if a host opened one.
 pub fn of(resources: &Resources) -> Option<&dyn Sound> {

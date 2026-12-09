@@ -1,0 +1,205 @@
+# The Range's far ring (#1890, #1893): 36 km of mountains round the 6 km
+# range, out to the horizon on every side, which no one skis. The scene
+# marks it `far = true`, so it is one draw with a hole where the range is,
+# stitched to the range's border whether its tiles are in or not, its
+# heights rising from that border's to these over `far_blend`.
+#
+# The range's valley runs on out of both sides, east and west, between the
+# ridges; past the crest the land climbs to a higher range at its back, and
+# across the valley another rises to the south. Map coordinates: the scene
+# puts the corner at (-18000, -150, -18000), so the range is u and v 0.415
+# to 0.585, its crest at v 0.585 and its valley along v 0.44.
+
+[meta]
+name = "range_peaks"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 18930
+
+[geometry]
+width = 36000.0
+depth = 36000.0
+height_scale = 3400.0
+# 17.6 m texels: plenty from 1 to 18 km off
+resolution = 2049
+chunk_resolution = 32
+
+[textures]
+texture_tile = 800.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+roughness = 0.95
+
+[textures.layers.layer1]
+path = "../mountain/textures/far_forest.png"
+roughness = 1.0
+
+[textures.layers.layer2]
+path = "../mountain/textures/crust.png"
+roughness = 0.75
+
+[textures.layers.layer3]
+path = "../mountain/textures/granite.png"
+
+# --- the shape --------------------------------------------------------------
+
+# Ridges every way, the range's own kind at a larger scale
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 7
+frequency = 8.0
+lacunarity = 2.05
+persistence = 0.5
+amplitude = 0.5
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 4
+frequency = 3.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.2
+blend = "add"
+
+# The valley, running on out of the range east and west: discs pressed
+# flat along it, each easing back up into the ridges either side
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.36, 0.44]
+radius = 0.03
+width = 0.05
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.29, 0.43]
+radius = 0.03
+width = 0.06
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.22, 0.45]
+radius = 0.03
+width = 0.06
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.64, 0.44]
+radius = 0.03
+width = 0.05
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.71, 0.45]
+radius = 0.03
+width = 0.06
+invert = true
+blend = "multiply"
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.78, 0.43]
+radius = 0.03
+width = 0.06
+invert = true
+blend = "multiply"
+
+# The valley's floor: low rolls, so it isn't a plate
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 5
+frequency = 14.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.025
+blend = "add"
+
+# The high range across the valley, rising to the south
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.39]
+direction = [0.0, -1.0]
+width = 0.12
+curve = 0.6
+blend = "add"
+amplitude = 0.5
+
+# And the higher one behind the crest, to the north
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.6]
+direction = [0.0, 1.0]
+width = 0.15
+curve = 0.7
+blend = "add"
+amplitude = 0.6
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 6
+talus_angle = 0.75
+strength = 0.3
+
+# --- the snow ---------------------------------------------------------------
+#
+# The scene puts height 0 at y -150 and 1 at 3250, so the valley's floor is
+# about the range's, and its treeline (y 500) about 0.19 here.
+
+# Forest on the valleys' floors and lower slopes, thinning to the treeline
+[[splat_rules]]
+layer = 1
+height_min = 0.0
+height_max = 0.19
+slope_max = 0.9
+noise_amount = 0.35
+noise_scale = 5.0
+
+# Snow over everything above it and gentle enough to hold it
+[[splat_rules]]
+layer = 0
+height_min = 0.15
+height_max = 1.0
+slope_max = 0.95
+noise_amount = 0.2
+noise_scale = 6.0
+
+# Crust on the high ridges, in patches
+[[splat_rules]]
+layer = 2
+height_min = 0.45
+height_max = 1.0
+slope_max = 0.8
+noise_amount = 0.5
+noise_scale = 3.0
+
+# Rock on every steep face
+[[splat_rules]]
+layer = 3
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.9

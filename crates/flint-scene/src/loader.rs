@@ -375,6 +375,9 @@ fn populate_world(
     scene_file: &SceneFile,
     registry: &SchemaRegistry,
 ) -> Result<()> {
+    // What its schemas type `asset`: the kernel loads the scene's textures
+    // and fonts by these, never by a component's name (#1852)
+    world.set_asset_fields(std::sync::Arc::new(flint_schema::AssetFields::of(registry)));
     // First pass: create all entities
     for (name, _) in &scene_file.entities {
         world.spawn(name.clone())?;
@@ -700,7 +703,7 @@ locked = true
         );
     }
 
-    /// The engine's `ascii_style` (#266) keeps only the fields a scene or
+    /// `ascii_style` (#266; the ascii package's schema since #1982) keeps only the fields a scene or
     /// archetype gives it, so the rest fall back on the scene's
     /// `[post_process.styles.ascii]`: an archetype is a preset, and an
     /// entity overrides it field by field.
@@ -708,7 +711,9 @@ locked = true
     fn ascii_style_takes_an_archetype_preset_and_gains_no_defaults() {
         let mut registry = SchemaRegistry::new();
         registry
-            .load_component_string(include_str!("../../../schemas/components/ascii_style.toml"))
+            .load_component_string(include_str!(
+                "../../../packages/ascii/schemas/components/ascii_style.toml"
+            ))
             .unwrap();
         registry
             .load_archetype_string(

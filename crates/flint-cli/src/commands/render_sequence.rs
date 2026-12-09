@@ -10,12 +10,15 @@ pub(super) struct SequenceRig<'a> {
     pub(super) world: &'a mut flint_ecs::FlintWorld,
     pub(super) camera: Camera,
     pub(super) camera_path: Option<&'a crate::commands::frame_seq::CameraPath>,
-    pub(super) particles: Option<&'a mut dyn flint_render::ParticleSource>,
+    pub(super) particles: Option<&'a mut dyn flint_package::particles::ParticleSource>,
     /// `--anim-time` (#307): steps on a frame at a time from there
     pub(super) animation: Option<&'a mut dyn CapturePose>,
     /// `--mesh` (#222): each frame shows the next file on each binding
     pub(super) meshes: &'a [crate::commands::mesh_seq::MeshBinding],
     pub(super) scene_name: &'a str,
+    /// A package's debug view's lines (#1770), made once from the world
+    /// before the first frame
+    pub(super) view_lines: &'a [flint_core::world_line::WorldLine],
 }
 
 /// Where a `--mesh` sequence's frames go: a PNG a frame (`seq.png` numbered as
@@ -176,6 +179,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
         mut animation,
         meshes,
         scene_name,
+        view_lines,
     } = rig;
     // A mesh sequence's frames are --fps apart, as its GIF plays them
     let dt = args.seq.frame_dt.unwrap_or(if meshes.is_empty() {
@@ -250,20 +254,20 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
         }
         // The frame's inputs, and the world read again: the draw lists hold
         // the poses and meshes they were built with (#739)
-        let particle_draws = particles.as_deref().map(|p| p.draw_data());
-        renderer.prepare(
-            &ctx.device,
-            &ctx.queue,
-            world,
-            &FrameInputs {
-                // The grass's wind from the sequence's start, as it always ran
-                grass_time: Some(t),
-                // History smoothing scales by the frame's game time (#342)
-                dt,
-                particles: particle_draws.as_deref(),
-                ..still_inputs(args, &camera, time)
-            },
-        );
+        let mode = legacy_render_mode(args);
+        let mut inputs = FrameInputs {
+            // The grass's wind from the sequence's start, as it always ran
+            sway_time: Some(t),
+            // History smoothing scales by the frame's game time (#342)
+            dt,
+            world_lines: view_lines,
+            ..still_inputs(args, &camera, time, mode.as_ref())
+        };
+        // Lent to the particles package's render feature (#1738)
+        if let Some(p) = particles.as_deref() {
+            p.lend(&mut inputs.features);
+        }
+        renderer.prepare(&ctx.device, &ctx.queue, world, &inputs);
         renderer.render_frame_to(
             &ctx.device,
             &ctx.queue,
@@ -273,7 +277,7 @@ pub(super) fn render_sequence(args: &RenderArgs, rig: SequenceRig, frames: u32) 
             Some(world),
         );
         if wants_text || wants_flips {
-            let text = renderer.style_text(&ctx.device, "ascii");
+            let text = renderer.drawn_text(&ctx.device);
             if wants_flips {
                 let Some(text) = &text else {
                     anyhow::bail!(

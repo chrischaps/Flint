@@ -4,7 +4,7 @@
 //! the lighting levers a scene's `[environment]` sets (ambient, diffuse
 //! wrap, Oren-Nayar, sheen, shadows, default lights).
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::motion_hold::MotionHold;
 use crate::pipeline::{
     DirectionalLight, LightUniforms, PointLight, SceneLayouts, SpotLight, MAX_DIRECTIONAL_LIGHTS,
@@ -38,7 +38,7 @@ pub struct LightingLevers {
 /// The light uniforms, their GPU binding, and the scene's lighting levers.
 pub(crate) struct LightState {
     /// The uniforms' buffer, written once a frame by [`Self::upload`].
-    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) buffer: CountedBuffer,
     /// Group 2 of every lit pipeline: the uniforms, the shadow maps and
     /// their sampler, and the material sampler.
     pub(crate) bind_group: wgpu::BindGroup,
@@ -175,7 +175,7 @@ impl LightState {
         layouts: &SceneLayouts,
         uniforms: &LightUniforms,
         shadow_pass: &ShadowPass,
-    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+    ) -> (CountedBuffer, wgpu::BindGroup) {
         let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
             label: Some("Light Uniform Buffer"),
             contents: bytemuck::cast_slice(&[*uniforms]),
@@ -520,9 +520,10 @@ pub(crate) fn gather(world: &FlintWorld, motion_hold: &mut MotionHold) -> Gather
         let name = world.get_name(entity_id).unwrap_or("?").to_string();
         // The matrix its draw reads: held on a tick by motion on twos
         // (#873), so the pool of light steps with the drawing that carries
-        // it. No transform: at the origin, unturned.
+        // it, and drawn where the body that carries it is (#1683). No
+        // transform: at the origin, unturned.
         let matrix = world
-            .get_world_matrix(entity_id)
+            .drawn_matrix(entity_id)
             .map(|live| motion_hold.matrix(entity_id, live))
             .unwrap_or(IDENTITY);
         let position = [matrix[3][0], matrix[3][1], matrix[3][2]];

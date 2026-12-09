@@ -35,6 +35,7 @@ pub enum Command {
         hz: f32,
         tween: f32,
     },
+    /// A bus's volume, dB; [`BUS_MAIN`] is the main track's (#2071).
     BusVolume {
         bus: u8,
         db: f32,
@@ -49,11 +50,36 @@ pub enum Command {
         db: f32,
         lowpass: f32,
     },
+    /// Let go of the bus made last (#2078: a scene's, as it goes), never a
+    /// built-in: what still plays on it plays to its end, and its number
+    /// is the next [`Command::BusNew`]'s.
+    BusDrop {
+        bus: u8,
+    },
     /// A bus's own low-pass cutoff, Hz (#1218): every bus has one, the
     /// built-in two included.
     BusLowpass {
         bus: u8,
         hz: f32,
+        tween: f32,
+    },
+    /// A bus's own reverb (#2077), which every bus has, at a mix of 0 until
+    /// this: `mix` (0..1, equal power) moves over `tween`, the room changes
+    /// at once.
+    BusReverb {
+        bus: u8,
+        mix: f32,
+        feedback: f32,
+        damping: f32,
+        tween: f32,
+    },
+    /// A bus's own echo (#2077), as its reverb: `time` seconds late, each
+    /// repeat `feedback` of the one before.
+    BusEcho {
+        bus: u8,
+        mix: f32,
+        time: f32,
+        feedback: f32,
         tween: f32,
     },
     /// Place the listener, making it if there is none yet.
@@ -136,6 +162,12 @@ pub enum Command {
     /// dropped, the mixer's report names it, and the
     /// processor posts that back to the page.
     VoiceWatch {
+        voice: u32,
+    },
+    /// Report how loud the voice is (#2068): from now until it is dropped,
+    /// the mixer's report gives its level ([`LevelReport`]). The worklet
+    /// meters every voice it plays, so this only says to send it.
+    VoiceMeter {
         voice: u32,
     },
 
@@ -261,17 +293,97 @@ pub struct VoiceReport {
     pub state: u8,
 }
 
-/// Read a report's voices from its `f64`s.
+/// Read a report's voices (and clocks) from its `f64`s; its levels are
+/// [`read_levels`]'.
 pub fn read_report(values: &[f64]) -> impl Iterator<Item = VoiceReport> + '_ {
     values
         .as_chunks::<REPORT_STRIDE>()
         .0
         .iter()
+        .filter(|v| !level::is_level(v[2] as u8))
         .map(|v| VoiceReport {
             voice: v[0] as u32,
             position: v[1],
             state: v[2] as u8,
         })
+}
+
+/// Levels in a report (#2068). Each metered thing is four entries of
+/// [`REPORT_STRIDE`]: its id, one value, and a code from
+/// [`level::code`] that says whose (a bus, a voice, the main track) and
+/// which value (the peak or RMS of the left or right side). A report has
+/// the levels of everything that isn't silent, and of what fell silent
+/// since the report before; what it doesn't name is silent.
+pub mod level {
+    /// Whose level an entry is.
+    pub const BUS: u8 = 0;
+    pub const VOICE: u8 = 1;
+    /// The main track, after the master low-pass (id 0).
+    pub const MAIN: u8 = 2;
+
+    /// Which value: the peak of the left side, of the right, then the RMS
+    /// of each.
+    pub const PEAK_LEFT: u8 = 0;
+    pub const PEAK_RIGHT: u8 = 1;
+    pub const RMS_LEFT: u8 = 2;
+    pub const RMS_RIGHT: u8 = 3;
+
+    const FIRST: u8 = 110;
+
+    /// The state code of `whose` level's `which` value.
+    pub const fn code(whose: u8, which: u8) -> u8 {
+        FIRST + whose * 4 + which
+    }
+
+    pub fn is_level(state: u8) -> bool {
+        (FIRST..code(MAIN + 1, 0)).contains(&state)
+    }
+
+    /// An entry's (whose, which), if it is a level.
+    pub fn split(state: u8) -> Option<(u8, u8)> {
+        is_level(state).then(|| ((state - FIRST) / 4, (state - FIRST) % 4))
+    }
+}
+
+/// One value of one level, as a report gives it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelReport {
+    /// [`level::BUS`], [`level::VOICE`] or [`level::MAIN`].
+    pub whose: u8,
+    /// The bus's number, the voice's id, or 0 for the main track.
+    pub id: u32,
+    /// [`level::PEAK_LEFT`] and so on.
+    pub which: u8,
+    pub value: f32,
+}
+
+/// Read a report's levels from its `f64`s.
+pub fn read_levels(values: &[f64]) -> impl Iterator<Item = LevelReport> + '_ {
+    values
+        .as_chunks::<REPORT_STRIDE>()
+        .0
+        .iter()
+        .filter_map(|v| {
+            let (whose, which) = level::split(v[2] as u8)?;
+            Some(LevelReport {
+                whose,
+                id: v[0] as u32,
+                which,
+                value: v[1] as f32,
+            })
+        })
+}
+
+/// Write one level into a report: four entries, peak then RMS.
+pub fn write_level(report: &mut Vec<f64>, whose: u8, id: u32, peak: [f32; 2], rms: [f32; 2]) {
+    let values = [peak[0], peak[1], rms[0], rms[1]];
+    for (which, value) in values.into_iter().enumerate() {
+        report.extend_from_slice(&[
+            id as f64,
+            value as f64,
+            level::code(whose, which as u8) as f64,
+        ]);
+    }
 }
 
 mod op {
@@ -307,10 +419,14 @@ mod op {
     pub const VOICE_RATE_AT: u8 = 30;
     pub const VOICE_STOP_AT: u8 = 31;
     pub const SOUND_DROP: u8 = 32;
+    pub const BUS_REVERB: u8 = 33;
+    pub const BUS_ECHO: u8 = 34;
+    pub const VOICE_METER: u8 = 35;
+    pub const BUS_DROP: u8 = 36;
     /// The highest op: every one from 1 to this reads back
     /// (`every_op_reads_back`).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub const LAST: u8 = SOUND_DROP;
+    pub const LAST: u8 = BUS_DROP;
 }
 
 struct Writer<'a>(&'a mut Vec<u8>);
@@ -366,8 +482,33 @@ impl Command {
             } => {
                 w.u8(op::BUS_NEW).u8(bus).u8(parent).f32(db).f32(lowpass);
             }
+            Command::BusDrop { bus } => {
+                w.u8(op::BUS_DROP).u8(bus);
+            }
             Command::BusLowpass { bus, hz, tween } => {
                 w.u8(op::BUS_LOWPASS).u8(bus).f32(hz).f32(tween);
+            }
+            Command::BusReverb {
+                bus,
+                mix,
+                feedback,
+                damping,
+                tween,
+            } => {
+                w.u8(op::BUS_REVERB)
+                    .u8(bus)
+                    .f32s(&[mix, feedback, damping, tween]);
+            }
+            Command::BusEcho {
+                bus,
+                mix,
+                time,
+                feedback,
+                tween,
+            } => {
+                w.u8(op::BUS_ECHO)
+                    .u8(bus)
+                    .f32s(&[mix, time, feedback, tween]);
             }
             Command::Listener { pos, quat } => {
                 w.u8(op::LISTENER).f32s(&pos).f32s(&quat);
@@ -460,6 +601,9 @@ impl Command {
             }
             Command::VoiceWatch { voice } => {
                 w.u8(op::VOICE_WATCH).u32(voice);
+            }
+            Command::VoiceMeter { voice } => {
+                w.u8(op::VOICE_METER).u32(voice);
             }
             Command::ClockNew {
                 clock,
@@ -621,9 +765,24 @@ impl<'a> Reader<'a> {
                 db: self.f32()?,
                 lowpass: self.f32()?,
             },
+            op::BUS_DROP => Command::BusDrop { bus: self.u8()? },
             op::BUS_LOWPASS => Command::BusLowpass {
                 bus: self.u8()?,
                 hz: self.f32()?,
+                tween: self.f32()?,
+            },
+            op::BUS_REVERB => Command::BusReverb {
+                bus: self.u8()?,
+                mix: self.f32()?,
+                feedback: self.f32()?,
+                damping: self.f32()?,
+                tween: self.f32()?,
+            },
+            op::BUS_ECHO => Command::BusEcho {
+                bus: self.u8()?,
+                mix: self.f32()?,
+                time: self.f32()?,
+                feedback: self.f32()?,
                 tween: self.f32()?,
             },
             op::LISTENER => Command::Listener {
@@ -699,6 +858,7 @@ impl<'a> Reader<'a> {
             },
             op::CLEAR_ONE_SHOTS => Command::ClearOneShots,
             op::VOICE_WATCH => Command::VoiceWatch { voice: self.u32()? },
+            op::VOICE_METER => Command::VoiceMeter { voice: self.u32()? },
             op::CLOCK_NEW => Command::ClockNew {
                 clock: self.u32()?,
                 ticks_per_second: self.f64()?,
@@ -794,9 +954,24 @@ mod tests {
                 db: 0.0,
                 lowpass: 2_500.0,
             },
+            Command::BusDrop { bus: 3 },
             Command::BusLowpass {
                 bus: BUS_SFX,
                 hz: 800.0,
+                tween: 0.016,
+            },
+            Command::BusReverb {
+                bus: 3,
+                mix: 0.4,
+                feedback: 0.85,
+                damping: 0.3,
+                tween: 1.5,
+            },
+            Command::BusEcho {
+                bus: BUS_SFX,
+                mix: 0.25,
+                time: 1.28,
+                feedback: 0.35,
                 tween: 0.016,
             },
             Command::Listener {
@@ -871,6 +1046,7 @@ mod tests {
                 tween: 0.016,
             },
             Command::VoiceWatch { voice: 3 },
+            Command::VoiceMeter { voice: 3 },
             Command::ClockNew {
                 clock: 20,
                 ticks_per_second: 48_000.0,
@@ -954,6 +1130,33 @@ mod tests {
         ops.sort();
         ops.dedup();
         assert_eq!(ops, (1..=op::LAST).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn levels_ride_in_a_report_beside_the_voices_and_each_reader_takes_its_own() {
+        let mut report = vec![3.0, 0.5, state::PLAYING as f64];
+        write_level(&mut report, level::BUS, 2, [0.5, 0.25], [0.3, 0.1]);
+        write_level(&mut report, level::MAIN, 0, [1.0, 0.0], [0.7, 0.0]);
+        report.extend_from_slice(&[9.0, 4.0, state::CLOCK as f64]);
+        let voices: Vec<u32> = read_report(&report).map(|r| r.voice).collect();
+        assert_eq!(voices, [3, 9]);
+        let levels: Vec<LevelReport> = read_levels(&report).collect();
+        assert_eq!(levels.len(), 8);
+        assert_eq!(
+            levels[1],
+            LevelReport {
+                whose: level::BUS,
+                id: 2,
+                which: level::PEAK_RIGHT,
+                value: 0.25
+            }
+        );
+        assert_eq!(
+            (levels[6].whose, levels[6].which),
+            (level::MAIN, level::RMS_LEFT)
+        );
+        assert!(!level::is_level(state::CLOCK_STOPPED));
+        assert!(!level::is_level(level::code(level::MAIN + 1, 0)));
     }
 
     #[test]

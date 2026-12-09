@@ -8,14 +8,22 @@
 //! recipe was meant to end. So is a `heightmap` or `splat_map` beside a
 //! `spec`, which draws in place of the bake.
 //!
+//! A recipe's `[grass]` is the grass package's (#1863): the terrain carries
+//! it unread, so its keys are held here to the `grass.*` fields that
+//! package's `[with.terrain]` schema part adds to the `terrain` component,
+//! each `[grass] key` as the component's `grass.key` (`grass_keys`). With
+//! no grass package in the project the schema has none, and the table is
+//! said to grow nothing.
+//!
 //! A spec the search can't find is the asset pass's `missing-asset`
 //! (`terrain.spec` is one of its fields), so it isn't said again here.
 //! Registered on the kernel's `SceneChecks` point ([`super::extensions`]).
 
+use crate::components as comp;
+use crate::scatter::{beside_recipe, model_asset, MODEL_LOOKUP};
 use crate::source::{spec_path, SpecSource};
 use crate::terrain::SPEC_KEYS;
 use crate::TerrainConfig;
-use flint_core::components as comp;
 use flint_core::diagnostic::codes;
 use flint_core::project::{AssetKind, Project};
 use flint_core::toml_util::reads_same;
@@ -33,14 +41,28 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     for entity in world.all_entities() {
         let view = world.view(entity.id, comp::TERRAIN);
-        let Some(Ok(path)) = spec_path(&view, at.project, scene_dir) else {
-            continue;
-        };
         let on_terrain = |d: Diagnostic, field: &str| {
             d.file(at.scene)
                 .entity(entity.name.clone())
                 .component(comp::TERRAIN)
                 .field(field.to_string())
+        };
+        let spec = spec_path(&view, at.project, scene_dir);
+        // A tile with no recipe to be cut from (#1888)
+        if spec.is_none() && view.has("tile") {
+            out.push(
+                on_terrain(
+                    Diagnostic::error(
+                        codes::BAD_TERRAIN_SPEC,
+                        "names a `tile` but no `spec`: a tile is cut from its recipe's range",
+                    ),
+                    "tile",
+                )
+                .hint("the terrain isn't drawn"),
+            );
+        }
+        let Some(Ok(path)) = spec else {
+            continue;
         };
         let source = match SpecSource::read(&path) {
             Ok(source) => source,
@@ -64,6 +86,22 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                     )),
             );
         }
+        out.extend(tile_problems(&view, &source).into_iter().map(|e| {
+            on_terrain(Diagnostic::error(codes::BAD_TERRAIN_SPEC, e), "tile")
+                .hint("the terrain isn't drawn")
+        }));
+        out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
+        out.extend(grass_keys(&source, at.registry).into_iter().map(|d| {
+            // A near name the schema found says more than whose recipe
+            match d.hint {
+                Some(_) => d.file(&path),
+                None => d.file(&path).hint(format!(
+                    "the recipe of entity '{}' in {}",
+                    entity.name,
+                    flint_core::project::shown(at.scene)
+                )),
+            }
+        }));
         let spec = TerrainConfig::from_spec(&source, scene_dir);
         // The recipe as the scene names it, not the path the search made
         let shown = view.str("spec", "").to_string();
@@ -116,6 +154,89 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     out
 }
 
+/// Each model a `[[scatter]]` rule names that is found neither as a model
+/// file nor as a procgen spec's name, looked for where the spawn looks
+/// (#1825, #1880: [`MODEL_LOOKUP`]): a `missing-asset` error on the recipe,
+/// at the rule, with the paths tried. Each name once, however many rules
+/// name it.
+/// What keeps a `tile` from being cut from its recipe's range (#1888), as
+/// `source::made_from` would refuse it, with no bake: the key's form, a
+/// recipe that isn't a range or can't share its edges, a tile outside it, a
+/// map of its own beside it.
+fn tile_problems(view: &ComponentView<'_>, source: &SpecSource) -> Vec<String> {
+    let Some(tile) = crate::tile::tile_key(view) else {
+        return Vec::new();
+    };
+    let [c, r] = match tile {
+        Ok(tile) => tile,
+        Err(e) => return vec![e],
+    };
+    let mut out = Vec::new();
+    let tiles = source.spec.geometry.tiles();
+    if let Err(e) = crate::tile::tile_samples(crate::bake::map_resolution(&source.spec), tiles) {
+        out.push(format!("tile [{c}, {r}]: {e}"));
+    } else if c >= tiles || r >= tiles {
+        out.push(format!(
+            "tile [{c}, {r}] is outside its range of {tiles} x {tiles} (columns and rows from 0 to {})",
+            tiles - 1
+        ));
+    }
+    for key in ["heightmap", "splat_map"] {
+        if !view.str(key, "").is_empty() {
+            out.push(format!(
+                "a tile is cut from its recipe's bake: it takes no `{key}`"
+            ));
+        }
+    }
+    out
+}
+
+fn missing_models(
+    source: &SpecSource,
+    recipe: &Path,
+    terrain: &str,
+    at: &TableCheck,
+    scene_dir: &Path,
+) -> Vec<Diagnostic> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (i, rule) in source.spec.scatter.iter().enumerate() {
+        for (name, _) in rule.choices() {
+            if !seen.insert(name.to_string()) {
+                continue;
+            }
+            let asset = model_asset(name, recipe, scene_dir);
+            let model = at.project.explain(AssetKind::Models, &asset, scene_dir);
+            if model.found.is_some()
+                || at
+                    .project
+                    .explain(AssetKind::Specs, name, scene_dir)
+                    .found
+                    .is_some()
+            {
+                continue;
+            }
+            // Beside the recipe first, for a model written as a file
+            let mut tried: Vec<_> = beside_recipe(name, recipe).into_iter().collect();
+            tried.extend(model.tried);
+            out.push(
+                Diagnostic::error(
+                    codes::MISSING_ASSET,
+                    format!("scatter rule '{}' names model '{name}', which isn't found", rule.name),
+                )
+                .file(recipe)
+                .field(format!("scatter[{i}].model"))
+                .hint(format!(
+                    "the recipe of entity '{terrain}' in {}: neither a model file nor a procgen spec's name; its placements draw nothing. Where: {MODEL_LOOKUP}",
+                    flint_core::project::shown(at.scene),
+                ))
+                .tried(tried),
+            );
+        }
+    }
+    out
+}
+
 /// The recipe's value of one of [`SPEC_KEYS`], as TOML. A texture layer
 /// the recipe names none for is no disagreement: the component adds one.
 fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
@@ -129,9 +250,19 @@ fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
         "metallic" => float(spec.metallic),
         "roughness" => float(spec.roughness),
         _ => {
-            let layer = key.strip_prefix("layer")?.strip_suffix("_texture")?;
-            let path = &spec.layer_textures[layer.parse::<usize>().ok()?];
-            (!path.is_empty()).then(|| toml::Value::String(path.clone()))
+            let (layer, what) = key.strip_prefix("layer")?.split_once('_')?;
+            let layer = layer.parse::<usize>().ok()?;
+            let surface = spec.layer_surfaces.get(layer)?;
+            let path = |p: &String| (!p.is_empty()).then(|| toml::Value::String(p.clone()));
+            match what {
+                "texture" => path(&spec.layer_textures[layer]),
+                "normal" => path(&surface.normal),
+                // A layer the recipe gives no roughness takes the terrain's:
+                // the component's is then no second copy
+                "roughness" => surface.roughness.and_then(float),
+                "triplanar" => Some(toml::Value::Boolean(surface.triplanar)),
+                _ => None,
+            }
         }
     }
 }
@@ -145,7 +276,7 @@ fn agrees(
     project: &Project,
     scene_dir: &Path,
 ) -> bool {
-    if !key.ends_with("_texture") {
+    if !key.ends_with("_texture") && !key.ends_with("_normal") {
         return reads_same(written, theirs);
     }
     let (Some(a), Some(b)) = (written.as_str(), theirs.as_str()) else {
@@ -158,6 +289,46 @@ fn agrees(
     }
 }
 
+/// The recipe's `[grass]` against the schema's `grass.*` fields of the
+/// `terrain` component (#1863): each key as the field `grass.<key>`, so a
+/// typo or a wrong type is named as the scene's would be. With no such
+/// field (no grass package in the project) the whole table is one
+/// warning: it grows nothing. A diagnostic's field is the component's
+/// spelling, `grass.<key>`; the caller names the file.
+fn grass_keys(source: &SpecSource, registry: &flint_schema::SchemaRegistry) -> Vec<Diagnostic> {
+    let Some(table) = source.spec.grass.as_ref().filter(|t| !t.is_empty()) else {
+        return Vec::new();
+    };
+    let Some(schema) = registry.get_component(comp::TERRAIN) else {
+        return Vec::new();
+    };
+    let field = |key: &str| format!("grass.{key}");
+    if !schema.fields.keys().any(|k| k.starts_with("grass.")) {
+        return vec![Diagnostic::warning(
+            codes::BAD_TERRAIN_SPEC,
+            "[grass] grows nothing: this project has no grass package",
+        )
+        .field("grass")];
+    }
+    let as_component: toml::Table = table
+        .iter()
+        .map(|(key, value)| (field(key), value.clone()))
+        .collect();
+    flint_schema::validate_component(schema, &toml::Value::Table(as_component))
+        .into_iter()
+        .filter(|d| d.field.as_deref().is_some_and(|f| f.starts_with("grass.")))
+        .map(|mut d| {
+            let key = d
+                .field
+                .as_deref()
+                .unwrap_or("grass.")
+                .trim_start_matches("grass.");
+            d.message = format!("[grass] {key}: {}", d.message);
+            d
+        })
+        .collect()
+}
+
 /// Each `grass.<key>` the component writes with another value than the
 /// recipe's `[grass]` (when it has one: grass that lives only in the scene
 /// is no second copy).
@@ -166,14 +337,11 @@ fn grass_overrides(
     source: &SpecSource,
     shown: &str,
 ) -> Vec<(String, Diagnostic)> {
-    let Some(grass) = &source.spec.grass else {
-        return Vec::new();
-    };
-    let Ok(toml::Value::Table(theirs)) = toml::Value::try_from(grass) else {
+    let Some(theirs) = &source.spec.grass else {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for (key, value) in &theirs {
+    for (key, value) in theirs {
         let field = format!("grass.{key}");
         let Some(written) = view.raw(&field) else {
             continue;

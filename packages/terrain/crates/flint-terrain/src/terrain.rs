@@ -1,7 +1,6 @@
 //! Terrain configuration and orchestration
 
-use crate::chunk::{generate_chunk, TerrainChunk};
-use crate::grass_config::GrassConfig;
+use crate::chunk::{generate_tile_chunk, TerrainChunk};
 use crate::heightmap::{Heightmap, HeightmapFiles};
 
 /// Configuration for terrain generation, parsed from the `terrain` component
@@ -32,8 +31,35 @@ pub struct TerrainConfig {
     pub metallic: f32,
     /// PBR roughness factor
     pub roughness: f32,
-    /// Optional grass rendering configuration
-    pub grass: Option<GrassConfig>,
+    /// What each layer is past its colour (#1823): a normal map, its own
+    /// roughness, triplanar. All plain, the terrain draws as it always did.
+    pub layer_surfaces: [LayerSurface; 4],
+    /// Distance LOD (#1822): metres from the camera within which a chunk
+    /// draws every vertex; out to twice it every second, past that every
+    /// fourth, each with skirts so no seam opens. 0 draws every chunk whole.
+    pub lod_distance: f32,
+}
+
+/// A splat layer's surface past its colour (#1823): what lets a skier tell
+/// powder from ice, and keeps a rock band from smearing down a cliff.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LayerSurface {
+    /// Its tangent-space normal map (green up, as glTF's), a name the
+    /// project's search finds; empty for none.
+    pub normal: String,
+    /// Its roughness; `None` is the terrain's `roughness`.
+    pub roughness: Option<f32>,
+    /// Sampled from all three world axes, blended by the surface's
+    /// normal, so it doesn't stretch on steep ground.
+    pub triplanar: bool,
+}
+
+impl LayerSurface {
+    /// Whether it asks for nothing: the layer draws through the plain
+    /// shader, byte for byte what it drew before #1823.
+    pub fn is_plain(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 impl Default for TerrainConfig {
@@ -54,14 +80,15 @@ impl Default for TerrainConfig {
             layer_textures: Default::default(),
             metallic: 0.0,
             roughness: 0.85,
-            grass: None,
+            layer_surfaces: Default::default(),
+            lod_distance: 0.0,
         }
     }
 }
 
 /// The component's keys a recipe also sets (#1697): each with the spec's
 /// place for it, which `flint check` names when the two disagree.
-pub const SPEC_KEYS: [(&str, &str); 11] = [
+pub const SPEC_KEYS: [(&str, &str); 23] = [
     ("width", "[geometry] width"),
     ("depth", "[geometry] depth"),
     ("height_scale", "[geometry] height_scale"),
@@ -73,19 +100,32 @@ pub const SPEC_KEYS: [(&str, &str); 11] = [
     ("layer1_texture", "[textures.layers.layer1] path"),
     ("layer2_texture", "[textures.layers.layer2] path"),
     ("layer3_texture", "[textures.layers.layer3] path"),
+    ("layer0_normal", "[textures.layers.layer0] normal"),
+    ("layer1_normal", "[textures.layers.layer1] normal"),
+    ("layer2_normal", "[textures.layers.layer2] normal"),
+    ("layer3_normal", "[textures.layers.layer3] normal"),
+    ("layer0_roughness", "[textures.layers.layer0] roughness"),
+    ("layer1_roughness", "[textures.layers.layer1] roughness"),
+    ("layer2_roughness", "[textures.layers.layer2] roughness"),
+    ("layer3_roughness", "[textures.layers.layer3] roughness"),
+    ("layer0_triplanar", "[textures.layers.layer0] triplanar"),
+    ("layer1_triplanar", "[textures.layers.layer1] triplanar"),
+    ("layer2_triplanar", "[textures.layers.layer2] triplanar"),
+    ("layer3_triplanar", "[textures.layers.layer3] triplanar"),
 ];
 
 impl TerrainConfig {
     /// Read a `terrain` component through the typed view (ADR 0115): a
     /// wrong type reads as the default and is reported once by entity,
-    /// component and field. `grass` is left for [`GrassConfig::from_component`].
+    /// component and field. Its `grass.*` keys are the grass package's to read
+    /// (#1863).
     pub fn from_component(view: &flint_ecs::ComponentView<'_>) -> Self {
         Self::over(view, Self::default())
     }
 
     /// The component's keys over `base` (#1697): each key it writes wins,
     /// each it leaves out is `base`'s (a recipe's settings, or the
-    /// defaults). `grass` is `base`'s, for [`GrassConfig::over`].
+    /// defaults).
     pub fn over(view: &flint_ecs::ComponentView<'_>, base: Self) -> Self {
         let text = |key: &str, base: &str| view.opt_str(key).unwrap_or(base).to_string();
         let [l0, l1, l2, l3] = &base.layer_textures;
@@ -109,14 +149,24 @@ impl TerrainConfig {
             ],
             metallic,
             roughness,
-            grass: base.grass,
+            layer_surfaces: std::array::from_fn(|i| {
+                let base = &base.layer_surfaces[i];
+                let key = |what: &str| format!("layer{i}_{what}");
+                LayerSurface {
+                    normal: text(&key("normal"), &base.normal),
+                    roughness: view.opt_f32(&key("roughness")).or(base.roughness),
+                    triplanar: view.bool(&key("triplanar"), base.triplanar),
+                }
+            }),
+            lod_distance: view.f32("lod_distance", base.lod_distance),
         }
     }
 
     /// A recipe's settings as a terrain's (#1697): its `[geometry]`, its
     /// `[textures]` (each path, which is from the spec's folder as the
     /// terrain editor reads it, made a name the project's search takes from
-    /// `scene_dir`) and its `[grass]`. No heightmap or splat map: the bake
+    /// `scene_dir`). Not its `[grass]`, which the grass package reads
+    /// (#1863). No heightmap or splat map: the bake
     /// is the terrain's.
     pub fn from_spec(source: &crate::source::SpecSource, scene_dir: &std::path::Path) -> Self {
         let spec = &source.spec;
@@ -129,6 +179,10 @@ impl TerrainConfig {
             }
         };
         let [l0, l1, l2, l3] = spec.layer_paths();
+        let layer_surfaces = spec.layer_surfaces().map(|s| LayerSurface {
+            normal: layer(s.normal.clone()),
+            ..s
+        });
         Self {
             width: geo.width,
             depth: geo.depth,
@@ -138,7 +192,7 @@ impl TerrainConfig {
             layer_textures: [layer(l0), layer(l1), layer(l2), layer(l3)],
             metallic: tex.metallic,
             roughness: tex.roughness,
-            grass: spec.grass.clone(),
+            layer_surfaces,
             ..Self::default()
         }
     }
@@ -179,6 +233,9 @@ pub struct Terrain {
     pub chunks_z: u32,
     /// All generated chunks
     pub chunks: Vec<TerrainChunk>,
+    /// Where it lies in the range it was cut from (#1888), `None` for a
+    /// terrain of its own.
+    pub range: Option<flint_geometry::ground::RangeTile>,
 }
 
 impl Terrain {
@@ -188,6 +245,18 @@ impl Terrain {
     /// `chunk_resolution` quads, with the heightmap distributed across
     /// all chunks. For small heightmaps, a single chunk is used.
     pub fn generate(heightmap: &Heightmap, config: &TerrainConfig) -> Self {
+        Self::generate_tile(heightmap, config, None)
+    }
+
+    /// [`generate`](Self::generate) for a tile cut from a range (#1888):
+    /// its chunks' normals read `range`'s ring past its edge and their uvs
+    /// its splat window ([`crate::chunk::generate_tile_chunk`]). `None` is
+    /// a terrain of its own.
+    pub fn generate_tile(
+        heightmap: &Heightmap,
+        config: &TerrainConfig,
+        range: Option<flint_geometry::ground::RangeTile>,
+    ) -> Self {
         flint_core::scope!("terrain::generate");
         let res = config.chunk_resolution.max(2);
 
@@ -200,7 +269,16 @@ impl Terrain {
 
         for row in 0..chunks_z {
             for col in 0..chunks_x {
-                let chunk = generate_chunk(heightmap, config, col, row, res, chunks_x, chunks_z);
+                let chunk = generate_tile_chunk(
+                    heightmap,
+                    config,
+                    col,
+                    row,
+                    res,
+                    chunks_x,
+                    chunks_z,
+                    range.as_ref(),
+                );
                 chunks.push(chunk);
             }
         }
@@ -215,6 +293,7 @@ impl Terrain {
             chunks_x,
             chunks_z,
             chunks,
+            range,
         }
     }
 
@@ -251,26 +330,21 @@ impl Terrain {
         (vertices, triangles)
     }
 
-    /// The chunks' vertices as one grid of heights, for a physics
-    /// heightfield (#1219). Neighbouring chunks share their edge vertices,
-    /// so the grid is `chunks_x * resolution + 1` columns (along X) by
-    /// `chunks_z * resolution + 1` rows (along Z), each height exactly the
-    /// one [`trimesh_data`](Self::trimesh_data) puts there. Each quad of the
-    /// mesh is split along the diagonal from its (x0, z0) corner to its
-    /// (x1, z1) corner, which a heightfield must do too to match it.
-    /// The kernel's ground (#1623) for this terrain, made from `config`, of
+    /// The kernel's ground tile (#1623, #1888) for this terrain, made from `config`, of
     /// the entity `entity` named `name`, its grid's first corner at
-    /// `origin`: what a host stands the scene on (physics' heightfield) and
-    /// `terrain_height` samples. The renderer's bind and a host without one
-    /// (#1343) both make it here, so the two are one surface.
+    /// `origin`, painted with `splat`: what a host stands the scene on
+    /// (physics' heightfield) and the `terrain` module samples. The
+    /// renderer's bind and a host without one (#1343) both make it here, so
+    /// the two are one surface.
     pub fn ground(
         &self,
         entity: flint_core::EntityId,
         name: &str,
         config: &TerrainConfig,
         origin: [f32; 3],
-    ) -> flint_geometry::ground::SceneGround {
-        flint_geometry::ground::SceneGround {
+        splat: Option<flint_geometry::ground::SplatWeights>,
+    ) -> flint_geometry::ground::GroundTile {
+        flint_geometry::ground::GroundTile {
             entity,
             name: name.to_string(),
             grid: self.height_grid(),
@@ -279,9 +353,18 @@ impl Terrain {
             size: [config.width, config.depth],
             height_scale: config.height_scale,
             chunks: self.chunks.len(),
+            splat,
+            range: self.range.clone(),
         }
     }
 
+    /// The chunks' vertices as one grid of heights, for a physics
+    /// heightfield (#1219). Neighbouring chunks share their edge vertices,
+    /// so the grid is `chunks_x * resolution + 1` columns (along X) by
+    /// `chunks_z * resolution + 1` rows (along Z), each height exactly the
+    /// one [`trimesh_data`](Self::trimesh_data) puts there. Each quad of the
+    /// mesh is split along the diagonal from its (x0, z0) corner to its
+    /// (x1, z1) corner, which a heightfield must do too to match it.
     pub fn height_grid(&self) -> HeightGrid {
         let Some(first) = self.chunks.first() else {
             return HeightGrid {
@@ -339,7 +422,8 @@ mod height_grid_tests {
             layer_textures: Default::default(),
             metallic: 0.0,
             roughness: 1.0,
-            grass: None,
+            layer_surfaces: Default::default(),
+            lod_distance: 0.0,
         }
     }
 

@@ -10,13 +10,13 @@
 //! ```toml
 //! [package]
 //! name = "living"            # required: [a-z][a-z0-9-]*, unique; the key a game lists
-//! version = "0.1.0"          # required: semver; the workspace version until Phase 5
+//! version = "0.1.0"          # required: semver; the package's own (ADR 0145 section 1)
 //! tier = "feature"           # required: kernel | standard | feature | game
 //! summary = "Props that hold and glide, and the wooze field"   # required, one line
-//! engine = "^0.1"            # required except on the kernel: the engine API range
+//! engine = "^0.1"            # required except on the kernel: the engine API range, held to `api`
 //! # api = "0.1.0"            # the kernel's manifest only: the engine API version
 //!
-//! [requires]                 # other packages it needs: name = version requirement
+//! [requires]                 # other packages it needs: name = a requirement their version meets
 //! procgen = "*"
 //!
 //! [build]                    # how flint build turns it on (Phase 1)
@@ -35,6 +35,7 @@
 //! archetypes = []
 //! scene_tables = ["living", "wooze"]
 //! script_modules = ["living", "wooze", "debug"]
+//! script_functions = ["tune_living", "wooze_at", ...]   # all those modules declare (#1641)
 //! commands = []              # paths below `flint`: "music chart", "asset generate"
 //! flags = []                 # its flags on a command it doesn't own: "render --ai-refine",
 //!                            #   or one value of one: "asset resolve --strategy ai_generate"
@@ -174,10 +175,24 @@ pub enum Kind {
     /// gives its meaning (`music_session.chart`, rhythm's, #1581): a scene
     /// that writes it uses this package.
     Field,
+    /// A part of a glTF model that draws only with this package, one of
+    /// [`MODEL_PARTS`] (`skin`, the rig's, #1811): a scene or prefab whose
+    /// model has one uses it.
+    ModelPart,
+    /// A function one of its script modules declares (#1641): a flint built
+    /// without the package never declared the module, so this is how it
+    /// knows a script's call of one is the package's.
+    ScriptFunction,
 }
 
+/// The parts of a glTF model the package scan reads off its file
+/// (`flint package used`, the goldens' placement check): `skin`, a model
+/// with skins, which only a build with GPU skinning draws (#1744, #1811).
+/// The package that draws one lists it under `[provides] model_parts`.
+pub const MODEL_PARTS: &[&str] = &["skin"];
+
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 11] = [
         Kind::Crate,
         Kind::Component,
         Kind::Archetype,
@@ -187,6 +202,8 @@ impl Kind {
         Kind::Flag,
         Kind::Spec,
         Kind::Field,
+        Kind::ModelPart,
+        Kind::ScriptFunction,
     ];
 
     /// Its key in `[provides]`: `scene_tables`.
@@ -201,6 +218,8 @@ impl Kind {
             Kind::Flag => "flags",
             Kind::Spec => "specs",
             Kind::Field => "fields",
+            Kind::ModelPart => "model_parts",
+            Kind::ScriptFunction => "script_functions",
         }
     }
 
@@ -216,6 +235,8 @@ impl Kind {
             Kind::Flag => "flag",
             Kind::Spec => "spec",
             Kind::Field => "field",
+            Kind::ModelPart => "model part",
+            Kind::ScriptFunction => "script function",
         }
     }
 }
@@ -241,6 +262,16 @@ pub struct Provides {
     /// `<component>.<field>` (`music_session.chart`, #1581): a scene that
     /// writes one needs this package, though the component is the other's.
     pub fields: Vec<String>,
+    /// The parts of a glTF model only it draws, each one of
+    /// [`MODEL_PARTS`] (`skin`, #1811): a scene whose model has one needs
+    /// this package.
+    pub model_parts: Vec<String>,
+    /// Every function its script modules declare (#1641), so a flint built
+    /// without it can name a script's call of one as the package's, with
+    /// `flint build` to fix it, not as an unknown function. Held to the
+    /// modules by flint-cli's completeness test; the kernel, in every
+    /// build, lists none.
+    pub script_functions: Vec<String>,
 }
 
 impl Provides {
@@ -255,7 +286,29 @@ impl Provides {
             Kind::Flag => &self.flags,
             Kind::Spec => &self.specs,
             Kind::Field => &self.fields,
+            Kind::ModelPart => &self.model_parts,
+            Kind::ScriptFunction => &self.script_functions,
         }
+    }
+
+    /// Whether `item` of `kind` is one this package provides: the same
+    /// name, or for a field, one an entry names ([`field_names`], so each
+    /// field of a family, #1896).
+    pub fn lists(&self, kind: Kind, item: &str) -> bool {
+        self.entry_for(kind, item).is_some()
+    }
+
+    /// The entry of `kind` that names `item`, as the manifest writes it:
+    /// `terrain.grass.*` for the field `terrain.grass.density` (#1896),
+    /// else `item` itself.
+    pub fn entry_for(&self, kind: Kind, item: &str) -> Option<&str> {
+        self.of(kind)
+            .iter()
+            .find(|e| match kind {
+                Kind::Field => field_names(e, item),
+                _ => *e == item,
+            })
+            .map(String::as_str)
     }
 
     /// Whether `file` (a path, or a file's name) is a spec file one of
@@ -278,6 +331,8 @@ impl Provides {
             Kind::Flag => &mut self.flags,
             Kind::Spec => &mut self.specs,
             Kind::Field => &mut self.fields,
+            Kind::ModelPart => &mut self.model_parts,
+            Kind::ScriptFunction => &mut self.script_functions,
         }
     }
 }
@@ -392,6 +447,39 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
     }
 }
 
+/// [`Packages::style_owner`] among `packages`.
+pub(crate) fn style_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let table = format!("post_process.styles.{name}");
+    packages
+        .iter()
+        .find(|p| p.provides.lists(Kind::Field, &table))
+}
+
+/// [`Packages::look_owner`] among `packages`.
+pub(crate) fn look_owner_in<'p>(packages: &'p [Package], name: &str) -> Option<&'p Package> {
+    if !is_plain_name(name) {
+        return None;
+    }
+    let file = format!("{name}.look.toml");
+    packages.iter().find(|p| {
+        p.file
+            .parent()
+            .is_some_and(|dir| vfs::is_file(dir.join("styles").join(&file)))
+    })
+}
+
+/// Whether `name` could be a style's or a look's name, `[a-z0-9_-]+`, so a
+/// path or a variant (`ascii{ramp=blocks}`) is no lookup.
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+}
+
 /// Whether `name` is a package name: `[a-z][a-z0-9-]*`.
 pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -427,7 +515,10 @@ impl Packages {
     /// a manifest that doesn't read is left out of `packages` and its
     /// mistakes are in `problems`. Then, across the manifests: a name used
     /// twice, a name other than its folder's, a requirement naming no
-    /// package, more than one kernel, and an item two packages provide.
+    /// package, more than one kernel, and an item two packages provide; and
+    /// since #2116 the versions on disk: an `engine` range the kernel's `api`
+    /// is outside, and a `[requires]` range the required package's version
+    /// is outside, each naming both numbers and both files.
     pub fn read(dir: &Path) -> Packages {
         Packages::read_with_game(dir, None)
     }
@@ -494,9 +585,21 @@ impl Packages {
 
     /// The package that provides `item` of `kind`, if one does.
     pub fn owner(&self, kind: Kind, item: &str) -> Option<&Package> {
-        self.packages
-            .iter()
-            .find(|p| p.provides.of(kind).iter().any(|i| i == item))
+        self.packages.iter().find(|p| p.provides.lists(kind, item))
+    }
+
+    /// The package whose style `name` is: the one whose `[provides] fields`
+    /// names its table, `post_process.styles.<name>` (#2018: a script's
+    /// `set_entity_style(e, "ascii")` is ascii's).
+    pub fn style_owner(&self, name: &str) -> Option<&Package> {
+        style_owner_in(&self.packages, name)
+    }
+
+    /// The package whose look `name` is: the one that keeps
+    /// `styles/<name>.look.toml` in its folder, where its player part
+    /// registers its looks from (#2018: `set_look("graphite")` is pencil's).
+    pub fn look_owner(&self, name: &str) -> Option<&Package> {
+        look_owner_in(&self.packages, name)
     }
 
     /// Whether any problem is an error.
@@ -509,6 +612,12 @@ impl Packages {
 fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
     let mut problems = Vec::new();
     let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+    // The first kernel's engine API version, which every `engine` range is
+    // held to (a second kernel is its own mistake, below)
+    let kernel_api = packages
+        .iter()
+        .find(|p| p.tier == Tier::Kernel)
+        .and_then(|k| k.api.as_deref().map(|api| (k, api)));
     let mut seen: BTreeMap<&str, &Path> = BTreeMap::new();
     for p in packages {
         if let Some(first) = seen.insert(&p.name, &p.file) {
@@ -539,6 +648,52 @@ fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
                 .file(&p.file)
                 .field("package.name"),
             );
+        }
+        // The engine range, held to the kernel's `api` (ADR 0145 section 1)
+        if let (Some(range), Some((kernel, api))) = (&p.engine, kernel_api) {
+            if !admits(range, api) {
+                problems.push(
+                    Diagnostic::error(
+                        codes::BAD_PACKAGE,
+                        format!(
+                            "`engine = \"{range}\"` doesn't admit the engine API on disk: the \
+                             kernel's `api` is {api} ({})",
+                            near(dir, &kernel.file)
+                        ),
+                    )
+                    .file(&p.file)
+                    .field("package.engine")
+                    .hint(format!(
+                        "a range that admits {api} (`engine = \"{}\"`), or a kernel whose `api` \
+                         this range admits",
+                        caret(api)
+                    )),
+                );
+            }
+        }
+        for (wanted, range) in &p.requires {
+            let Some(needed) = packages.iter().find(|q| &q.name == wanted) else {
+                continue;
+            };
+            if !admits(range, &needed.version) {
+                problems.push(
+                    Diagnostic::error(
+                        codes::BAD_PACKAGE,
+                        format!(
+                            "requires `{wanted} = \"{range}\"`, and `{wanted}` is {} ({})",
+                            needed.version,
+                            near(dir, &needed.file)
+                        ),
+                    )
+                    .file(&p.file)
+                    .field(format!("requires.{wanted}"))
+                    .hint(format!(
+                        "a range that admits {} (`{wanted} = \"{}\"`)",
+                        needed.version,
+                        caret(&needed.version)
+                    )),
+                );
+            }
         }
         for wanted in p.requires.keys() {
             if !names.contains(&wanted.as_str()) {
@@ -606,6 +761,30 @@ fn across(dir: &Path, packages: &[Package]) -> Vec<Diagnostic> {
         }
     }
     problems
+}
+
+/// Whether the requirement `req` admits `version` (#2116): Cargo's rule,
+/// which `semver::VersionReq` applies (`^0.1` is `>=0.1.0, <0.2.0`), except
+/// that `"*"` admits every version, a pre-release too, as it always has
+/// (ADR 0136 decision 3: `"*"` is "any version"). A requirement or version
+/// that doesn't parse is admitted: its file's own check names it.
+pub fn admits(req: &str, version: &str) -> bool {
+    let (Ok(req), Ok(version)) = (
+        semver::VersionReq::parse(req),
+        semver::Version::parse(version),
+    ) else {
+        return true;
+    };
+    req.comparators.is_empty() || req.matches(&version)
+}
+
+/// The caret range on `version`'s breaking number, which a hint offers:
+/// `0.1.0` is `^0.1`, `1.2.3` is `^1.2` (#2116).
+pub fn caret(version: &str) -> String {
+    match semver::Version::parse(version) {
+        Ok(v) => format!("^{}.{}", v.major, v.minor),
+        Err(_) => "*".into(),
+    }
 }
 
 /// `an integer`, `a string`: a TOML type with its article.
@@ -1071,13 +1250,21 @@ impl Parse<'_> {
                 );
             }
         }
+        if !out.script_functions.is_empty() && out.script_modules.is_empty() {
+            self.error(
+                "provides.script_functions",
+                "script functions with no script module: list the module that declares them \
+                 under [provides] script_modules",
+            );
+        }
         for (i, field) in out.fields.clone().iter().enumerate() {
             if field_of(field).is_none() {
                 self.error(
                     format!("provides.fields[{i}]"),
                     format!(
                         "`{field}` is no field: a component's name, `.` and one of its \
-                         fields, as `music_session.chart`"
+                         fields, as `music_session.chart`, or a family of them ending in \
+                         `.*`, as `terrain.grass.*`"
                     ),
                 );
             }
@@ -1087,11 +1274,95 @@ impl Parse<'_> {
 }
 
 /// A `[provides] fields` entry read: `("music_session", "chart")` of
-/// `music_session.chart`. `None` unless it is two names one `.` apart.
+/// `music_session.chart`. The field may be a dotted key, as a schema
+/// declares `"grass.enabled"` on `terrain`, and its last part may be `*`
+/// (#1896): `terrain.grass.*` names every `grass.<key>` field of a
+/// terrain, one entry for a family of keys. `None` unless it is a
+/// component's name, `.`, then the field's names one `.` apart, a `*`
+/// only last and only after a name.
 pub fn field_of(entry: &str) -> Option<(&str, &str)> {
     let (component, field) = entry.split_once('.')?;
     let name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    (name(component) && name(field)).then_some((component, field))
+    let parts: Vec<&str> = field.split('.').collect();
+    let (last, before) = parts.split_last()?;
+    let fits =
+        before.iter().all(|p| name(p)) && (name(last) || (*last == "*" && !before.is_empty()));
+    (name(component) && fits).then_some((component, field))
+}
+
+/// Whether the `[provides] fields` entry `entry` names `item`, a field as
+/// a scene writes it (`<component>.<key>`, the key whole:
+/// `terrain.grass.enabled`): the same text, or under an entry's `.*`, a
+/// field the part before the `*` starts (`terrain.grass.*` names
+/// `terrain.grass.density`, never `terrain.grass` or `terrain.grassy`).
+pub fn field_names(entry: &str, item: &str) -> bool {
+    match entry.strip_suffix('*') {
+        Some(prefix) => item.len() > prefix.len() && item.starts_with(prefix),
+        None => entry == item,
+    }
+}
+
+/// Whether an entity writes a field the `[provides] fields` entry `entry`
+/// names, `component` being its table of a component by name (#1896): the
+/// question a host asks of a package's fields when the package isn't there
+/// to read them, an entry a family or one field alike.
+pub fn writes_field<'v>(entry: &str, component: impl Fn(&str) -> Option<&'v toml::Value>) -> bool {
+    let Some((name, _)) = field_of(entry) else {
+        return false;
+    };
+    component(name)
+        .and_then(toml::Value::as_table)
+        .is_some_and(|t| t.keys().any(|k| field_names(entry, &format!("{name}.{k}"))))
+}
+
+/// The style whose table a `[provides] fields` entry names (#2016):
+/// `ascii` of `post_process.styles.ascii`, the table of a style a package
+/// brings under the kernel's `[post_process.styles]`. A `style_mask`
+/// names that style by the same name (`style = "ascii"`), so the entry is
+/// how a host that lacks the package finds a mask that uses it. `None` for
+/// any other entry, a family (`post_process.styles.*`) among them.
+pub fn style_of_field(entry: &str) -> Option<&str> {
+    entry
+        .strip_prefix("post_process.styles.")
+        .filter(|style| is_style_name(style))
+}
+
+/// A style's name as a `post_process.styles.<name>` key gives it: one part,
+/// letters, digits and `_`.
+fn is_style_name(style: &str) -> bool {
+    !style.is_empty() && style.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether a scene's top-level tables (`tables`, as written) write what a
+/// `[provides] fields` entry on a scene table names (#1915): the invert
+/// package's `post_process.styles.invert`, the table of a style it brings
+/// under the kernel's `[post_process.styles]`. The entry's parts are
+/// followed as nested tables (a dotted key written whole counts too, as a
+/// component's field is), and a last `*` is any key there.
+pub fn table_writes_field(entry: &str, tables: &toml::Table) -> bool {
+    let Some((table, field)) = field_of(entry) else {
+        return false;
+    };
+    let Some(mut at) = tables.get(table) else {
+        return false;
+    };
+    let parts: Vec<&str> = field.split('.').collect();
+    for (i, part) in parts.iter().enumerate() {
+        let Some(t) = at.as_table() else {
+            return false;
+        };
+        if *part == "*" {
+            return !t.is_empty();
+        }
+        if i + 1 < parts.len() && t.contains_key(&parts[i..].join(".")) {
+            return true;
+        }
+        match t.get(*part) {
+            Some(v) => at = v,
+            None => return false,
+        }
+    }
+    true
 }
 
 /// A `[provides] specs` pattern's ending: `.procgen.toml` of

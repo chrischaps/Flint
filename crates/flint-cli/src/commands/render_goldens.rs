@@ -111,9 +111,12 @@ use std::process::Command;
 #[command(after_help = "Manifest format: `flint goldens` in the book \
     (guides/headless-rendering.md#golden-suites).")]
 pub struct GoldensArgs {
-    /// The suite: a `.goldens.toml` of cases, each a scene and its
-    /// `flint render` flags, compared with a golden PNG beside the manifest
-    pub manifest: String,
+    /// The suites: each a `.goldens.toml` of cases, a scene and its
+    /// `flint render` flags each, compared with a golden PNG beside the
+    /// manifest. None: every list of the engine this is run in, the
+    /// kernel's and each package's (`packages/<name>/goldens/`), skipping
+    /// those of the packages this build lacks
+    pub manifest: Vec<String>,
 
     #[command(flatten)]
     pub golden: GoldenArgs,
@@ -121,7 +124,21 @@ pub struct GoldensArgs {
 
 /// Run `flint goldens`.
 pub fn run_command(args: GoldensArgs) -> Result<()> {
-    run(&args.manifest, &args.golden)
+    let lists: Vec<PathBuf> = if args.manifest.is_empty() {
+        let here = std::env::current_dir().context("finding the working directory")?;
+        let engine = super::golden_lists::engine_root_from(&here).with_context(|| {
+            format!(
+                "no manifest given, and {} is in no engine checkout (no {} above it): \
+                 name a .goldens.toml",
+                here.display(),
+                super::golden_lists::KERNEL_LIST
+            )
+        })?;
+        super::golden_lists::engine_lists(&engine)
+    } else {
+        args.manifest.iter().map(PathBuf::from).collect()
+    };
+    run_lists(&lists, &args.golden)
 }
 
 /// The flags `flint goldens` takes.
@@ -174,6 +191,11 @@ pub struct GoldenArgs {
     /// the device: for checking that the reuse changes no pixel, in one process
     #[arg(long)]
     pub fresh_pipelines: bool,
+
+    /// Fail, rather than skip, when a list's package (`[suite] package`)
+    /// is not in this build: for the build that has every package (#1745)
+    #[arg(long)]
+    pub require_packages: bool,
 }
 
 #[derive(Deserialize)]
@@ -199,6 +221,15 @@ struct Suite {
     height: u32,
     #[serde(default)]
     args: Vec<String>,
+    /// The package whose list this is (#1745): its cases run only in a
+    /// build that has it. None: the kernel's, which every build runs.
+    #[serde(default)]
+    package: Option<String>,
+    /// The other packages its cases draw, beyond `package` and what that
+    /// requires (#1811: grass's cases with a skinned YBot, `["rig"]`): the
+    /// list runs only in a build with each of them too.
+    #[serde(default)]
+    with: Vec<String>,
 }
 
 fn default_width() -> u32 {
@@ -574,6 +605,8 @@ pub(crate) struct CaseReport {
     /// copied into the out dir for the contact sheet.
     #[serde(skip)]
     pub had_golden: bool,
+    /// The package whose list the case is in (#1745); none: the kernel's.
+    pub package: Option<String>,
 }
 
 impl CaseReport {
@@ -678,6 +711,17 @@ fn user_style_errors(host: &super::render::RenderHost) -> String {
         .collect()
 }
 
+/// `path` from the working directory where it lies under it, with `/`.
+fn from_here(path: &Path) -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf))
+        .unwrap_or_else(|| path.to_path_buf())
+        .display()
+        .to_string()
+        .replace('\\', "/")
+}
+
 /// Sets the working directory back when dropped.
 struct CwdGuard(Option<PathBuf>);
 
@@ -766,30 +810,110 @@ fn render_in_process(
     }
 }
 
-pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
+/// One list as a run reads it (#1745): its manifest, the folder its goldens
+/// are in, the root its cases run from, and whether this build has its
+/// package.
+struct List {
+    path: PathBuf,
+    manifest: Manifest,
+    here: PathBuf,
+    root: PathBuf,
+    built: bool,
+}
+
+impl List {
+    fn read(path: &Path) -> Result<List> {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let manifest: Manifest =
+            toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        let here = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Absolute, as in-process cases run with the suite's root as the
+        // working directory
+        let here = std::path::absolute(here).unwrap_or_else(|_| here.to_path_buf());
+        let root = match &manifest.suite.root {
+            Some(r) => here.join(r),
+            None => PathBuf::from("."),
+        };
+        let root = std::path::absolute(&root).unwrap_or(root);
+        // A list of a package this build lacks is skipped, saying so
+        let built = manifest
+            .suite
+            .needs()
+            .all(|p| flint_player::packages::registry().has(p));
+        Ok(List {
+            path: path.to_path_buf(),
+            manifest,
+            here,
+            root,
+            built,
+        })
+    }
+
+    /// `the kernel's`, `` `<package>`'s `` or `` `<package>`'s with `rig` ``,
+    /// for what a run prints.
+    fn whose(&self) -> String {
+        let with: String = self
+            .manifest
+            .suite
+            .with
+            .iter()
+            .map(|w| format!(" with `{w}`"))
+            .collect();
+        match &self.manifest.suite.package {
+            Some(p) => format!("`{p}`'s{with}"),
+            None => "the kernel's".into(),
+        }
+    }
+
+    /// The packages its cases need that this build lacks.
+    fn lacking(&self) -> Vec<String> {
+        self.manifest
+            .suite
+            .needs()
+            .filter(|p| !flint_player::packages::registry().has(p))
+            .map(String::from)
+            .collect()
+    }
+}
+
+impl Suite {
+    /// The packages a build must have to run the list: its own, then its
+    /// `with` (#1811).
+    fn needs(&self) -> impl Iterator<Item = &str> {
+        self.package
+            .iter()
+            .chain(self.with.iter())
+            .map(String::as_str)
+    }
+}
+
+/// Run every case of `paths`' lists as one run (#1745): one device, one
+/// out dir, one report and sheet. A case's name is unique across them. A
+/// list whose package this build lacks has its cases skipped, each saying
+/// why, and each case must sit in the list its files say
+/// ([`super::golden_lists::misplaced`]).
+pub fn run_lists(paths: &[PathBuf], args: &GoldenArgs) -> Result<()> {
     let started_suite = std::time::Instant::now();
-    let manifest_path = Path::new(manifest_path);
-    let text = std::fs::read_to_string(manifest_path)
-        .with_context(|| format!("reading {}", manifest_path.display()))?;
-    let manifest: Manifest =
-        toml::from_str(&text).with_context(|| format!("parsing {}", manifest_path.display()))?;
-    let here = manifest_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    // Absolute, as in-process cases run with the suite's root as the
-    // working directory
-    let here = std::path::absolute(here).unwrap_or_else(|_| here.to_path_buf());
-    let root = match &manifest.suite.root {
-        Some(r) => here.join(r),
-        None => PathBuf::from("."),
+    let lists = paths
+        .iter()
+        .map(|p| List::read(p))
+        .collect::<Result<Vec<_>>>()?;
+    let suite_name = match lists.as_slice() {
+        [one] => one.manifest.suite.name.clone(),
+        _ => "goldens".to_string(),
     };
-    let root = std::path::absolute(&root).unwrap_or(root);
+    let manifest_shown = lists
+        .iter()
+        .map(|l| l.path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
     let out_dir = match &args.out_dir {
         Some(d) => PathBuf::from(d),
-        None => std::env::temp_dir()
-            .join("flint-goldens")
-            .join(&manifest.suite.name),
+        None => std::env::temp_dir().join("flint-goldens").join(&suite_name),
     };
     let golden_copies = out_dir.join("golden");
     std::fs::create_dir_all(&golden_copies)
@@ -798,43 +922,76 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
     let out_dir = std::path::absolute(&out_dir).unwrap_or(out_dir);
     let golden_copies = out_dir.join("golden");
 
-    let mut names = std::collections::HashSet::new();
-    for case in &manifest.cases {
-        case.check()
-            .with_context(|| format!("in {}", manifest_path.display()))?;
-        if !names.insert(case.name.as_str()) {
-            bail!(
-                "case '{}' appears twice in {}",
-                case.name,
-                manifest_path.display()
-            );
+    let mut names = std::collections::HashMap::new();
+    for list in &lists {
+        for case in &list.manifest.cases {
+            case.check()
+                .with_context(|| format!("in {}", list.path.display()))?;
+            if let Some(first) = names.insert(case.name.as_str(), &list.path) {
+                bail!(
+                    "case '{}' appears twice: in {} and {}",
+                    case.name,
+                    first.display(),
+                    list.path.display()
+                );
+            }
         }
     }
     // A filter that names a case exactly picks that one; otherwise it
     // picks every case whose name contains it
     let picks = |c: &Case| {
         args.cases.iter().any(|f| {
-            let exact = manifest.cases.iter().any(|k| k.name == *f);
-            if exact {
+            if names.contains_key(f.as_str()) {
                 c.name == *f
             } else {
                 c.name.contains(f.as_str())
             }
         })
     };
-    let chosen: Vec<&Case> = manifest
-        .cases
+    let chosen: Vec<(&List, &Case)> = lists
         .iter()
-        .filter(|c| args.cases.is_empty() || picks(c))
+        .flat_map(|l| l.manifest.cases.iter().map(move |c| (l, c)))
+        .filter(|(_, c)| args.cases.is_empty() || picks(c))
         .collect();
     if chosen.is_empty() {
-        bail!("no cases to run in {}", manifest_path.display());
+        bail!("no cases to run in {manifest_shown}");
+    }
+    // Each case in the list its files say (#1745): the kernel's reaches no
+    // package, a package's its own and what that requires
+    let mut misplaced = Vec::new();
+    let mut packages_by_root: std::collections::HashMap<
+        &Path,
+        Option<flint_core::package::Packages>,
+    > = Default::default();
+    for (list, case) in &chosen {
+        let packages = packages_by_root
+            .entry(list.root.as_path())
+            .or_insert_with(|| super::golden_lists::packages_for(&list.root));
+        let Some(packages) = packages else {
+            continue;
+        };
+        let mut uses = super::golden_lists::case_uses(&list.root, &case.scene, packages);
+        super::golden_lists::arg_uses(&case.args, packages, &mut uses);
+        misplaced.extend(super::golden_lists::misplaced(
+            &case.name,
+            list.manifest.suite.package.as_deref(),
+            &list.manifest.suite.with,
+            &uses,
+            packages,
+        ));
+    }
+    if !misplaced.is_empty() {
+        bail!(
+            "{} case(s) in the wrong list:\n  {}",
+            misplaced.len(),
+            misplaced.join("\n  ")
+        );
     }
 
     let flint = std::env::current_exe().context("finding the flint binary")?;
     crate::output::say!(
         "goldens '{}': {} case(s){}, {}, from {}",
-        manifest.suite.name,
+        suite_name,
         chosen.len(),
         if args.bless || args.bless_variant {
             ", blessing"
@@ -846,8 +1003,66 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
         } else {
             "one process"
         },
-        root.display()
+        lists
+            .iter()
+            .map(|l| l.root.display().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+            .join(", ")
     );
+    // What this build runs of each list, and what it skips and why (#1745)
+    let mut skipped_packages: Vec<String> = Vec::new();
+    let mut skipped_cases = 0;
+    for list in &lists {
+        let count = chosen
+            .iter()
+            .filter(|(l, _)| std::ptr::eq(*l, list))
+            .count();
+        if count == 0 {
+            continue;
+        }
+        if list.built {
+            crate::output::say!(
+                "  list  {} ({count} case(s)): {}",
+                list.whose(),
+                from_here(&list.path)
+            );
+        } else {
+            let lacking = list.lacking();
+            crate::output::say!(
+                "  skip  {} ({count} case(s)): this build has no {} (Cargo feature{} {})",
+                list.whose(),
+                lacking
+                    .iter()
+                    .map(|p| format!("`{p}` package"))
+                    .collect::<Vec<_>>()
+                    .join(" or "),
+                if lacking.len() > 1 { "s" } else { "" },
+                lacking
+                    .iter()
+                    .map(|p| format!("`{p}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            skipped_cases += count;
+            for p in lacking {
+                if !skipped_packages.contains(&p) {
+                    skipped_packages.push(p);
+                }
+            }
+        }
+    }
+    if args.require_packages && !skipped_packages.is_empty() {
+        bail!(
+            "--require-packages, and this build lacks {}: build with every package",
+            skipped_packages
+                .iter()
+                .map(|p| format!("`{p}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 
     // The adapter the cases will draw on (in this process, or children that
     // inherit WGPU_BACKEND / WGPU_ADAPTER_NAME), so a report says what drew
@@ -885,18 +1100,26 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
     let keep_pipelines = !args.isolate && !args.fresh_pipelines;
     flint_render::pipeline_cache::set_enabled(keep_pipelines);
     flint_render::pipeline_cache::reset_counts();
-    let _cwd = if args.isolate {
-        CwdGuard(None)
+    let _cwd = CwdGuard(if args.isolate {
+        None
     } else {
-        let back = std::env::current_dir().ok();
-        std::env::set_current_dir(&root).with_context(|| format!("entering {}", root.display()))?;
-        CwdGuard(back)
-    };
+        std::env::current_dir().ok()
+    });
+    let mut entered: Option<&Path> = None;
 
     let mut reports = Vec::new();
     let mut failed = 0usize;
     let mut no_gpu = false;
-    for case in chosen {
+    for (list, case) in chosen {
+        let manifest = &list.manifest;
+        let here = &list.here;
+        let root = &list.root;
+        // In this process each case runs from its own list's root
+        if !args.isolate && entered != Some(root.as_path()) {
+            std::env::set_current_dir(root)
+                .with_context(|| format!("entering {}", root.display()))?;
+            entered = Some(root.as_path());
+        }
         let width = case.width.unwrap_or(manifest.suite.width);
         let height = case.height.unwrap_or(manifest.suite.height);
         // A case that matches a second render of its own wants it exact:
@@ -958,7 +1181,16 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
             message: None,
             ms: 0,
             had_golden: false,
+            package: manifest.suite.package.clone(),
         };
+        if !list.built {
+            report.message = Some(format!(
+                "this build has no `{}` package",
+                list.lacking().join("` or `")
+            ));
+            reports.push(report);
+            continue;
+        }
         if no_gpu {
             report.message = Some("no GPU adapter".into());
             reports.push(report);
@@ -1023,9 +1255,9 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
         let started = std::time::Instant::now();
         let mut draw = |argv: &[std::ffi::OsString]| {
             if args.isolate {
-                render_spawned(&flint, &root, argv)
+                render_spawned(&flint, root, argv)
             } else {
-                render_in_process(&mut host, &flint, &root, argv)
+                render_in_process(&mut host, &flint, root, argv)
             }
         };
         let mut rendered = draw(&argv)?;
@@ -1208,8 +1440,7 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
             if let Some(parent) = golden.parent() {
                 std::fs::create_dir_all(parent).ok();
             }
-            got.save(&golden)
-                .with_context(|| format!("writing {}", golden.display()))?;
+            save_golden(&got, &golden).with_context(|| format!("writing {}", golden.display()))?;
             if let (Some(path), Some(text)) = (&text_golden, &got_text) {
                 std::fs::write(path, text)
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -1334,8 +1565,8 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
     std::fs::write(&report_path, serde_json::to_string_pretty(&reports)?)
         .with_context(|| format!("writing {}", report_path.display()))?;
     let sheet = super::golden_sheet::Sheet {
-        suite: &manifest.suite.name,
-        manifest: &manifest_path.display().to_string(),
+        suite: &suite_name,
+        manifest: &manifest_shown,
         bless: blessing || args.bless_drifted,
         isolate: args.isolate,
         seconds,
@@ -1362,9 +1593,22 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
     // failing suite prints it before the error that exits 1
     crate::output::when_json(|| {
         let shown = |p: &Path| p.display().to_string().replace('\\', "/");
+        let lists: Vec<_> = lists
+            .iter()
+            .map(|l| {
+                serde_json::json!({
+                    "manifest": shown(&l.path),
+                    "package": l.manifest.suite.package,
+                    "with": l.manifest.suite.with,
+                    "built": l.built,
+                })
+            })
+            .collect();
         serde_json::json!({
-            "suite": manifest.suite.name,
-            "manifest": shown(manifest_path),
+            "suite": suite_name,
+            "manifest": manifest_shown.replace('\\', "/"),
+            "lists": lists,
+            "skipped_packages": skipped_packages,
             "valid": failed == 0 || blessing,
             "failed": failed,
             "drifted": drifted,
@@ -1376,6 +1620,12 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
         })
     });
 
+    if !skipped_packages.is_empty() {
+        crate::output::say!(
+            "skipped {skipped_cases} case(s) of the packages this build lacks: {}",
+            skipped_packages.join(", ")
+        );
+    }
     if failed > 0 && !blessing {
         bail!("{failed} case(s) failed against their goldens");
     }
@@ -1393,9 +1643,77 @@ pub fn run(manifest_path: &str, args: &GoldenArgs) -> Result<()> {
     Ok(())
 }
 
+/// A golden as `--bless` writes it (#1918): RGB when every pixel is opaque,
+/// as a render's are, at the encoder's best compression. A golden is read
+/// back `to_rgba8()`, so this is the render pixel for pixel, in fewer bytes
+/// than `RgbaImage::save` wrote (fast zlib, an alpha of 255 everywhere):
+/// measured at #1918, 18 to 71% of them by case (`ascii-full-dither` 157.7
+/// to 28.3 KB), within about 1% of `pack_book_images.py --goldens`, which
+/// packed all the goldens to 58% of them (29.41 to 17.14 MB). Every byte
+/// here is in every game's `engine/` (ADR 0122), and `scripts/size-check.py`
+/// refuses a golden PNG that still carries alpha.
+fn save_golden(img: &image::RgbaImage, path: &Path) -> Result<()> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    let (w, h) = img.dimensions();
+    let raw = img.as_raw();
+    let opaque = raw.chunks_exact(4).all(|p| p[3] == 255);
+    let rgb;
+    let (bytes, colour) = if opaque {
+        rgb = image::DynamicImage::ImageRgba8(img.clone()).into_rgb8();
+        (rgb.as_raw().as_slice(), ExtendedColorType::Rgb8)
+    } else {
+        (raw.as_slice(), ExtendedColorType::Rgba8)
+    };
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Best, FilterType::Adaptive)
+        .write_image(bytes, w, h, colour)?;
+    std::fs::write(path, out)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1918: a blessed golden is RGB when the render is opaque, reads back
+    /// as the same RGBA pixels, and is smaller than `RgbaImage::save`'s.
+    #[test]
+    fn a_blessed_golden_is_packed_and_reads_back_the_same_pixels() {
+        let dir = std::env::temp_dir().join(format!("flint-save-golden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = image::RgbaImage::from_fn(97, 61, |x, y| {
+            image::Rgba([
+                (x * 7 % 251) as u8,
+                (y * 13 % 241) as u8,
+                ((x ^ y) % 199) as u8,
+                255,
+            ])
+        });
+        let packed = dir.join("packed.png");
+        let plain = dir.join("plain.png");
+        save_golden(&img, &packed).unwrap();
+        img.save(&plain).unwrap();
+        let back = image::open(&packed).unwrap();
+        assert_eq!(back.color(), image::ColorType::Rgb8);
+        assert_eq!(back.to_rgba8(), img);
+        let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+        assert!(
+            size(&packed) < size(&plain),
+            "{} vs {}",
+            size(&packed),
+            size(&plain)
+        );
+
+        // A render with any transparency keeps its alpha
+        let mut clear = img.clone();
+        clear.put_pixel(3, 4, image::Rgba([1, 2, 3, 128]));
+        save_golden(&clear, &packed).unwrap();
+        let back = image::open(&packed).unwrap();
+        assert_eq!(back.color(), image::ColorType::Rgba8);
+        assert_eq!(back.to_rgba8(), clear);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn solid(v: u8) -> image::RgbaImage {
         image::RgbaImage::from_pixel(10, 10, image::Rgba([v, v, v, 255]))
@@ -1471,10 +1789,55 @@ mod tests {
         );
     }
 
-    fn stylize_manifest() -> (PathBuf, Manifest) {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/stylize.goldens.toml");
-        let manifest = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        (path, manifest)
+    /// Every list of the engine (#1745): the kernel's, then each package's.
+    fn every_manifest() -> Vec<(PathBuf, Manifest)> {
+        let root =
+            super::super::golden_lists::engine_root_from(Path::new(env!("CARGO_MANIFEST_DIR")))
+                .unwrap();
+        super::super::golden_lists::engine_lists(&root)
+            .into_iter()
+            .map(|path| {
+                let manifest = toml::from_str(&std::fs::read_to_string(&path).unwrap())
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                (path, manifest)
+            })
+            .collect()
+    }
+
+    /// Every case of every list.
+    fn every_case() -> Vec<Case> {
+        every_manifest()
+            .into_iter()
+            .flat_map(|(_, m)| m.cases)
+            .collect()
+    }
+
+    /// The lists (#1745): the kernel's has no package, each package's names
+    /// its own folder's package, and a case name is one case across them
+    /// all, as a run of every list needs (one out dir).
+    #[test]
+    fn each_package_list_names_its_package_and_names_are_unique() {
+        let lists = every_manifest();
+        assert!(lists.len() > 1, "no package has a list");
+        let mut names = std::collections::HashSet::new();
+        for (i, (path, manifest)) in lists.iter().enumerate() {
+            let folder = path
+                .parent()
+                .and_then(|g| g.parent())
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned());
+            match &manifest.suite.package {
+                None => assert_eq!(i, 0, "{}: a package's list names it", path.display()),
+                Some(p) => assert_eq!(Some(p), folder.as_ref(), "{}", path.display()),
+            }
+            for case in &manifest.cases {
+                assert!(
+                    names.insert(case.name.clone()),
+                    "case '{}' twice",
+                    case.name
+                );
+            }
+        }
     }
 
     #[test]
@@ -1494,34 +1857,35 @@ mod tests {
     #[test]
     fn every_case_parses_as_flint_render() {
         use clap::Parser;
-        let (_, manifest) = stylize_manifest();
-        for case in &manifest.cases {
-            case.check().unwrap();
-            // A sequence case's flags are its keys' (#478)
-            let sequence = case.frames.map(|_| {
-                [
-                    "--flip-json".to_string(),
-                    "f.json".into(),
-                    "--last-frame".into(),
-                ]
-            });
-            let argv = ["flint render".to_string(), case.scene.clone()]
-                .into_iter()
-                .chain(manifest.suite.args.iter().cloned())
-                .chain(case.args.iter().cloned())
-                .chain(case.sequence_flags())
-                .chain(sequence.into_iter().flatten());
-            if let Err(e) = RenderCli::try_parse_from(argv) {
-                panic!("case '{}': {e}", case.name);
-            }
-            // ...and so do the flags of the render it must match (#417)
-            if let Some(flags) = &case.matches {
+        for (_, manifest) in every_manifest() {
+            for case in &manifest.cases {
+                case.check().unwrap();
+                // A sequence case's flags are its keys' (#478)
+                let sequence = case.frames.map(|_| {
+                    [
+                        "--flip-json".to_string(),
+                        "f.json".into(),
+                        "--last-frame".into(),
+                    ]
+                });
                 let argv = ["flint render".to_string(), case.scene.clone()]
                     .into_iter()
                     .chain(manifest.suite.args.iter().cloned())
-                    .chain(flags.iter().cloned());
+                    .chain(case.args.iter().cloned())
+                    .chain(case.sequence_flags())
+                    .chain(sequence.into_iter().flatten());
                 if let Err(e) = RenderCli::try_parse_from(argv) {
-                    panic!("case '{}' matches: {e}", case.name);
+                    panic!("case '{}': {e}", case.name);
+                }
+                // ...and so do the flags of the render it must match (#417)
+                if let Some(flags) = &case.matches {
+                    let argv = ["flint render".to_string(), case.scene.clone()]
+                        .into_iter()
+                        .chain(manifest.suite.args.iter().cloned())
+                        .chain(flags.iter().cloned());
+                    if let Err(e) = RenderCli::try_parse_from(argv) {
+                        panic!("case '{}' matches: {e}", case.name);
+                    }
                 }
             }
         }
@@ -1608,10 +1972,25 @@ mod tests {
 
     #[test]
     fn every_case_has_a_golden_and_every_golden_a_case() {
-        let (path, manifest) = stylize_manifest();
-        let dir = path.parent().unwrap();
+        // A folder may hold more than one list (#1811: a package's own and
+        // its list with the rig), whose goldens lie side by side
+        let mut by_folder: std::collections::BTreeMap<PathBuf, Vec<Case>> = Default::default();
+        for (path, manifest) in every_manifest() {
+            by_folder
+                .entry(path.parent().unwrap().to_path_buf())
+                .or_default()
+                .extend(manifest.cases);
+        }
+        for (dir, cases) in &by_folder {
+            golden_files_match_cases(dir, cases);
+        }
+    }
+
+    /// One folder's half of the test above: its goldens are its lists'
+    /// cases', no more and no fewer.
+    fn golden_files_match_cases(dir: &Path, cases: &[Case]) {
         let mut used = std::collections::HashSet::new();
-        for case in &manifest.cases {
+        for case in cases {
             // A case that matches its own reference render has no golden
             // file, and a golden it named would never be read
             // ...nor does a sequence case, held to a budget (#478)
@@ -1664,11 +2043,11 @@ mod tests {
     /// debug view that turns it on).
     #[test]
     fn every_registered_style_has_a_golden_case() {
-        let (_, manifest) = stylize_manifest();
+        let cases = every_case();
         // Built-ins only: user styles (ADR 0112) that other tests in this
         // process registered aren't the engine's to golden (#417)
         for d in flint_render::stylize::builtins().iter() {
-            let reached = manifest.cases.iter().any(|c| {
+            let reached = cases.iter().any(|c| {
                 c.args.windows(2).any(|w| {
                     (w[0] == "--style"
                         && (w[1] == d.name || w[1].starts_with(&format!("{}:", d.name))))
@@ -1677,7 +2056,7 @@ mod tests {
             });
             assert!(
                 reached,
-                "style '{}' has no case in stylize.goldens.toml: add one and --bless it",
+                "style '{}' has no case in any golden list: add one and --bless it",
                 d.name
             );
         }
@@ -1687,9 +2066,10 @@ mod tests {
     /// bench, which carries ASCII and pencil props both, moves with either
     /// style, so only the mask views and the one deliberately mixed case
     /// may use it. Anything else picks `stylize_props_<style>` or `_plain`.
+    /// In every list: they are the rig's since #1811 (its YBot is skinned).
     #[test]
     fn only_the_mixed_cases_use_the_mixed_props_bench() {
-        let (_, manifest) = stylize_manifest();
+        let cases = every_case();
         let mixed = [
             "style-mask",
             "style-mask-msaa4",
@@ -1698,7 +2078,7 @@ mod tests {
             "ascii-full-yields-to-pencil",
             "ascii-cell-yields-to-pencil",
         ];
-        for case in &manifest.cases {
+        for case in &cases {
             if case.scene == "tests/fixtures/scenes/stylize_props.scene.toml" {
                 assert!(
                     mixed.contains(&case.name.as_str()),
@@ -1711,7 +2091,7 @@ mod tests {
         }
         for name in mixed {
             assert!(
-                manifest.cases.iter().any(|c| c.name == name),
+                cases.iter().any(|c| c.name == name),
                 "the mixed case '{name}' is gone"
             );
         }
@@ -1723,32 +2103,50 @@ mod tests {
     /// tests/fixtures/scenes/ with the assets it loads.
     #[test]
     fn no_golden_case_loads_an_example() {
-        let (_, manifest) = stylize_manifest();
-        for case in &manifest.cases {
-            assert!(
-                case.scene.starts_with("tests/fixtures/scenes/")
-                    || case
-                        .scene
-                        .starts_with("crates/flint-cli/tests/golden/fixtures/"),
-                "case '{}' loads {}: goldens load copies under tests/fixtures/scenes/",
-                case.name,
-                case.scene
-            );
+        for (_, manifest) in every_manifest() {
+            // A package's cases load the scenes in its own folder (#1745)
+            let own = manifest
+                .suite
+                .package
+                .as_ref()
+                .map(|p| format!("packages/{p}/goldens/scenes/"));
+            for case in &manifest.cases {
+                let fixture = match &own {
+                    // Its own scenes, or the frozen ones it shares with other
+                    // tests, whose files resolve beside them (#1742: the
+                    // grass package's cases)
+                    Some(own) => {
+                        case.scene.starts_with(own.as_str())
+                            || case.scene.starts_with("tests/fixtures/scenes/")
+                    }
+                    None => {
+                        case.scene.starts_with("tests/fixtures/scenes/")
+                            || case
+                                .scene
+                                .starts_with("crates/flint-cli/tests/golden/fixtures/")
+                    }
+                };
+                assert!(
+                    fixture,
+                    "case '{}' loads {}: goldens load copies under tests/fixtures/scenes/, \
+                     or a package's under its packages/<name>/goldens/scenes/",
+                    case.name, case.scene
+                );
+            }
         }
     }
 
     /// A new look adds a golden case too (#279).
     #[test]
     fn every_shipped_look_has_a_golden_case() {
-        let (_, manifest) = stylize_manifest();
+        let cases = every_case();
         for look in flint_render::look::builtin_names() {
-            let reached = manifest
-                .cases
+            let reached = cases
                 .iter()
                 .any(|c| c.args.windows(2).any(|w| w[0] == "--look" && w[1] == look));
             assert!(
                 reached,
-                "look '{look}' has no case in stylize.goldens.toml: add one and --bless it"
+                "look '{look}' has no case in any golden list: add one and --bless it"
             );
         }
     }

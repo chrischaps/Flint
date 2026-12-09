@@ -158,24 +158,42 @@ pub(super) fn render_still(
         RendererConfig {
             show_grid: !args.camera.no_grid,
             sample_count: args.shading.msaa,
-            // The run's packages' render features (ADR 0141, #1736)
-            features: flint_package::render::RenderFeatures::from_points(crate::points(), "render"),
+            // The run's packages' render features (ADR 0141, #1736), of
+            // those the project's `[packages]` lets in (#1801)
+            features: flint_package::render::RenderFeatures::from_points(
+                crate::points(),
+                "render",
+                packages.as_ref(),
+            ),
+            composer: flint_package::render::RenderFeatures::composer_from_points(
+                crate::points(),
+                "render",
+                packages.as_ref(),
+            ),
+            // The scene's binding hands it its styles (`bind_scene`), the
+            // run's style packages' among them (#1915)
+            styles: None,
         },
     );
     drop(made);
     // Parts skipped or repeated by label (#1317)
     renderer.set_pass_knobs(args.measure.pass_knobs.knobs()?);
 
-    // The scene bound, its levers set (#739), as every stage does
-    bind_capture_scene(
+    // The scene bound, its levers set (#739), as every stage does. A still
+    // runs no scripts, so nothing reads the ground it hands back
+    let _ground = bind_capture_scene(
         args,
         ctx,
         &mut renderer,
-        &world,
+        &mut world,
         &scene_file,
         binding,
         packages.as_ref(),
+        camera.position.to_array(),
     );
+
+    // A package's debug view (#1770) reads the scene before its models load
+    let mut debug_view = DebugViewRun::before_models(args, &world, packages.as_ref());
 
     // Load models and textures from the scene
     let config = ModelLoadConfig::in_project(assets.project.clone(), &args.scene);
@@ -240,18 +258,17 @@ pub(super) fn render_still(
     // at a given --particle-time is reproducible run to run.
     // The particles package's system (#1622): `render` refused
     // --particle-time already in a flint without it
-    let mut particle_sim: Option<Box<dyn flint_render::ParticleSource>> = None;
+    let mut particle_sim: Option<Box<dyn flint_package::particles::ParticleSource>> = None;
     if let (Some(seconds), Some(point)) = (args.clock.particle_time, particles()) {
         let mut particles = (point.new)();
         let project = &config.project;
         particles
             .load(project, &args.scene, &world)
             .context("Failed to initialize particles")?;
-        flint_render::load_scene_particle_textures(
+        particles.load_textures(
             &mut renderer,
             &ctx.device,
             &ctx.queue,
-            &particles.texture_names(),
             project,
             Path::new(&args.scene).parent().unwrap_or(Path::new(".")),
         );
@@ -266,17 +283,28 @@ pub(super) fn render_still(
         particle_sim = Some(particles);
     }
 
-    // The frame's inputs, and the world read into the draw lists (#739)
-    let particle_draws = particle_sim.as_ref().map(|p| p.draw_data());
-    renderer.prepare(
-        &ctx.device,
-        &ctx.queue,
-        &world,
-        &FrameInputs {
-            particles: particle_draws.as_deref(),
-            ..still_inputs(args, &camera, time)
-        },
-    );
+    // The debug view's lines, made from the posed world (#1770)
+    if let Some(debug_view) = debug_view.as_mut() {
+        debug_view.draw(&mut world, &config, &camera);
+    }
+    let view_lines = debug_view
+        .as_ref()
+        .map(DebugViewRun::lines)
+        .unwrap_or_default();
+
+    // The frame's inputs, and the world read into the draw lists (#739);
+    // the particles lent to their package's render feature (#1738)
+    {
+        let mode = legacy_render_mode(args);
+        let mut inputs = FrameInputs {
+            world_lines: view_lines,
+            ..still_inputs(args, &camera, time, mode.as_ref())
+        };
+        if let Some(p) = particle_sim.as_deref() {
+            p.lend(&mut inputs.features);
+        }
+        renderer.prepare(&ctx.device, &ctx.queue, &world, &inputs);
+    }
 
     // GPU timing: the same frame many times, each pass's spread (#292)
     if let Some(frames) = args.measure.gpu_time {
@@ -306,6 +334,7 @@ pub(super) fn render_still(
                 animation: animation.as_deref_mut(),
                 meshes: &meshes,
                 scene_name: &scene_file.scene.name,
+                view_lines,
             },
             frames,
         );
@@ -354,6 +383,19 @@ pub(super) fn render_still(
             )?;
             first_capture_done();
             if let Some((wanted, armed)) = dump {
+                // What the still was prepared with: the core's fields and
+                // each render feature's section (#1737)
+                let mode = legacy_render_mode(args);
+                let inputs = {
+                    let mut inputs = FrameInputs {
+                        world_lines: view_lines,
+                        ..still_inputs(args, &camera, time, mode.as_ref())
+                    };
+                    if let Some(p) = particle_sim.as_deref() {
+                        p.lend(&mut inputs.features);
+                    }
+                    renderer.frame_inputs_state(&inputs, &world)
+                };
                 let said = crate::commands::render_frame_dump::write(
                     armed,
                     ctx,
@@ -366,16 +408,7 @@ pub(super) fn render_still(
                         written_by: "flint render",
                         notes: Vec::new(),
                     },
-                    Some(crate::commands::render_frame_dump::ReplayFacts {
-                        inputs: flint_render::frame_replay::FrameInputsState::of(
-                            &FrameInputs {
-                                particles: particle_draws.as_deref(),
-                                ..still_inputs(args, &camera, time)
-                            },
-                            &world,
-                        ),
-                        particles: particle_sim.as_deref(),
-                    }),
+                    Some(crate::commands::render_frame_dump::ReplayFacts { inputs }),
                 )?;
                 for line in said {
                     say!("{line}");
@@ -384,7 +417,7 @@ pub(super) fn render_still(
             // The grid is read back once a frame: a second read finds nothing
             let measured = args.measure.report.is_some() || reads_glyphs;
             let text = (measured || wants_text)
-                .then(|| renderer.style_text(&ctx.device, "ascii"))
+                .then(|| renderer.drawn_text(&ctx.device))
                 .flatten();
             if measured {
                 texts.push(text.clone());
@@ -412,32 +445,35 @@ pub(super) fn render_still(
             }
             // The edge view says which colour is which source and decision
             // (#349), and the thresholds it was drawn at
-            if renderer.debug_state().mode == DebugMode::StyleEdges && !args.no_postprocess {
-                let thresholds = flint_render::stylize::edge_view_thresholds(
-                    renderer.effective_post_process_config(),
-                );
+            // (the style that draws the view says both, #1982)
+            let edges_view = renderer
+                .styles()
+                .debug_view(DebugMode::StyleEdges)
+                .map(|(d, view)| (d.name, view));
+            if let Some((style, view)) = edges_view.filter(|_| {
+                renderer.debug_state().mode == DebugMode::StyleEdges && !args.no_postprocess
+            }) {
+                let thresholds = (view.thresholds)(renderer.effective_post_process_config());
                 if i == 0 {
-                    let names: Vec<&str> = flint_render::stylize::EDGE_VIEW_LEGEND
-                        .iter()
-                        .map(|(_, name)| *name)
-                        .collect();
-                    say!("ascii edges: {thresholds}");
+                    let names: Vec<&str> = view.legend.iter().map(|(_, name)| *name).collect();
+                    say!("{style} edges: {thresholds}");
                     say!(
                         "  pixels cyan/amber/magenta: {}; cells green/dashed/yellow/red/grey: {}",
                         names[..3].join(", "),
                         names[3..].join(", ")
                     );
                 }
-                let mut rows: Vec<(Option<[f32; 3]>, String)> =
-                    flint_render::stylize::EDGE_VIEW_LEGEND
-                        .iter()
-                        .map(|(color, name)| (Some(*color), name.to_string()))
-                        .collect();
+                let mut rows: Vec<(Option<[f32; 3]>, String)> = view
+                    .legend
+                    .iter()
+                    .map(|(color, name)| (Some(*color), name.to_string()))
+                    .collect();
                 rows.extend(thresholds.split("; ").map(|t| (None, t.to_string())));
                 // Nine rows: half the mask legend's size, so the card leaves the
                 // scene readable
                 let scale = (img.width() / 1280).clamp(1, 3);
-                crate::commands::style_sheet::draw_card(&mut img, "ascii edges", &rows, scale);
+                let title = format!("{style} edges");
+                crate::commands::style_sheet::draw_card(&mut img, &title, &rows, scale);
             }
             if let Some(grid) = &grid {
                 let (c, r) = cells[i];
@@ -606,16 +642,20 @@ pub(super) fn time_gpu(
         renderer.frame_submitted();
         let _ = flint_render::wait_for_gpu(&ctx.device);
     }
-    let spread = match renderer.gpu_timer_mut() {
+    let (spread, timestamps) = match renderer.gpu_timer_mut() {
         Some(timer) => {
             timer.flush(&ctx.device);
             let recorded = timer.recorded();
             let spread = flint_render::gpu_timer::spread(recorded, gpu_warmup(recorded.len()));
+            // Every frame drawn, as one window (#1410): the player's rule,
+            // so zeros an adapter reads for every frame aren't a table
+            let timestamps = flint_render::gpu_timer::TimestampCheck::over(recorded);
             timer.record(false);
-            spread
+            (spread, timestamps)
         }
         None => Default::default(),
     };
+    let unavailable = timestamps.why();
     let (sw, sh) = renderer.scene_size();
     let adapter = &ctx.adapter_info;
     say!(
@@ -633,11 +673,22 @@ pub(super) fn time_gpu(
         spread.frames + spread.dropped,
         spread.dropped
     );
-    for line in spread_lines(&spread) {
+    for line in timing_lines(&spread, unavailable.as_deref()) {
         say!("{line}");
     }
     if let Some(path) = json {
-        let doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        let mut doc = spread_json(&spread, frames, (width, height), (sw, sh), adapter);
+        // The perf report's key (#1316), so `scripts/perf-compare.py`
+        // warns of both alike; the spread stays for whoever wants the
+        // scopes that did read
+        if let (Some(why), Some(doc)) = (&unavailable, doc.as_object_mut()) {
+            doc.insert("timestamps_unavailable".into(), why.clone().into());
+        }
+        // What `--skip-pass` / `--repeat-pass` did to the frame, so the
+        // compare won't read a knobbed run as the scene's (#1429)
+        if let (Some(knobs), Some(doc)) = (renderer.pass_knobs(), doc.as_object_mut()) {
+            doc.insert("pass_knobs".into(), knobs.describe().into());
+        }
         std::fs::write(path, serde_json::to_string_pretty(&doc)?)
             .context(format!("Failed to write {path}"))?;
         say!("Wrote GPU timing to {path}");
@@ -665,6 +716,16 @@ pub(super) fn time_gpu(
         }
     }
     Ok(())
+}
+
+/// What `--gpu-time` prints under its header: the table, or, when the
+/// adapter's timestamps read zero ticks for every frame drawn (#1410), the
+/// line the player's readers say in its place, with why.
+fn timing_lines(spread: &flint_render::GpuSpread, unavailable: Option<&str>) -> Vec<String> {
+    match unavailable {
+        Some(why) => vec![format!("  {}: {why}", flint_render::TIMESTAMPS_UNAVAILABLE)],
+        None => spread_lines(spread),
+    }
 }
 
 /// `--gpu-time`'s table: a header, a row a pass, then the frame total's.
@@ -742,7 +803,10 @@ pub(super) fn measured_reference(
     let ink = match &args.measure.reference_text {
         Some(path) => Some(lm::load_reference_text(path, &ink_scale(args, config))?),
         None => {
-            if config.styles.is_enabled("ascii") {
+            if crate::base_styles()
+                .text_styles()
+                .any(|d| config.styles.is_enabled(d.name))
+            {
                 say!(
                     "Note: the reference is scored by its pixels; give --reference-text \
                      (its --ascii-text) to score glyphs as glyphs (#495)"
@@ -769,7 +833,7 @@ pub(super) fn frame_ink(
     scale: &crate::commands::look_measure::InkScale,
 ) -> Option<crate::commands::look_measure::InkGrid> {
     renderer
-        .style_text(&ctx.device, "ascii")
+        .drawn_text(&ctx.device)
         .map(|t| crate::commands::look_measure::InkGrid::from_text(&t, scale))
 }
 
@@ -1061,6 +1125,46 @@ pub(super) fn write_measures(
         .context(format!("Failed to write {path}"))?;
     say!("Wrote measures to {path}");
     Ok(())
+}
+
+/// `--gpu-time`'s lines when the adapter's timestamps read zero (#1410).
+#[cfg(test)]
+mod gpu_time_tests {
+    use super::*;
+    use flint_render::gpu_timer::{spread, TimestampCheck};
+    use flint_render::{GpuPassTime, GpuTimings};
+
+    fn frames(later_ms: f32) -> Vec<GpuTimings> {
+        let t = |label: &'static str, ms: f32| GpuPassTime { label, ms };
+        (0..20)
+            .map(|_| GpuTimings {
+                passes: vec![
+                    t("Shadows", 0.8),
+                    t("Scene", 6.0),
+                    t("Bloom", later_ms),
+                    t("Composite", later_ms),
+                    t("UI", later_ms),
+                ],
+                frame_ms: 6.8 + 3.0 * later_ms,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn zeros_for_every_frame_are_said_in_place_of_the_table() {
+        let zeros = frames(0.0);
+        let why = TimestampCheck::over(&zeros).why();
+        let lines = timing_lines(&spread(&zeros, 2), why.as_deref());
+        assert_eq!(
+            lines,
+            ["  GPU pass times unavailable on this adapter: 3 of 5 scopes read 0 ticks for 20 frames"]
+        );
+        let real = frames(0.1);
+        assert_eq!(TimestampCheck::over(&real).why(), None);
+        let lines = timing_lines(&spread(&real, 2), None);
+        assert!(lines[0].contains("p50"), "{lines:?}");
+        assert!(lines.iter().any(|l| l.contains("Bloom")), "{lines:?}");
+    }
 }
 
 /// The render's half of `--ai-refine` (#1572): what [`LookHost`] lends the

@@ -186,8 +186,9 @@ impl Template {
     /// The lines under flint.toml's `[packages]` (ADR 0138 decision 7,
     /// #1624). A 2D game leaves out the standard packages a flat game has
     /// no use for, each line saying what it takes; it keeps sound, procgen,
-    /// the F3 panels, animation and flipbooks. The others write none: every
-    /// standard package is in.
+    /// the F3 panels, animation and flipbooks, and lists `sprite`, which
+    /// draws its scene (#1665). The others write none: every standard
+    /// package is in.
     fn packages(self) -> &'static str {
         match self {
             Template::TwoD => concat!(
@@ -196,6 +197,19 @@ impl Template {
                 "rig = false            # skeletons, node clips, IK: delete for a skinned model\n",
                 "particles = false      # emitters and effects: delete to get particles back\n",
                 "terrain = false        # heightmap ground: delete to get terrain back\n",
+                "grass = false          # compute grass on a ground: delete to get grass back\n",
+                "panels = false         # comic panels, the frame as a page of views: delete to get panels back\n",
+                "ocean = false          # the sea, lakes and rivers: delete to get water back\n",
+                "invert = false         # the invert style, a picture's negative: delete to get it back\n",
+                "palette-style = false  # the palette style, the frame in a palette's colours: delete to get it back\n",
+                "contour = false        # the contour style, ink lines round the scene's shapes: delete to get it back\n",
+                "kuwahara = false       # the Kuwahara style and its ink_wash look, the frame in brush pools: delete to get it back\n",
+                "display-bloom = false  # the display bloom style, a glow across glyph cells: delete to get it back\n",
+                "reality = false        # the reality styles (matrix, blood, drunk, tron, underwater): delete to get them back\n",
+                "watercolor = false     # the watercolor style, its watercolor_style component and its look: delete to get them back\n",
+                "pencil = false         # the pencil style, its pencil_style component and its five looks: delete to get them back\n",
+                "ascii = false          # the ASCII style, its ascii_style component, its edges debug view and its two looks: delete to get them back\n",
+                "sprite = \"*\"         # sprites, their 2D text and fills: the scene draws with it\n",
             ),
             _ => "",
         }
@@ -634,6 +648,7 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
         written.push(path);
     }
     let listed = list_package(&manifest, package)?;
+    let game_binary = depend_on_package(dir, package, &krate)?;
 
     say!(
         "Added the `{package}` package, the game's own, in {}:",
@@ -670,6 +685,16 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
         shown
     );
     say!("[packages] line to take it out again.");
+    if let Some(added) = &game_binary {
+        say!();
+        say!(
+            "Cargo.toml: {} `{krate}` under the game binary `{}`'s [dependencies]. Its `main`",
+            if added.added { "added" } else { "already has" },
+            added.game
+        );
+        say!("hands the kernel the package first, as the launcher's does:");
+        say!("  flint_player::packages::launch_with(&[&{snake}_package::player::PACKAGE]);");
+    }
     crate::output::when_json(|| {
         serde_json::json!({
             "package": package,
@@ -681,9 +706,76 @@ fn add_package(dir: &Path, package: &str, force: bool) -> Result<()> {
             "written": written,
             "kept": kept,
             "listed": listed,
+            "game_binary": game_binary.as_ref().map(|g| serde_json::json!({
+                "package": g.game,
+                "dependency_added": g.added,
+                "launch": format!(
+                    "flint_player::packages::launch_with(&[&{snake}_package::player::PACKAGE]);"
+                ),
+            })),
         })
     });
     Ok(())
+}
+
+/// The game's own binary at the project root that `flint init --package`
+/// gave the package's crate to (#1607).
+struct GameBinary {
+    /// Its `[package] name`.
+    game: String,
+    /// Whether the dependency was added (else it was there).
+    added: bool,
+}
+
+/// When the project root's Cargo.toml is a crate on flint-player or
+/// flint-cli (a game's own binary, #1532), add the package's crate to its
+/// `[dependencies]`, keeping every other line: `flint build` holds the
+/// binary to the packages flint.toml lists (#1607). `None` with no such
+/// crate (a workspace's member elsewhere is the game's to edit).
+fn depend_on_package(dir: &Path, package: &str, krate: &str) -> Result<Option<GameBinary>> {
+    let file = dir.join("Cargo.toml");
+    let Ok(text) = fs::read_to_string(&file) else {
+        return Ok(None);
+    };
+    let mut doc: toml_edit::DocumentMut = text
+        .parse()
+        .with_context(|| format!("reading {}", file.display()))?;
+    let Some(game) = doc
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(|n| n.as_str())
+        .map(str::to_string)
+    else {
+        return Ok(None);
+    };
+    let Some(deps) = doc
+        .get_mut("dependencies")
+        .and_then(|d| d.as_table_like_mut())
+    else {
+        return Ok(None);
+    };
+    let names = |launcher: &str| {
+        deps.iter().any(|(key, dep)| {
+            key == launcher || dep.get("package").and_then(|p| p.as_str()) == Some(launcher)
+        })
+    };
+    let (player, cli) = (names("flint-player"), names("flint-cli"));
+    if !player && !cli {
+        return Ok(None);
+    }
+    if deps.contains_key(krate) {
+        return Ok(Some(GameBinary { game, added: false }));
+    }
+    let mut entry = toml_edit::InlineTable::new();
+    entry.insert("path", format!("packages/{package}/crates/{krate}").into());
+    let parts: toml_edit::Array = [player.then_some("player"), cli.then_some("cli")]
+        .into_iter()
+        .flatten()
+        .collect();
+    entry.insert("features", parts.into());
+    deps.insert(krate, toml_edit::value(entry));
+    fs::write(&file, doc.to_string()).with_context(|| format!("writing {}", file.display()))?;
+    Ok(Some(GameBinary { game, added: true }))
 }
 
 /// Add `package = "*"` under flint.toml's `[packages]`, keeping every
@@ -708,6 +800,7 @@ fn list_package(manifest: &Path, package: &str) -> Result<Option<bool>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::{BTreeMap, BTreeSet};
 
     #[test]
     fn an_id_is_made_of_the_name() {
@@ -727,12 +820,14 @@ mod tests {
     }
 
     /// ADR 0138 decision 7 (#1624): the 2d template leaves out physics,
-    /// first-person, rig, particles and terrain, each a standard package of
-    /// the engine's manifests; walk and blank list nothing, so every
-    /// standard package is in. CI's `kernel 2d` job builds and plays the
-    /// 2d project with the rest of the tier set false too.
+    /// first-person, rig, particles, terrain, grass (#1742), panels, ocean,
+    /// invert (#1915, the first style package), palette-style, contour,
+    /// kuwahara, display-bloom, reality, watercolor, pencil and ascii (#1916), each a standard package of the engine's manifests, and lists sprite
+    /// (#1665); walk and blank list nothing, so every standard package is
+    /// in. CI's `kernel 2d` job builds and plays the 2d project with the
+    /// rest of the tier set false too.
     #[test]
-    fn the_2d_template_leaves_out_five_standard_packages() {
+    fn the_2d_template_leaves_out_seventeen_standard_packages() {
         let flint_toml = SHARED[0].1;
         let listed = |t: Template| -> toml::Table {
             let text = fill(
@@ -751,9 +846,28 @@ mod tests {
         off.sort();
         assert_eq!(
             off,
-            ["first-person", "particles", "physics", "rig", "terrain"]
+            [
+                "ascii",
+                "contour",
+                "display-bloom",
+                "first-person",
+                "grass",
+                "invert",
+                "kuwahara",
+                "ocean",
+                "palette-style",
+                "panels",
+                "particles",
+                "pencil",
+                "physics",
+                "reality",
+                "rig",
+                "terrain",
+                "watercolor"
+            ]
         );
-        assert_eq!(two_d.len(), 5, "{two_d:?}");
+        assert_eq!(two_d.len(), 18, "{two_d:?}");
+        assert_eq!(two_d["sprite"].as_str(), Some("*"), "{two_d:?}");
         let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
         for name in off {
             let manifest = std::fs::read_to_string(packages.join(name).join("package.toml"))
@@ -766,6 +880,155 @@ mod tests {
         for t in [Template::Walk, Template::Blank] {
             assert!(listed(t).is_empty(), "{}", t.name());
         }
+    }
+
+    /// #1897: a new game's `flint.toml`, `CLAUDE.md` and `AGENTS.md` each
+    /// name the standard and the feature packages by hand. Each list must
+    /// be exactly its tier's manifests under `packages/`, so the next
+    /// standard package can't be left out of them, as grass (#1742) and
+    /// ocean (#1741) were; and the prose about the 2d template counts and
+    /// names the lines it writes.
+    #[test]
+    fn each_templates_package_lists_are_the_manifests_tiers() {
+        let packages = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages");
+        let mut tier: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for entry in std::fs::read_dir(&packages).unwrap() {
+            let manifest = entry.unwrap().path().join("package.toml");
+            let Ok(text) = std::fs::read_to_string(&manifest) else {
+                continue;
+            };
+            let doc: toml::Table = text.parse().unwrap();
+            let p = doc["package"].as_table().unwrap();
+            tier.entry(p["tier"].as_str().unwrap().to_owned())
+                .or_default()
+                .insert(p["name"].as_str().unwrap().to_owned());
+        }
+        let standard = &tier["standard"];
+        let feature = &tier["feature"];
+        assert!(standard.contains("grass") && standard.contains("ocean"));
+
+        let file = |name: &str| SHARED.iter().find(|f| f.0 == name).unwrap().1;
+        let between = |text: &'static str, from: &str, to: &str| -> &'static str {
+            let start = text
+                .find(from)
+                .unwrap_or_else(|| panic!("no {from:?} in the template"))
+                + from.len();
+            let len = text[start..]
+                .find(to)
+                .unwrap_or_else(|| panic!("no {to:?} after {from:?}"));
+            &text[start..start + len]
+        };
+        // `name` spans, a span's first word (`living = "*"` is living).
+        let quoted = |span: &str| -> BTreeSet<String> {
+            span.split('`')
+                .skip(1)
+                .step_by(2)
+                .filter_map(|q| q.split_whitespace().next())
+                .map(str::to_owned)
+                .collect()
+        };
+        let words = |span: &str| -> BTreeSet<String> {
+            span.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                .filter(|w| !w.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+
+        let toml = file("flint.toml");
+        let lists = [
+            (
+                "flint.toml, standard",
+                words(between(toml, "standard packages (", ")")),
+                standard,
+            ),
+            (
+                "flint.toml, feature",
+                quoted(between(
+                    toml,
+                    "feature package is in only",
+                    "Leaving one out",
+                )),
+                feature,
+            ),
+            (
+                "CLAUDE.md, standard",
+                quoted(between(
+                    file("CLAUDE.md"),
+                    "standard packages are in unless set to `false`:",
+                    "A feature package",
+                )),
+                standard,
+            ),
+            (
+                "CLAUDE.md, feature",
+                quoted(between(
+                    file("CLAUDE.md"),
+                    "A feature package is in only when listed:",
+                    "The 2d template",
+                )),
+                feature,
+            ),
+            (
+                "AGENTS.md, standard",
+                quoted(between(file("AGENTS.md"), "the standard packages (", ")")),
+                standard,
+            ),
+            (
+                "AGENTS.md, feature",
+                quoted(between(
+                    file("AGENTS.md"),
+                    "The feature packages",
+                    "are in only when listed",
+                )),
+                feature,
+            ),
+        ];
+        for (list, named, manifests) in lists {
+            assert_eq!(
+                &named, manifests,
+                "{list}: its list isn't the tier's manifests"
+            );
+        }
+
+        let off: BTreeSet<String> = Template::TwoD
+            .packages()
+            .lines()
+            .filter(|l| l.contains("= false"))
+            .filter_map(|l| l.split_whitespace().next())
+            .map(str::to_owned)
+            .collect();
+        let count = [
+            "",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+        ][off.len()];
+        assert!(
+            file("AGENTS.md").contains(&format!("{count} `= false` lines")),
+            "AGENTS.md doesn't say {count} `= false` lines"
+        );
+        let mut said = quoted(between(
+            file("CLAUDE.md"),
+            &format!("The 2d template sets {count} to `false`:"),
+            ", each with a comment",
+        ));
+        said.remove("false");
+        assert_eq!(said, off, "CLAUDE.md's 2d sentence");
     }
 
     #[test]

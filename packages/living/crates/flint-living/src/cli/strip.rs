@@ -421,6 +421,17 @@ fn import_glb(glb: &[u8]) -> Result<ImportResult> {
         .context("failed to read a frame back")
 }
 
+/// The strip's own render features: the rig's, which draws the skinned
+/// prop, when the package is built with it (#1744).
+fn own_features() -> Vec<Box<dyn flint_render::feature::RenderFeature>> {
+    #[cfg(feature = "rig")]
+    return vec![flint_rig::render::RigFeature::make(
+        &flint_render::feature::FeatureCx { host: "strip" },
+    )];
+    #[cfg(not(feature = "rig"))]
+    Vec::new()
+}
+
 /// What every frame of a strip is drawn with.
 struct StripStage {
     ctx: HeadlessContext,
@@ -453,6 +464,15 @@ impl StripStage {
             RendererConfig {
                 show_grid: false,
                 sample_count: SAMPLE_COUNT,
+                // The prop is skinned: the rig's render half draws it
+                // (#1744), and the run's others after it (#1785)
+                features: flint_package::render::RenderFeatures::with_own(
+                    flint_package::cli::points(),
+                    "strip",
+                    own_features(),
+                    // A spec, not a scene: no project's list to follow
+                    None,
+                ),
                 ..Default::default()
             },
         );
@@ -567,23 +587,25 @@ fn render_echo_frames(
     let import = flint_procgen::player::import_of(PREVIEW_ASSET, rig);
     stage
         .renderer
-        .load_skinned_model(&ctx.device, &ctx.queue, PREVIEW_ASSET, &import);
+        .load_feature_model(&ctx.device, &ctx.queue, PREVIEW_ASSET, &import);
     let entity = stage
         .world
         .get_id(PREVIEW_ASSET)
         .context("the strip's world has no prop")?;
-    stage.renderer.set_entity_echo_lighten(
-        entity,
-        living.echo_blend == flint_procgen::EchoBlend::Lighten,
-    );
+    if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+        rig.set_entity_echo_lighten(
+            entity,
+            living.echo_blend == flint_procgen::EchoBlend::Lighten,
+        );
+    }
 
     let mut frames = Vec::with_capacity(times.len());
     for &t in times {
         let ctx = &stage.ctx;
         let bones = still_palette(stream, skeleton, rig, t, living.slide_shown(0.0), [0.0; 2])?;
-        stage
-            .renderer
-            .write_entity_bones(&ctx.device, &ctx.queue, entity, 0, &bones);
+        if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+            rig.write_entity_bones(&ctx.device, &ctx.queue, entity, 0, &bones);
+        }
         for (index, echo) in echoes.iter().enumerate() {
             let bones = still_palette(
                 stream,
@@ -593,15 +615,17 @@ fn render_echo_frames(
                 echo.slide_shown(living.echo_slide),
                 echo.place,
             )?;
-            stage.renderer.write_entity_echo_bones(
-                &ctx.device,
-                &ctx.queue,
-                entity,
-                index,
-                echo.opacity,
-                0,
-                &bones,
-            );
+            if let Some(rig) = crate::rig_bones::bones(&mut stage.renderer) {
+                rig.write_entity_echo_bones(
+                    &ctx.device,
+                    &ctx.queue,
+                    entity,
+                    index,
+                    echo.opacity,
+                    0,
+                    &bones,
+                );
+            }
         }
         frames.push(stage.capture()?);
     }

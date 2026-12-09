@@ -62,12 +62,16 @@ impl StyleSpec {
                 style_spec_help(styles)
             ));
         }
-        let descriptor = styles.find(name).ok_or_else(|| {
-            format!(
-                "unknown style '{name}'; registered: {} (`--style help` lists their keys)",
-                styles.names().join(", ")
-            )
-        })?;
+        let descriptor = styles
+            .find(name)
+            .ok_or_else(|| match styles.missing(name) {
+                // A package's style the game doesn't have (#1915)
+                Some(why) => format!("unknown style '{name}': {why}"),
+                None => format!(
+                    "unknown style '{name}'; registered: {} (`--style help` lists their keys)",
+                    styles.names().join(", ")
+                ),
+            })?;
         let mut parsed = StyleSpec {
             name: name.to_string(),
             enabled: true,
@@ -395,14 +399,19 @@ fn known_keys(descriptor: &StyleDescriptor) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stylize::{builtin, builtins};
+    use crate::stylize::builtins;
 
     #[test]
     fn bare_name_turns_the_style_on_at_its_defaults() {
         let mut config = PostProcessConfig::default();
-        apply_style_spec(&mut config, "ascii", &crate::stylize::StyleRegistry::new()).unwrap();
-        assert!(config.styles.is_enabled("ascii"));
-        assert_eq!(config.styles.param("ascii", "cell"), None);
+        apply_style_spec(
+            &mut config,
+            "glyph_swatch",
+            &crate::style_swatch::registry(),
+        )
+        .unwrap();
+        assert!(config.styles.is_enabled("glyph_swatch"));
+        assert_eq!(config.styles.param("glyph_swatch", "cell"), None);
     }
 
     /// #376: `off` (and `enabled=false`) is off everywhere, not only the
@@ -412,36 +421,41 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "ascii:cell=10",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:cell=10",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
         apply_style_spec(
             &mut config,
-            "ascii:off",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:off",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(!config.styles.is_enabled("ascii"));
-        assert!(config.styles.is_off_everywhere("ascii"));
-        assert_eq!(config.styles.param("ascii", "cell"), Some(10.0));
-        apply_style_spec(&mut config, "ascii", &crate::stylize::StyleRegistry::new()).unwrap();
-        assert!(config.styles.is_enabled("ascii"));
-        assert!(!config.styles.is_off_everywhere("ascii"));
+        assert!(!config.styles.is_enabled("glyph_swatch"));
+        assert!(config.styles.is_off_everywhere("glyph_swatch"));
+        assert_eq!(config.styles.param("glyph_swatch", "cell"), Some(10.0));
         apply_style_spec(
             &mut config,
-            "ascii:enabled=false",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_off_everywhere("ascii"));
+        assert!(config.styles.is_enabled("glyph_swatch"));
+        assert!(!config.styles.is_off_everywhere("glyph_swatch"));
         apply_style_spec(
             &mut config,
-            "ascii:on",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:enabled=false",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(!config.styles.is_off_everywhere("ascii"));
+        assert!(config.styles.is_off_everywhere("glyph_swatch"));
+        apply_style_spec(
+            &mut config,
+            "glyph_swatch:on",
+            &crate::style_swatch::registry(),
+        )
+        .unwrap();
+        assert!(!config.styles.is_off_everywhere("glyph_swatch"));
     }
 
     #[test]
@@ -449,13 +463,13 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "ascii:cell=12, ramp=blocks,color=tint",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:cell=12, ramp=blocks,color=tint",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.param("ascii", "cell"), Some(12.0));
-        assert_eq!(config.styles.option("ascii", "ramp"), Some("blocks"));
-        assert_eq!(config.styles.option("ascii", "color"), Some("tint"));
+        assert_eq!(config.styles.param("glyph_swatch", "cell"), Some(12.0));
+        assert_eq!(config.styles.option("glyph_swatch", "ramp"), Some("blocks"));
+        assert_eq!(config.styles.option("glyph_swatch", "color"), Some("tint"));
     }
 
     #[test]
@@ -463,34 +477,36 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "ascii:color=tint,tint=0.3/1/0.4",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:color=tint,tint=0.3/1/0.4",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.param("ascii", "tint_r"), Some(0.3));
-        assert_eq!(config.styles.param("ascii", "tint_g"), Some(1.0));
-        assert_eq!(config.styles.param("ascii", "tint_b"), Some(0.4));
+        assert_eq!(config.styles.param("glyph_swatch", "tint_r"), Some(0.3));
+        assert_eq!(config.styles.param("glyph_swatch", "tint_g"), Some(1.0));
+        assert_eq!(config.styles.param("glyph_swatch", "tint_b"), Some(0.4));
         apply_style_spec(
             &mut config,
-            "ascii:tint=#ff8000",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:tint=#ff8000",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         assert_eq!(ascii.color(&config, "tint"), [1.0, 128.0 / 255.0, 0.0]);
         // A channel on its own is still a number
         apply_style_spec(
             &mut config,
-            "ascii:tint_b=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:tint_b=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.param("ascii", "tint_b"), Some(0.5));
-        let bad = StyleSpec::parse("ascii:tint=green", &crate::stylize::StyleRegistry::new())
+        assert_eq!(config.styles.param("glyph_swatch", "tint_b"), Some(0.5));
+        let bad = StyleSpec::parse("glyph_swatch:tint=green", &crate::style_swatch::registry())
             .unwrap_err();
         assert!(bad.contains("#rrggbb"), "{bad}");
-        assert!(StyleSpec::parse("ascii:tint=1/1", &crate::stylize::StyleRegistry::new()).is_err());
-        let help = style_spec_help(&crate::stylize::StyleRegistry::new());
+        assert!(
+            StyleSpec::parse("glyph_swatch:tint=1/1", &crate::style_swatch::registry()).is_err()
+        );
+        let help = style_spec_help(&crate::style_swatch::registry());
         assert!(help.contains("tint=0.35/1/0.45"), "{help}");
         assert!(!help.contains("tint_r="), "{help}");
     }
@@ -498,36 +514,36 @@ mod tests {
     #[test]
     fn off_turns_a_scene_style_off() {
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("invert", true);
+        config.styles.set_enabled("style_swatch", true);
         apply_style_spec(
             &mut config,
-            "invert:off",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:off",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(!config.styles.is_enabled("invert"));
+        assert!(!config.styles.is_enabled("style_swatch"));
         apply_style_spec(
             &mut config,
-            "invert:enabled=true,strength=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:enabled=true,amount=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("invert"));
-        assert_eq!(config.styles.param("invert", "strength"), Some(0.5));
+        assert!(config.styles.is_enabled("style_swatch"));
+        assert_eq!(config.styles.param("style_swatch", "amount"), Some(0.5));
     }
 
     #[test]
-    fn kuwahara_writes_its_style_table() {
+    fn hdr_swatch_writes_its_style_table() {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "kuwahara:radius=6,anisotropy=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:radius=6,anisotropy=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("kuwahara"));
-        assert_eq!(config.styles.param("kuwahara", "radius"), Some(6.0));
-        assert_eq!(config.styles.param("kuwahara", "anisotropy"), Some(0.5));
+        assert!(config.styles.is_enabled("hdr_swatch"));
+        assert_eq!(config.styles.param("hdr_swatch", "radius"), Some(6.0));
+        assert_eq!(config.styles.param("hdr_swatch", "anisotropy"), Some(0.5));
     }
 
     #[test]
@@ -535,24 +551,22 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "invert:order=0,strength=0.5",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:order=0,amount=0.5",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.order("invert"), Some(0.0));
-        assert_eq!(config.styles.param("invert", "strength"), Some(0.5));
+        assert_eq!(config.styles.order("style_swatch"), Some(0.0));
+        assert_eq!(config.styles.param("style_swatch", "amount"), Some(0.5));
         apply_style_spec(
             &mut config,
-            "kuwahara:order=-1",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:order=-1",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert_eq!(config.styles.order("kuwahara"), Some(-1.0));
-        assert!(config.styles.is_enabled("kuwahara"));
-        assert!(
-            StyleSpec::parse("ascii:order=soon", &crate::stylize::StyleRegistry::new()).is_err()
-        );
-        assert!(style_spec_help(&crate::stylize::StyleRegistry::new()).contains("order=<n>"));
+        assert_eq!(config.styles.order("hdr_swatch"), Some(-1.0));
+        assert!(config.styles.is_enabled("hdr_swatch"));
+        assert!(StyleSpec::parse("ascii:order=soon", &crate::style_swatch::registry()).is_err());
+        assert!(style_spec_help(&crate::style_swatch::registry()).contains("order=<n>"));
     }
 
     #[test]
@@ -560,84 +574,86 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "kuwahara:feeds_bloom=1,radius=6",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:feeds_bloom=1,radius=6",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("kuwahara"));
-        assert_eq!(config.styles.feeds_bloom("kuwahara"), Some(true));
-        assert_eq!(config.styles.param("kuwahara", "radius"), Some(6.0));
-        assert!(builtin("kuwahara").unwrap().feeds_bloom_in(&config));
+        assert!(config.styles.is_enabled("hdr_swatch"));
+        assert_eq!(config.styles.feeds_bloom("hdr_swatch"), Some(true));
+        assert_eq!(config.styles.param("hdr_swatch", "radius"), Some(6.0));
+        assert!(&crate::style_swatch::HDR.feeds_bloom_in(&config));
         // Not a parameter: it never lands in the params
-        assert_eq!(config.styles.param("kuwahara", "feeds_bloom"), None);
+        assert_eq!(config.styles.param("hdr_swatch", "feeds_bloom"), None);
         let display =
-            StyleSpec::parse("ascii:feeds_bloom=1", &crate::stylize::StyleRegistry::new())
-                .unwrap_err();
+            StyleSpec::parse("ascii:feeds_bloom=1", &crate::style_swatch::registry()).unwrap_err();
         assert!(display.contains("hdr"), "{display}");
         assert!(StyleSpec::parse(
-            "kuwahara:feeds_bloom=maybe",
-            &crate::stylize::StyleRegistry::new()
+            "hdr_swatch:feeds_bloom=maybe",
+            &crate::style_swatch::registry()
         )
         .is_err());
-        assert!(
-            style_spec_help(&crate::stylize::StyleRegistry::new()).contains("feeds_bloom=false")
-        );
+        assert!(style_spec_help(&crate::style_swatch::registry()).contains("feeds_bloom=false"));
     }
 
     #[test]
     fn mistakes_name_what_would_have_worked() {
         let unknown =
-            StyleSpec::parse("watercolour", &crate::stylize::StyleRegistry::new()).unwrap_err();
-        assert!(unknown.contains("ascii"), "{unknown}");
+            StyleSpec::parse("watercolour", &crate::style_swatch::registry()).unwrap_err();
+        assert!(unknown.contains("glyph_swatch"), "{unknown}");
         let key =
-            StyleSpec::parse("ascii:size=3", &crate::stylize::StyleRegistry::new()).unwrap_err();
+            StyleSpec::parse("glyph_swatch:size=3", &crate::style_swatch::registry()).unwrap_err();
         assert!(key.contains("cell=8"), "{key}");
-        let choice = StyleSpec::parse("ascii:color=purple", &crate::stylize::StyleRegistry::new())
-            .unwrap_err();
+        let choice = StyleSpec::parse(
+            "glyph_swatch:color=purple",
+            &crate::style_swatch::registry(),
+        )
+        .unwrap_err();
         assert!(choice.contains("source"), "{choice}");
         // Open lists only suggest (#318): a glyph set's own ramp, a palette file
         assert!(
-            StyleSpec::parse("ascii:ramp=runes", &crate::stylize::StyleRegistry::new()).is_ok()
+            StyleSpec::parse("glyph_swatch:ramp=runes", &crate::style_swatch::registry()).is_ok()
         );
         assert!(StyleSpec::parse(
-            "ascii:palette=palettes/dusk.palette.toml",
-            &crate::stylize::StyleRegistry::new()
+            "glyph_swatch:palette=palettes/dusk.palette.toml",
+            &crate::style_swatch::registry()
         )
         .is_ok());
-        let nan = StyleSpec::parse(
-            "invert:strength=lots",
-            &crate::stylize::StyleRegistry::new(),
-        )
-        .unwrap_err();
+        let nan = StyleSpec::parse("style_swatch:amount=lots", &crate::style_swatch::registry())
+            .unwrap_err();
         assert!(nan.contains("number"), "{nan}");
-        assert!(StyleSpec::parse("ascii:cell", &crate::stylize::StyleRegistry::new()).is_err());
-        assert!(
-            StyleSpec::parse("kuwahara:cell=3", &crate::stylize::StyleRegistry::new()).is_err()
-        );
+        assert!(StyleSpec::parse("glyph_swatch:cell", &crate::style_swatch::registry()).is_err());
+        assert!(StyleSpec::parse("kuwahara:cell=3", &crate::style_swatch::registry()).is_err());
     }
 
     #[test]
     fn a_number_outside_its_range_is_refused_naming_the_range() {
-        let cell =
-            StyleSpec::parse("ascii:cell=400", &crate::stylize::StyleRegistry::new()).unwrap_err();
-        assert_eq!(cell, "ascii: cell=400 is outside its range 4..32");
-        assert!(StyleSpec::parse("ascii:cell=3.5", &crate::stylize::StyleRegistry::new()).is_err());
-        // The ends are inside
-        assert!(StyleSpec::parse("ascii:cell=4", &crate::stylize::StyleRegistry::new()).is_ok());
-        assert!(StyleSpec::parse("ascii:cell=32", &crate::stylize::StyleRegistry::new()).is_ok());
-        // A colour's channels have ranges too
-        let tint = StyleSpec::parse("ascii:tint=2/1/0.4", &crate::stylize::StyleRegistry::new())
+        let cell = StyleSpec::parse("glyph_swatch:cell=400", &crate::style_swatch::registry())
             .unwrap_err();
+        assert_eq!(cell, "glyph_swatch: cell=400 is outside its range 4..32");
+        assert!(
+            StyleSpec::parse("glyph_swatch:cell=3.5", &crate::style_swatch::registry()).is_err()
+        );
+        // The ends are inside
+        assert!(StyleSpec::parse("glyph_swatch:cell=4", &crate::style_swatch::registry()).is_ok());
+        assert!(StyleSpec::parse("glyph_swatch:cell=32", &crate::style_swatch::registry()).is_ok());
+        // A colour's channels have ranges too
+        let tint = StyleSpec::parse(
+            "glyph_swatch:tint=2/1/0.4",
+            &crate::style_swatch::registry(),
+        )
+        .unwrap_err();
         assert!(
             tint.contains("tint_r=2 is outside its range 0..1"),
             "{tint}"
         );
-        assert!(
-            StyleSpec::parse("ascii:tint=#ffffff", &crate::stylize::StyleRegistry::new()).is_ok()
-        );
+        assert!(StyleSpec::parse(
+            "glyph_swatch:tint=#ffffff",
+            &crate::style_swatch::registry()
+        )
+        .is_ok());
         // `order` is a place in the chain, not a parameter: any number
         assert!(
-            StyleSpec::parse("ascii:order=1000", &crate::stylize::StyleRegistry::new()).is_ok()
+            StyleSpec::parse("glyph_swatch:order=1000", &crate::style_swatch::registry()).is_ok()
         );
         // Every default sits inside its own range
         for d in builtins() {
@@ -651,11 +667,11 @@ mod tests {
     fn a_list_of_words_applies_in_order_and_names_the_bad_ones() {
         let mut config = PostProcessConfig::default();
         let words = [
-            "ascii:cell=12".to_string(),
+            "glyph_swatch:cell=12".to_string(),
             "watercolour".to_string(),
-            "ascii:cell=6".to_string(),
+            "glyph_swatch:cell=6".to_string(),
         ];
-        let errors = apply_style_specs(&mut config, &words, &crate::stylize::StyleRegistry::new());
+        let errors = apply_style_specs(&mut config, &words, &crate::style_swatch::registry());
         assert_eq!(errors.len(), 1);
         assert!(
             errors[0].starts_with("--style watercolour:"),
@@ -663,14 +679,12 @@ mod tests {
             errors[0]
         );
         // The good words still landed, the later one winning
-        assert!(config.styles.is_enabled("ascii"));
-        assert_eq!(config.styles.param("ascii", "cell"), Some(6.0));
-        assert!(check_style_specs(&words[..1], &crate::stylize::StyleRegistry::new()).is_ok());
-        assert!(
-            check_style_specs(&words, &crate::stylize::StyleRegistry::new())
-                .unwrap_err()
-                .contains("watercolour")
-        );
+        assert!(config.styles.is_enabled("glyph_swatch"));
+        assert_eq!(config.styles.param("glyph_swatch", "cell"), Some(6.0));
+        assert!(check_style_specs(&words[..1], &crate::style_swatch::registry()).is_ok());
+        assert!(check_style_specs(&words, &crate::style_swatch::registry())
+            .unwrap_err()
+            .contains("watercolour"));
     }
 
     #[test]
@@ -698,12 +712,12 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "pencil:reveal=0.4,reveal_shape=wipe,reveal_angle=30,reveal_ink=#102030",
-            &crate::stylize::StyleRegistry::new(),
+            "style_swatch:reveal=0.4,reveal_shape=wipe,reveal_angle=30,reveal_ink=#102030",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.is_enabled("pencil"));
-        let r = config.styles.reveal("pencil").unwrap();
+        assert!(config.styles.is_enabled("style_swatch"));
+        let r = config.styles.reveal("style_swatch").unwrap();
         assert_eq!(r.amount, Some(0.4));
         assert_eq!(r.shape(), super::super::RevealShape::Wipe);
         assert_eq!(r.number("reveal_angle"), 30.0);
@@ -713,23 +727,23 @@ mod tests {
         let mut config = PostProcessConfig::default();
         apply_style_spec(
             &mut config,
-            "ascii:reveal=0.3,reveal_shape=iris,reveal_invert=true",
-            &crate::stylize::StyleRegistry::new(),
+            "glyph_swatch:reveal=0.3,reveal_shape=iris,reveal_invert=true",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        let r = config.styles.reveal("ascii").unwrap();
+        let r = config.styles.reveal("glyph_swatch").unwrap();
         assert!(r.inverted());
         assert_eq!(r.shape(), super::super::RevealShape::Iris);
         assert!((r.coverage().unwrap() - 0.7).abs() < 1e-6);
         // Out of range, a wrong shape or a non-number is refused by name
         for bad in [
-            "pencil:reveal=2",
-            "pencil:reveal_invert=sideways",
-            "pencil:reveal_shape=star",
-            "pencil:reveal_edge=big",
-            "pencil:reveal_ink=red",
+            "style_swatch:reveal=2",
+            "style_swatch:reveal_invert=sideways",
+            "style_swatch:reveal_shape=star",
+            "style_swatch:reveal_edge=big",
+            "style_swatch:reveal_ink=red",
         ] {
-            let e = StyleSpec::parse(bad, &crate::stylize::StyleRegistry::new()).unwrap_err();
+            let e = StyleSpec::parse(bad, &crate::style_swatch::registry()).unwrap_err();
             assert!(e.contains("reveal"), "{bad}: {e}");
         }
     }

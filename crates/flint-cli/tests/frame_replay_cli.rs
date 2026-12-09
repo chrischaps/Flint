@@ -5,8 +5,9 @@
 //! lantern taken out, a shadow layer, the style mask and the albedo step
 //! their own draws to their captured images (#1204), a still drawn with the
 //! floor grid replays with it (#1211), a model that moved is
-//! named rather than crashed on, and a capture with no replay inputs is
-//! refused saying why. Each test that draws skips itself without a GPU.
+//! named rather than crashed on, a capture with no replay inputs is
+//! refused saying why, and a grass ground's and a terrain's fresh-only
+//! notes come from their packages (#1882). Each test that draws skips itself without a GPU.
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -144,8 +145,11 @@ fn a_capture_replays_byte_for_byte_and_steps_its_scene_pass_to_the_captured_imag
     if !capture(&fixture("two_crates.scene.toml"), &cap) {
         return;
     }
-    // The capture holds its replay inputs, and names them
-    for f in ["world.toml", "inputs.json", "skinning.bin", "particles.bin"] {
+    // The capture holds its replay inputs, and names them: the core's three
+    // (`skinning.bin` empty since #1744, rig's palettes being
+    // `replay/rig/skinning.bin`; a feature's files are under its own folder,
+    // the particles' since #1738)
+    for f in ["world.toml", "inputs.json", "skinning.bin"] {
         assert!(cap.join("replay").join(f).is_file(), "no replay/{f}");
     }
     let m = manifest(&cap);
@@ -443,6 +447,184 @@ fn each_draws_gpu_time_and_the_overdraw_are_measured_without_moving_a_pixel() {
 }
 
 #[test]
+fn a_render_features_draws_are_timed_counted_in_the_overdraw_and_named_by_their_pipeline() {
+    // #1817: two emitters, the particles package's render feature, one
+    // alpha and one additive, before a ground box
+    let dir = tmp("feature_draws");
+    let emitter = |name: &str, x: f32, blend: &str| {
+        format!(
+            "[entities.{name}.transform]\nposition = [{x}, 0.4, 0]\n\n\
+             [entities.{name}.particle_emitter]\nemission_rate = 40.0\nmax_particles = 64\n\
+             lifetime_min = 2.0\nlifetime_max = 2.0\nspeed_min = 0.2\nspeed_max = 0.4\n\
+             direction = [0, 1, 0]\nspread = 20.0\nsize_start = 0.4\nsize_end = 0.4\n\
+             color_start = [1.0, 0.6, 0.2, 0.8]\ncolor_end = [1.0, 0.6, 0.2, 0.8]\n\
+             blend_mode = \"{blend}\"\n\n"
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Two emitters\"\n\n[camera]\nposition = [0, 1, 4]\ntarget = [0, 0.6, 0]\n\n\
+         [entities.sun.light]\ntype = \"directional\"\ndirection = [0.3, 1, 0.2]\n\n\
+         [entities.ground.transform]\nposition = [0, -0.05, 0]\n\n\
+         [entities.ground.bounds]\nmin = [-3, -0.05, -3]\nmax = [3, 0.05, 3]\n\n{}{}",
+        emitter("smoke", -0.5, "alpha"),
+        emitter("flame", 0.5, "additive"),
+    );
+    let path = dir.join("emitters.scene.toml");
+    std::fs::write(&path, scene).unwrap();
+    let cap = dir.join("emitters.flintframe");
+    let o = flint(&[
+        &"render",
+        &path,
+        &"--schemas",
+        &schemas(),
+        &"--width",
+        &"64",
+        &"--height",
+        &"36",
+        &"--no-grid",
+        &"--shadow-resolution",
+        &"128",
+        &"--particle-time",
+        &"1",
+        &"-o",
+        &cap.with_extension("png"),
+        &"--frame-capture",
+        &cap,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+
+    let out = dir.join("measured.flintframe");
+    let r = replay(&cap, &out, &["--draw-times", "--overdraw"]);
+    assert_eq!(r["identical"], true, "{r:#}");
+    let m = manifest(&out);
+    let draws = pass_named(&m, "Scene")["draws"].as_array().unwrap().clone();
+    let particles: Vec<&Value> = draws.iter().filter(|d| d["kind"] == "Particles").collect();
+    // Named by the pipeline each binds, with its particles as instances, as
+    // the core's particle draws were before #1738
+    let pipelines: Vec<&str> = particles
+        .iter()
+        .map(|d| d["pipeline"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        pipelines,
+        ["particles alpha", "particles additive"],
+        "{draws:#?}"
+    );
+    for d in &particles {
+        let n = d["instances"].as_u64().unwrap();
+        assert!(n > 1, "a particle an instance: {d:#}");
+        assert_eq!(d["triangles"].as_u64().unwrap(), n * 2, "{d:#}");
+    }
+    // Each one timed, as each of the core's draws is
+    if r["refused"]
+        .to_string()
+        .contains("TIMESTAMP_QUERY_INSIDE_PASSES")
+    {
+        eprintln!("no timestamps inside passes: draw times skipped");
+    } else {
+        assert_eq!(r["draw_times"]["timed"], draws.len(), "{r:#}");
+        for d in &particles {
+            assert!(d["gpu_ms"].as_f64().is_some(), "untimed: {d:#}");
+        }
+    }
+    // Counted in the overdraw: with the ground hidden, the particles alone
+    // shade pixels, and they overlap (until #1817 a feature drew nothing
+    // there, so this view was empty)
+    let alone = replay(
+        &cap,
+        &dir.join("alone.flintframe"),
+        &["--overdraw", "--hide", "ground"],
+    );
+    let o = &alone["overdraw"];
+    assert!(
+        o["empty"].as_u64().unwrap() < 64 * 36,
+        "the particles shade: {o:#}"
+    );
+    assert!(o["max"].as_u64().unwrap() >= 2, "they layer: {o:#}");
+}
+
+#[test]
+fn a_render_features_band_place_is_counted_in_the_overdraw() {
+    // #1851: three 2D sprites stacked like cards, a layer each, so each is
+    // a batch of the sprite package's band place, `Scene(Sprites(10))`.
+    // Until #1665 the batches were the core's and drew in the overdraw view
+    // through `sprite2d`'s twin; from #1665 to #1817 the place was skipped
+    // there, and the view of a 2D scene was empty.
+    let dir = tmp("band_place");
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    for (file, colour) in [
+        ("sky.png", [60, 140, 230, 255]),
+        ("tile.png", [230, 120, 60, 255]),
+    ] {
+        image::RgbaImage::from_pixel(16, 16, image::Rgba(colour))
+            .save(dir.join("textures").join(file))
+            .unwrap();
+    }
+    let card = |name: &str, x: f32, size: f32, texture: &str, layer: i32| {
+        format!(
+            "[entities.{name}.transform]\nposition = [{x}, 0, 0]\n\n\
+             [entities.{name}.sprite]\nmode = \"sprite2d\"\ntexture = \"{texture}\"\n\
+             width = {size}\nheight = {size}\nlayer = {layer}\n\n"
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Three cards\"\n\n[camera]\nprojection = \"orthographic\"\n\
+         ortho_height = 10.0\nposition = [0, 0, 50]\ntarget = [0, 0, 0]\n\n{}{}{}",
+        card("back", -1.0, 8.0, "sky.png", 0),
+        card("middle", 0.0, 6.0, "tile.png", 1),
+        card("front", 1.0, 4.0, "sky.png", 2),
+    );
+    let path = dir.join("cards.scene.toml");
+    std::fs::write(&path, scene).unwrap();
+    let cap = dir.join("cards.flintframe");
+    if !capture_in(Some(&dir), &path, &cap, &schemas()) {
+        return;
+    }
+    let draws = pass_named(&manifest(&cap), "Scene")["draws"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let batches: Vec<&Value> = draws
+        .iter()
+        .filter(|d| d["kind"] == "Sprite batch")
+        .collect();
+    assert_eq!(batches.len(), 3, "a batch a layer: {draws:#?}");
+    assert_eq!(batches.len(), draws.len(), "nothing else drawn: {draws:#?}");
+
+    // Each batch steps the count up by one where it covers the last: the
+    // back card alone is one layer, the middle on it two, the front three
+    let mut shaded = Vec::new();
+    for n in 1..=3 {
+        let r = replay(
+            &cap,
+            &dir.join(format!("first_{n}.flintframe")),
+            &["--overdraw", "--draws", &n.to_string()],
+        );
+        let o = &r["overdraw"];
+        assert_eq!(o["max"], n, "{n} batches: {o:#}");
+        shaded.push(64 * 36 - o["empty"].as_u64().unwrap());
+    }
+    // The back card is the largest, and the others lie inside it
+    assert!(shaded[0] > 0, "the back card shades: {shaded:?}");
+    assert_eq!(shaded[0], shaded[1], "{shaded:?}");
+    assert_eq!(shaded[1], shaded[2], "{shaded:?}");
+
+    // The whole frame: replayed byte for byte, the batches counted
+    let r = replay(&cap, &dir.join("all.flintframe"), &["--overdraw"]);
+    assert_eq!(r["identical"], true, "{r:#}");
+    assert_eq!(r["overdraw"]["max"], 3, "{:#}", r["overdraw"]);
+    assert_eq!(
+        64 * 36 - r["overdraw"]["empty"].as_u64().unwrap(),
+        shaded[2]
+    );
+}
+
+#[test]
 fn more_draws_than_one_query_set_holds_are_timed_a_batch_a_frame() {
     // 2,100 boxes in a row before the camera: past the 2,048 draws one
     // query set times, so the replay times them over two frames
@@ -542,6 +724,73 @@ fn a_capture_whose_model_moved_is_replayed_with_the_model_named() {
     let notes = r["notes"].to_string();
     assert!(notes.contains("model card is missing"), "{notes}");
     assert_eq!(r["identical"], false);
+}
+
+/// #1737's done-when: a capture `main` made before render features had
+/// sections of their own (frozen, with its `replay/`) replays after them.
+/// Its inputs load with nothing said about them, the replay draws what
+/// today's capture of the same scene draws, and on the adapter that made it
+/// the replay is the captured frame byte for byte.
+#[test]
+fn a_capture_made_before_feature_sections_replays_as_it_was_drawn() {
+    let dir = tmp("before_sections");
+    let frozen = fixture("two_crates_before_1737.flintframe");
+    // Today's capture of the scene, at the frozen one's size
+    let fresh = dir.join("fresh.flintframe");
+    let png = dir.join("fresh.png");
+    let o = flint(&[
+        &"render",
+        &fixture("two_crates.scene.toml"),
+        &"--schemas",
+        &schemas(),
+        &"--width",
+        &"48",
+        &"--height",
+        &"27",
+        &"--no-grid",
+        &"--shadow-resolution",
+        &"96",
+        &"-o",
+        &png,
+        &"--frame-capture",
+        &fresh,
+    ]);
+    if !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("headless render context")
+    {
+        eprintln!("no GPU adapter: skipped");
+        return;
+    }
+    ok(&o);
+
+    let out = dir.join("replayed.flintframe");
+    let r = replay(&frozen, &out, &[]);
+    let notes: Vec<&str> = r["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.as_str())
+        .collect();
+    assert!(
+        !notes
+            .iter()
+            .any(|n| n.contains("feature") || n.contains("inputs")),
+        "the old inputs read quietly: {notes:?}"
+    );
+    // The replay's final image is today's render of the scene
+    let surface = std::fs::read_dir(out.join("targets"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.to_string_lossy().ends_with("-surface.png"))
+        .expect("the replay's surface image");
+    assert_eq!(
+        std::fs::read(&surface).unwrap(),
+        std::fs::read(&png).unwrap(),
+        "the frozen capture's replay draws today's frame of its scene"
+    );
+    // And where it was made, the frame it captured
+    if manifest(&fresh)["frame"]["adapter"] == manifest(&frozen)["frame"]["adapter"] {
+        assert_eq!(r["identical"], true, "{r:#}");
+    }
 }
 
 #[test]
@@ -887,4 +1136,96 @@ fn a_moving_ascii_frame_replays_byte_for_byte_from_its_captured_history() {
             .all(|n| n.contains("another frame's") && n.contains("cell [9.0,9.0] vs [8.0,8.0]")),
         "{said:?}"
     );
+}
+
+/// A meadow of a terrain and a grass ground, with the images it reads.
+fn meadow_with_terrain(dir: &Path) -> PathBuf {
+    image::GrayImage::from_fn(17, 17, |x, _| image::Luma([96 + x as u8 * 4]))
+        .save(dir.join("height.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(17, 17, image::Rgba([255, 0, 0, 0]))
+        .save(dir.join("splat.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 120, 60, 255]))
+        .save(dir.join("ground.png"))
+        .unwrap();
+    image::GrayImage::from_pixel(8, 8, image::Luma([255]))
+        .save(dir.join("white.png"))
+        .unwrap();
+    let scene = dir.join("meadow.scene.toml");
+    std::fs::write(
+        &scene,
+        r#"
+[scene]
+name = "Meadow and Island"
+
+[camera]
+position = [0.0, 4.0, 9.0]
+target = [0.0, 0.0, 0.0]
+
+[entities.sun.light]
+type = "directional"
+direction = [0.4, 0.8, 0.3]
+intensity = 3.0
+
+[entities.island.transform]
+position = [-8.0, -1.0, -8.0]
+[entities.island.terrain]
+heightmap = "height.png"
+splat_map = "splat.png"
+layer0_texture = "ground.png"
+layer1_texture = "ground.png"
+layer2_texture = "ground.png"
+layer3_texture = "ground.png"
+width = 16.0
+depth = 16.0
+height_scale = 1.0
+chunk_resolution = 16
+"grass.enabled" = false
+
+[entities.meadow.transform]
+position = [-4.0, 0.5, -4.0]
+[entities.meadow.grass_ground]
+mask = "white.png"
+width = 8.0
+depth = 8.0
+"grass.density" = 10.0
+"grass.blade_height" = 0.4
+"grass.wind_strength" = 0.0
+"#,
+    )
+    .unwrap();
+    scene
+}
+
+/// The grass and terrain packages say their own fresh-only notes (#1882):
+/// a capture of a scene with both still lists each, word for word as the
+/// renderer wrote them when it named the two components itself, and the
+/// replay hands them on.
+#[test]
+fn a_capture_with_a_grass_ground_and_a_terrain_lists_both_fresh_only_notes() {
+    let dir = tmp("fresh_only_packages");
+    let scene = meadow_with_terrain(&dir);
+    let cap = dir.join("meadow.flintframe");
+    if !capture(&scene, &cap) {
+        return;
+    }
+    let grass = "grass_ground: mask repaints since load (update_grass_mask)";
+    let terrain = "terrain: runtime edits since load";
+    let listed = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap_or_else(|| panic!("no fresh_only list: {v}"))
+            .iter()
+            .map(|f| f.as_str().unwrap().to_string())
+            .collect()
+    };
+    let captured = listed(&manifest(&cap)["replay"]["fresh_only"]);
+    for note in [grass, terrain] {
+        assert!(
+            captured.iter().any(|f| f == note),
+            "{note:?} not in {captured:?}"
+        );
+    }
+    let r = replay(&cap, &dir.join("replayed.flintframe"), &[]);
+    assert_eq!(listed(&r["fresh_only"]), captured, "{r:#}");
 }

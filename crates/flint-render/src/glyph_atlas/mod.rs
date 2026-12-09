@@ -27,7 +27,6 @@ pub use set::{
     BUILTIN_SET, CORNER_ORDER, GLYPHS_SUFFIX,
 };
 
-use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
@@ -43,7 +42,8 @@ pub enum GlyphError {
     Read(String),
     /// A `*.glyphs.toml` (or the built-in font text) did not parse.
     Parse(String),
-    /// The font bytes are not a font ab_glyph can read.
+    /// The font bytes are not a font skrifa can read, or it can't do what
+    /// the set asks of it (a `weight` with no `wght` axis).
     Font(String),
     /// Glyphs a ramp or edge set names that the font does not have.
     Missing(Vec<char>),
@@ -134,6 +134,57 @@ fn generated_8x8_text() -> String {
         });
     }
     text
+}
+
+/// How [`GlyphAtlas::from_ttf_with`] draws a font's outlines (#1359).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct TtfOptions {
+    /// The `wght` axis value of a variable font (`weight = 700` on a set);
+    /// `None` is the font's default instance. A font with no `wght` axis,
+    /// or a value off its range, is an error.
+    pub weight: Option<f32>,
+    /// Hint the outlines to the pixel grid (`hinting = true` on a set): the
+    /// font's own instructions where it has them, else skrifa's autohinter.
+    /// Crisper stems at small cells; off draws the outlines as designed.
+    pub hinting: bool,
+}
+
+/// Which characters a TTF/OTF maps to a glyph (other than `.notdef`).
+fn font_chars(bytes: &[u8]) -> Result<impl Fn(char) -> bool + '_, GlyphError> {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::new(bytes).map_err(|e| GlyphError::Font(e.to_string()))?;
+    let charmap = font.charmap();
+    Ok(move |c: char| charmap.map(c).is_some_and(|g| g != skrifa::GlyphId::NOTDEF))
+}
+
+/// skrifa's outline (y up, from the baseline) into a kurbo path with y down.
+struct FlipPen<'a>(&'a mut vello_cpu::kurbo::BezPath);
+
+impl skrifa::outline::OutlinePen for FlipPen<'_> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((x as f64, -y as f64));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((x as f64, -y as f64));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.0
+            .quad_to((cx0 as f64, -cy0 as f64), (x as f64, -y as f64));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.0.curve_to(
+            (cx0 as f64, -cy0 as f64),
+            (cx1 as f64, -cy1 as f64),
+            (x as f64, -y as f64),
+        );
+    }
+
+    fn close(&mut self) {
+        self.0.close_path();
+    }
 }
 
 /// Monospaced glyphs packed into one coverage image.
@@ -307,60 +358,166 @@ impl GlyphAtlas {
     }
 
     /// Rasterize `chars` (plus `' '`) from a TTF/OTF whose line is `px_height`
-    /// pixels tall. The cell is the line height by the widest advance; each
-    /// glyph sits on the font's baseline, centred in its cell, so a
-    /// proportional font still packs (a monospaced one fills its cells).
-    /// Characters the font lacks are an error listing them.
+    /// pixels tall, with the font's default instance and no hinting: what
+    /// [`Self::from_ttf_with`] does with [`TtfOptions::default`].
     pub fn from_ttf(
         bytes: &[u8],
         px_height: f32,
         chars: impl IntoIterator<Item = char>,
     ) -> Result<Self, GlyphError> {
+        Self::from_ttf_with(bytes, px_height, chars, TtfOptions::default())
+    }
+
+    /// Rasterize `chars` (plus `' '`) from a TTF/OTF whose line (ascent to
+    /// descent) is `px_height` pixels tall. The cell is the line height by
+    /// the widest advance; each glyph sits on the font's baseline, centred in
+    /// its cell, so a proportional font still packs (a monospaced one fills
+    /// its cells). Characters the font lacks are an error listing them.
+    ///
+    /// Outlines are read with skrifa and filled with vello_cpu (#1359), the
+    /// pair egui's epaint draws the HUD's text with. vello_cpu runs at the
+    /// SIMD level its compile target guarantees, not the one the CPU offers,
+    /// so one build makes the same coverage bytes on every machine.
+    pub fn from_ttf_with(
+        bytes: &[u8],
+        px_height: f32,
+        chars: impl IntoIterator<Item = char>,
+        options: TtfOptions,
+    ) -> Result<Self, GlyphError> {
+        use skrifa::instance::{Location, LocationRef, Size};
+        use skrifa::outline::{DrawSettings, HintingInstance, HintingOptions};
+        use skrifa::{MetadataProvider, Tag};
+        use vello_cpu::{color, kurbo};
+
         if !(px_height.is_finite() && px_height >= 4.0) {
             return Err(GlyphError::Parse(format!(
                 "font size {px_height} is under the 4 px minimum"
             )));
         }
-        let font = FontRef::try_from_slice(bytes).map_err(|e| GlyphError::Font(e.to_string()))?;
-        let scaled = font.as_scaled(PxScale::from(px_height));
+        let font = skrifa::FontRef::new(bytes).map_err(|e| GlyphError::Font(e.to_string()))?;
+        let charmap = font.charmap();
+        let glyph_of = |c: char| charmap.map(c).filter(|g| *g != skrifa::GlyphId::NOTDEF);
+
+        let location = match options.weight {
+            None => Location::default(),
+            Some(weight) => {
+                let axes = font.axes();
+                let Some(axis) = axes.get_by_tag(Tag::new(b"wght")) else {
+                    return Err(GlyphError::Font(format!(
+                        "weight = {weight}: the font has no `wght` axis (it is not a variable font of weights)"
+                    )));
+                };
+                if !(axis.min_value()..=axis.max_value()).contains(&weight) {
+                    return Err(GlyphError::Font(format!(
+                        "weight = {weight}: the font's `wght` axis runs {} to {}",
+                        axis.min_value(),
+                        axis.max_value()
+                    )));
+                }
+                axes.location([("wght", weight)])
+            }
+        };
+        let at = LocationRef::from(&location);
 
         let mut wanted: Vec<char> = vec![' '];
         wanted.extend(chars);
         let missing: BTreeSet<char> = wanted
             .iter()
             .copied()
-            .filter(|c| *c != ' ' && font.glyph_id(*c).0 == 0)
+            .filter(|c| *c != ' ' && glyph_of(*c).is_none())
             .collect();
         if !missing.is_empty() {
             return Err(GlyphError::Missing(missing.into_iter().collect()));
         }
 
-        let ascent = scaled.ascent();
-        let line = ascent - scaled.descent();
-        let advance = wanted
-            .iter()
-            .map(|c| scaled.h_advance(font.glyph_id(*c)))
-            .fold(0.0f32, f32::max);
+        // `px_height` is the line, ascent to descent, as ab_glyph's `PxScale`
+        // read it, so a set keeps the cell it had: pixels per em follow.
+        let unscaled = font.metrics(Size::unscaled(), at);
+        let unscaled_line = unscaled.ascent - unscaled.descent;
+        if unscaled_line <= 0.0 {
+            return Err(GlyphError::Font(
+                "the font gives no line height (ascent - descent)".into(),
+            ));
+        }
+        let ppem = px_height * unscaled.units_per_em as f32 / unscaled_line;
+        let size = Size::new(ppem);
+        // Scaled here, in f32: skrifa's scaled metrics follow FreeType's,
+        // the size cut to 1/64 px first, which made Noto Sans Cuneiform's
+        // widest advance at 16 px 9.995 px and its cell a pixel narrower.
+        let scale = px_height / unscaled_line;
+        let advances = font.glyph_metrics(Size::unscaled(), at);
+        let advance_of = |c: char| {
+            glyph_of(c)
+                .and_then(|g| advances.advance_width(g))
+                .unwrap_or(0.0)
+                * scale
+        };
+        let ascent = unscaled.ascent * scale;
+        let line = px_height;
+        let advance = wanted.iter().map(|c| advance_of(*c)).fold(0.0f32, f32::max);
         let cell = [advance.ceil().max(1.0) as u32, line.ceil().max(1.0) as u32];
+        if cell[0] > u16::MAX as u32 || cell[1] > u16::MAX as u32 {
+            return Err(GlyphError::Parse(format!(
+                "font size {px_height} makes a {}x{} cell, too large",
+                cell[0], cell[1]
+            )));
+        }
+
+        let outlines = font.outline_glyphs();
+        let mut hinting = if options.hinting {
+            Some(
+                HintingInstance::new(&outlines, size, at, HintingOptions::default())
+                    .map_err(|e| GlyphError::Font(format!("hinting: {e}")))?,
+            )
+        } else {
+            None
+        };
 
         let mut atlas = Self::blank(cell, wanted);
+        let settings = vello_cpu::RenderSettings {
+            level: vello_cpu::Level::baseline(),
+            num_threads: 0,
+        };
+        let (cw, ch) = (cell[0] as u16, cell[1] as u16);
+        let mut ctx = vello_cpu::RenderContext::new_with(cw, ch, settings);
+        let mut resources = vello_cpu::Resources::new();
+        let mut pixmap = vello_cpu::Pixmap::new(cw, ch);
         for i in 0..atlas.glyphs.len() as u32 {
-            let ch = atlas.glyphs[i as usize];
-            let id = font.glyph_id(ch);
-            let x = (cell[0] as f32 - scaled.h_advance(id)) * 0.5;
-            let glyph = id.with_scale_and_position(
-                PxScale::from(px_height),
-                ab_glyph::point(x.round(), ascent.round()),
-            );
-            if let Some(outline) = font.outline_glyph(glyph) {
-                let bounds = outline.px_bounds();
-                let (bx, by) = (bounds.min.x as i32, bounds.min.y as i32);
-                let mut ink = Vec::new();
-                outline.draw(|gx, gy, c| {
-                    ink.push((bx + gx as i32, by + gy as i32, (c * 255.0).round() as u8));
-                });
-                for (px, py, v) in ink {
-                    atlas.paint(i, px, py, v);
+            let c = atlas.glyphs[i as usize];
+            let Some(id) = glyph_of(c) else {
+                continue; // the space
+            };
+            let Some(outline) = outlines.get(id) else {
+                continue;
+            };
+            let mut path = kurbo::BezPath::new();
+            let drawn = match hinting.as_mut() {
+                Some(instance) => outline.draw(
+                    DrawSettings::hinted(instance, false),
+                    &mut FlipPen(&mut path),
+                ),
+                None => outline.draw(DrawSettings::unhinted(size, at), &mut FlipPen(&mut path)),
+            };
+            if drawn.is_err() || path.elements().is_empty() {
+                continue;
+            }
+            // The origin on whole pixels, as before: the pen point at
+            // (x, ascent) with y down, the cell clipping what overhangs.
+            let x = ((cell[0] as f32 - advance_of(c)) * 0.5).round();
+            ctx.reset();
+            ctx.set_transform(kurbo::Affine::translate((x as f64, ascent.round() as f64)));
+            ctx.set_paint(color::OpaqueColor::<color::Srgb>::WHITE);
+            ctx.fill_path(&path);
+            pixmap.data_as_u8_slice_mut().fill(0);
+            ctx.render(&mut pixmap, &mut resources);
+            let rgba = pixmap.data_as_u8_slice();
+            for y in 0..cell[1] {
+                for x in 0..cell[0] {
+                    // White premultiplied by coverage: alpha is the ink.
+                    let a = rgba[((y * cell[0] + x) * 4 + 3) as usize];
+                    if a > 0 {
+                        atlas.paint(i, x as i32, y as i32, a);
+                    }
                 }
             }
         }

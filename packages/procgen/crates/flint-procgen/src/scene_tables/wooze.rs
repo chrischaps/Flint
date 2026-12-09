@@ -3,12 +3,15 @@
 //! Zones are kept as raw TOML in [`WoozeDef`], so that a malformed one can be
 //! told apart and named: read through serde, a bad zone would fail the whole
 //! scene with a line number. Loading a scene never fails over a zone. The player
-//! warns and goes without it, and `flint validate` fails on it, through
-//! [`WoozeDef::check`].
+//! warns and goes without it, and `flint validate` fails on it, through the
+//! living package's `WoozeTable::check` (the field's issues, then
+//! [`WoozeDef::check_with`]).
 //!
 //! What only the field itself can say (its built-in presets, each clock knob's
-//! range, the field a table makes) is flint-wooze's, behind this crate's
-//! `living` feature (#1516); `field_rules` is that seam.
+//! range, the field a table makes) is the living package's: this crate names
+//! no crate of a package that requires it (#1659, ADR 0138 decision 6). A
+//! reader here that needs the field's word takes it as a [`FieldRules`]:
+//! flint-living's `WoozeRules`, which asks flint-wooze, or [`NoField`].
 
 use super::{
     LivingDef, LivingEchoesDef, LivingSpeciesDef, LivingTables, LivingVarianceDef, WoozeDef,
@@ -18,48 +21,43 @@ use flint_core::project::{AssetKind, Project};
 use flint_core::vfs;
 use flint_scene::SceneFile;
 use flint_schema::{validate_component_data, SchemaRegistry};
-#[cfg(feature = "living")]
-use flint_wooze::{preset, WoozeField, WoozeSample};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// What the wooze field says of names and values, for the readers here: the
-/// field's own answers with the `living` feature, which links flint-wooze.
-#[cfg(feature = "living")]
-mod field_rules {
+/// What the wooze field says of names and values, for the readers here
+/// ([`apply_preset_file`], [`settle_scene`](super::settle_scene), a preset's
+/// and a species' `problems`). The field is the living package's (#1659):
+/// flint-living's `WoozeRules` answers from flint-wooze, and a host with no
+/// living package passes [`NoField`].
+pub trait FieldRules {
     /// Whether `name` is one of the field's built-in presets.
-    pub(super) fn is_built_in(name: &str) -> bool {
-        flint_wooze::preset(name).is_some()
-    }
+    fn is_built_in(&self, name: &str) -> bool;
 
     /// A clock knob's value held to the field's range, `Err` saying why not.
-    pub(super) fn check_knob(key: &str, value: f32) -> Result<(), String> {
-        flint_wooze::check_knob_named(key, value).map(|_| ())
-    }
+    fn check_knob(&self, key: &str, value: f32) -> Result<(), String>;
 
     /// The built-in presets' names, `linklater, boil, ...`.
-    pub(super) fn built_in_names() -> String {
-        let names: Vec<&str> = flint_wooze::PRESETS.iter().map(|p| p.0).collect();
-        names.join(", ")
-    }
+    fn built_in_names(&self) -> String;
 }
 
-/// Built without the `living` feature (#1516): no flint-wooze, so no field to
-/// ask. A preset name no file has may be a built-in and is left as written, and
-/// a clock knob's range goes unchecked; a build with no living props draws
+/// No field to ask (#1516): what a build without the living package knows. A
+/// preset name no file has may be a built-in and is left as written, and a
+/// clock knob's range goes unchecked; a build with no living props draws
 /// neither, and `[table.wooze]`'s schema still holds the table's values
-/// ([`WoozeDef::check`]).
-#[cfg(not(feature = "living"))]
-mod field_rules {
-    pub(super) fn is_built_in(_: &str) -> bool {
+/// ([`WoozeDef::check_with`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoField;
+
+impl FieldRules for NoField {
+    fn is_built_in(&self, _: &str) -> bool {
         true
     }
 
-    pub(super) fn check_knob(_: &str, _: f32) -> Result<(), String> {
+    fn check_knob(&self, _: &str, _: f32) -> Result<(), String> {
         Ok(())
     }
 
-    pub(super) fn built_in_names() -> String {
+    fn built_in_names(&self) -> String {
         "the wooze field's built-in presets".to_string()
     }
 }
@@ -176,14 +174,21 @@ pub fn write_preset_in(
 ///
 /// A name that is neither a file nor a built-in is taken out too, and named
 /// (#807). So after this, `[wooze] preset` is unset or a built-in, and a
-/// [`WoozeDef::field`] that meets any other name knows the scene was never
-/// settled and says so.
+/// field (the living package's `WoozeTable::field`) that meets any other
+/// name knows the scene was never settled and says so.
+///
+/// `rules` is the field's word on built-in names and knob ranges (#1659): the
+/// living package's `WoozeRules`, or [`NoField`].
 ///
 /// The scene's `[wooze]` and `[living]` are read out of its tables
 /// ([`LivingTables`]) and the filled ones put back. A scene whose tables
 /// don't fit their types is left as it is: [`settle_scene`](super::settle_scene)
 /// refuses it first.
-pub fn apply_preset_file(scene: &mut SceneFile, scene_path: &Path) -> Vec<WoozeIssue> {
+pub fn apply_preset_file(
+    scene: &mut SceneFile,
+    scene_path: &Path,
+    rules: &dyn FieldRules,
+) -> Vec<WoozeIssue> {
     let Ok(mut tables) = LivingTables::of(scene) else {
         return Vec::new();
     };
@@ -194,13 +199,13 @@ pub fn apply_preset_file(scene: &mut SceneFile, scene_path: &Path) -> Vec<WoozeI
         return Vec::new();
     };
     let found = match read_preset(scene_path, &name) {
-        None if field_rules::is_built_in(&name) => return Vec::new(),
+        None if rules.is_built_in(&name) => return Vec::new(),
         None => {
             def.preset = None;
             tables.put(scene);
             return vec![WoozeIssue {
                 zone: None,
-                message: no_such_preset(&name),
+                message: no_such_preset(&name, rules),
             }];
         }
         Some(found) => found,
@@ -219,7 +224,7 @@ pub fn apply_preset_file(scene: &mut SceneFile, scene_path: &Path) -> Vec<WoozeI
             return vec![issue(message)];
         }
     };
-    let issues: Vec<WoozeIssue> = preset.problems().into_iter().map(issue).collect();
+    let issues: Vec<WoozeIssue> = preset.problems(rules).into_iter().map(issue).collect();
 
     def.amplitude = def.amplitude.or(preset.wooze.amplitude);
     def.step = def.step.or(preset.wooze.step);
@@ -247,10 +252,10 @@ pub fn apply_preset_file(scene: &mut SceneFile, scene_path: &Path) -> Vec<WoozeI
 
 /// What is said of a `[wooze] preset` that is neither a file the scene can
 /// see nor a built-in.
-fn no_such_preset(name: &str) -> String {
+fn no_such_preset(name: &str, rules: &dyn FieldRules) -> String {
     format!(
         "preset '{name}' isn't a file in wooze/ or one of {}",
-        field_rules::built_in_names()
+        rules.built_in_names()
     )
 }
 
@@ -326,8 +331,9 @@ impl LivingSpeciesDef {
     }
 
     /// What's wrong with its values that the types can't say, each named by its
-    /// key. The player makes do; `flint validate` fails.
-    pub fn problems(&self) -> Vec<String> {
+    /// key, the clock knobs' ranges by `rules` (#1659). The player makes do;
+    /// `flint validate` fails.
+    pub fn problems(&self, rules: &dyn FieldRules) -> Vec<String> {
         let mut problems = Vec::new();
         for (key, value) in [
             ("amplitude", self.amplitude),
@@ -336,7 +342,7 @@ impl LivingSpeciesDef {
             ("jitter", self.jitter),
         ] {
             if let Some(value) = value {
-                if let Err(problem) = field_rules::check_knob(key, value) {
+                if let Err(problem) = rules.check_knob(key, value) {
                     problems.push(problem);
                 }
             }
@@ -408,8 +414,9 @@ impl WoozePreset {
     }
 
     /// What's wrong with its values that the types can't say, for the knobs the
-    /// field doesn't check itself. The player makes do; `flint validate` fails.
-    pub fn problems(&self) -> Vec<String> {
+    /// field doesn't check itself, and its species' clock knobs by `rules`
+    /// (#1659). The player makes do; `flint validate` fails.
+    pub fn problems(&self, rules: &dyn FieldRules) -> Vec<String> {
         let mut problems = props_problems(
             self.living.stagger.as_deref(),
             self.living.echoes,
@@ -419,7 +426,7 @@ impl WoozePreset {
             self.living.row_rate,
         );
         for (name, species) in &self.living.species {
-            for problem in species.problems() {
+            for problem in species.problems(rules) {
                 problems.push(format!("species '{name}': {problem}"));
             }
         }
@@ -560,76 +567,26 @@ impl WoozeDef {
         }
     }
 
-    /// The field this table describes, made of whatever is good in it, and an
-    /// issue for each thing that isn't. The wooze field's, so only with the
-    /// `living` feature (#1516).
-    #[cfg(feature = "living")]
-    pub fn field(&self) -> (WoozeField, Vec<WoozeIssue>) {
-        let mut issues = Vec::new();
-        let global = |message: String| WoozeIssue {
-            zone: None,
-            message,
-        };
-
-        let base = match self.preset.as_deref() {
-            None => WoozeSample::NEUTRAL,
-            // `apply_preset_file` takes out every name that isn't a built-in,
-            // laying in the file it names or naming the miss; one still here
-            // is a scene no host settled (#807), and its preset file is lost
-            Some(name) => preset(name).unwrap_or_else(|| {
-                issues.push(global(format!(
-                    "preset '{name}' was never filled in: it is not one of {}, so it \
-                     names a file (wooze/{name}{PRESET_SUFFIX}), which a host lays in \
-                     with flint_procgen::settle_scene after load_scene, and this \
-                     host didn't call it",
-                    field_rules::built_in_names()
-                )));
-                WoozeSample::NEUTRAL
-            }),
-        };
-        let mut field = WoozeField::new(base);
-        let knobs = [
-            ("amplitude", self.amplitude),
-            ("step", self.step),
-            ("glide", self.glide),
-            ("jitter", self.jitter),
-        ];
-        for (name, value) in knobs {
-            let Some(value) = value else { continue };
-            // One at a time, so one bad knob leaves the others standing.
-            let mut table = toml::Table::new();
-            table.insert(name.to_string(), toml::Value::Float(f64::from(value)));
-            if let Err(message) = field.set_global(&table, 0.0, 0.0) {
-                issues.push(global(message));
-            }
-        }
-
-        for (i, zone) in self.zone.iter().enumerate() {
-            let added = match zone.as_table() {
-                Some(table) => field.add_zone(table),
-                None => Err(format!("{zone} must be a table")),
-            };
-            if let Err(message) = added {
-                issues.push(WoozeIssue {
-                    zone: Some(zone_label(zone, i)),
-                    message,
-                });
-            }
-        }
-        (field, issues)
+    /// Each `[[wooze.zone]]` entry with the name its issues go under: its
+    /// own, or `zone <n>`, counting from 1. The field (the living package's
+    /// `WoozeTable::field`) and [`check_with`](Self::check_with) name a zone
+    /// the same way, so one mistake isn't reported twice.
+    pub fn labelled_zones(&self) -> impl Iterator<Item = (String, &toml::Value)> {
+        (self.zone.iter().enumerate()).map(|(i, zone)| (zone_label(zone, i), zone))
     }
 
-    /// Everything wrong with this table: first what the field itself can't use,
-    /// which says the most, and then anything that passes that but not the
-    /// `[table.wooze]` schema (and its `zone` field's, for a zone), which a game's
-    /// own schemas can tighten. One issue a zone at most, so that one mistake isn't
-    /// reported twice. Without the `living` feature there is no field to ask
-    /// (#1516), and this is the schema's half alone.
-    pub fn check(&self, schemas: &SchemaRegistry) -> Vec<WoozeIssue> {
-        #[cfg(feature = "living")]
-        let (_, mut issues) = self.field();
-        #[cfg(not(feature = "living"))]
-        let mut issues: Vec<WoozeIssue> = Vec::new();
+    /// Everything wrong with this table: first `field`, what the field itself
+    /// can't use, which says the most, and then anything that passes that but
+    /// not the `[table.wooze]` schema (and its `zone` field's, for a zone),
+    /// which a game's own schemas can tighten. One issue a zone at most, so
+    /// that one mistake isn't reported twice.
+    ///
+    /// `field` is the field's issues (#1659): the living package's
+    /// `WoozeTable::check` passes what its field made of the table. With none,
+    /// as a build without the package has, this is the schema's half alone
+    /// (#1516).
+    pub fn check_with(&self, schemas: &SchemaRegistry, field: Vec<WoozeIssue>) -> Vec<WoozeIssue> {
+        let mut issues = field;
         let table_schema = schemas.get_table("wooze");
 
         let global_is_fine = issues.iter().all(|issue| issue.zone.is_some());
@@ -659,8 +616,7 @@ impl WoozeDef {
 
         if let Some(schema) = table_schema.and_then(zone_schema) {
             let schema = &schema;
-            for (i, zone) in self.zone.iter().enumerate() {
-                let label = zone_label(zone, i);
+            for (label, zone) in self.labelled_zones() {
                 if issues
                     .iter()
                     .any(|issue| issue.zone.as_deref() == Some(&label))
@@ -705,11 +661,12 @@ fn zone_label(zone: &toml::Value, index: usize) -> String {
     }
 }
 
-// Most of these read the field the preset makes
-#[cfg(all(test, feature = "living"))]
+// What reads the field the preset makes is the living package's to test
+// (#1659): flint-living's `field::tests`.
+#[cfg(test)]
 mod preset_tests {
     use super::*;
-    use crate::scene_tables::{living_of, wooze_of, BoilDef, WoozeKnobs};
+    use crate::scene_tables::{BoilDef, WoozeKnobs};
 
     fn tuned() -> WoozePreset {
         WoozePreset {
@@ -790,7 +747,7 @@ mod preset_tests {
         let preset = tuned();
         let text = preset.to_toml("x");
         assert_eq!(WoozePreset::parse(&text).unwrap(), preset, "{text}");
-        assert_eq!(preset.problems(), Vec::<String>::new());
+        assert_eq!(preset.problems(&NoField), Vec::<String>::new());
     }
 
     #[test]
@@ -878,122 +835,12 @@ mod preset_tests {
     }
 
     #[test]
-    fn a_file_fills_in_what_the_scene_left_unsaid() {
-        let folder = Folder::new("fill");
-        write_preset(&folder.scene(), "misty", &tuned()).unwrap();
-        let mut scene = scene_naming(
-            "glide = 0.9\n[living]\nechoes = { count = 1 }\n[post_process]\nbloom_enabled = true\n",
-        );
-        assert!(apply_preset_file(&mut scene, &folder.scene()).is_empty());
-
-        let wooze = &wooze_of(&scene).unwrap();
-        assert_eq!(wooze.preset, None);
-        assert_eq!(wooze.glide, Some(0.9), "the scene's own word stands");
-        assert_eq!(wooze.step, Some(1.0 / 3.0));
-        let (field, issues) = wooze.field();
-        assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(field.sample([0.0; 3], 0.0).jitter, 2.0);
-
-        let living = &living_of(&scene).unwrap();
-        let echoes = living.echoes.unwrap();
-        assert_eq!(echoes.count, Some(1), "a field at a time");
-        assert_eq!(echoes.spread, Some(1.8));
-        assert_eq!(living.stagger.as_deref(), Some("per_branch"));
-        assert_eq!(living.variance.unwrap().amount, Some(1.0));
-
-        let post = scene.post_process.as_ref().unwrap();
-        assert_eq!(post.boil("kuwahara"), Some(0.5));
-        assert_eq!(post.boil("contour"), Some(1.25));
-        assert_eq!(post.boil_on, 3);
-        // Made no table, so switched neither style on
-        assert!(post.styles.is_empty());
-    }
-
-    #[test]
-    fn a_file_beats_a_built_in_of_its_name() {
-        let folder = Folder::new("shadow");
-        write_preset(&folder.scene(), "calm", &tuned()).unwrap();
-        let mut scene: SceneFile =
-            toml::from_str("[scene]\nname = \"g\"\n[wooze]\npreset = \"calm\"\n").unwrap();
-        assert!(apply_preset_file(&mut scene, &folder.scene()).is_empty());
-        let (field, _) = wooze_of(&scene).unwrap().field();
-        assert_eq!(field.sample([0.0; 3], 0.0).amplitude, 0.7);
-    }
-
-    #[test]
-    fn a_built_in_name_and_no_file_is_left_alone() {
-        let folder = Folder::new("builtin");
-        let mut scene: SceneFile =
-            toml::from_str("[scene]\nname = \"g\"\n[wooze]\npreset = \"boil\"\n").unwrap();
-        assert!(apply_preset_file(&mut scene, &folder.scene()).is_empty());
-        assert_eq!(wooze_of(&scene).unwrap().preset.as_deref(), Some("boil"));
-    }
-
-    #[test]
-    fn a_bad_file_is_named_and_the_scene_still_loads() {
-        let folder = Folder::new("bad");
-        let dir = folder.0.join("wooze");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("misty.wooze.toml"), "[wooze]\nstepp = 1\n").unwrap();
-        let mut scene = scene_naming("");
-        let issues = apply_preset_file(&mut scene, &folder.scene());
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        let said = issues[0].to_string();
-        assert!(said.contains("misty") && said.contains("stepp"), "{said}");
-        // And nothing goes on to say it isn't a built-in, too.
-        assert!(wooze_of(&scene).unwrap().field().1.is_empty());
-    }
-
-    /// A name that is neither a file nor a built-in is named once, by the
-    /// fill, and taken out, so the field says nothing more of it (#807).
-    #[test]
-    fn a_preset_that_is_nothing_is_named_once() {
-        let folder = Folder::new("nothing");
-        let mut scene = scene_naming("");
-        let issues = apply_preset_file(&mut scene, &folder.scene());
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        let said = issues[0].to_string();
-        assert!(
-            said.contains("preset 'misty' isn't a file in wooze/ or one of linklater"),
-            "{said}"
-        );
-        let wooze = wooze_of(&scene).unwrap();
-        assert_eq!(wooze.preset, None);
-        assert!(wooze.field().1.is_empty());
-    }
-
-    /// The fill is an explicit call (#686): a host that loads a scene naming
-    /// a preset file and never calls `settle_scene` loses the file's knobs.
-    /// It is told, by the field every host builds, in words that name the
-    /// call it skipped; the same scene settled says nothing (#807).
-    #[test]
-    fn a_host_that_never_settles_is_told() {
-        let folder = Folder::new("unsettled");
-        write_preset(&folder.scene(), "misty", &tuned()).unwrap();
-
-        let unsettled = scene_naming("");
-        let (field, issues) = wooze_of(&unsettled).unwrap().field();
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        let said = issues[0].to_string();
-        for words in ["preset 'misty' was never filled in", "settle_scene"] {
-            assert!(said.contains(words), "{words} in {said}");
-        }
-        assert_eq!(field.sample([0.0; 3], 0.0).jitter, 1.0, "neutral");
-
-        let mut settled = scene_naming("");
-        crate::settle_scene(&mut settled, &folder.scene()).unwrap();
-        let (field, issues) = wooze_of(&settled).unwrap().field();
-        assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(field.sample([0.0; 3], 0.0).jitter, 2.0, "the file's");
-    }
-
-    #[test]
     fn values_out_of_range_are_named() {
         let mut preset = tuned();
         preset.living.stagger = Some("sideways".into());
         preset.living.variance.as_mut().unwrap().amount = Some(1.5);
         preset.boil.as_mut().unwrap().on = Some(7);
-        let problems = preset.problems().join("\n");
+        let problems = preset.problems(&NoField).join("\n");
         for word in ["sideways", "variance.amount", "boil.on"] {
             assert!(problems.contains(word), "{word} in {problems}");
         }
@@ -1006,7 +853,7 @@ mod preset_tests {
         preset.boil.as_mut().unwrap().enabled = Some(false);
         write_preset(&folder.scene(), "misty", &preset).unwrap();
         let mut scene = scene_naming("[post_process]\nbloom_enabled = true\n");
-        apply_preset_file(&mut scene, &folder.scene());
+        apply_preset_file(&mut scene, &folder.scene(), &NoField);
         let post = scene.post_process.unwrap();
         assert_eq!(
             (post.boil("kuwahara"), post.boil("contour")),
@@ -1022,222 +869,11 @@ mod preset_tests {
         let mut scene = scene_naming(
             "[post_process]\n[post_process.styles.contour]\nboil = 0.2\nwidth = 2.0\n",
         );
-        apply_preset_file(&mut scene, &folder.scene());
+        apply_preset_file(&mut scene, &folder.scene(), &NoField);
         let post = scene.post_process.unwrap();
         assert_eq!(post.boil("contour"), Some(1.25));
         assert_eq!(post.styles["contour"]["width"].as_float(), Some(2.0));
         assert!(!post.styles.contains_key("kuwahara"));
-    }
-}
-
-#[cfg(all(test, feature = "living"))]
-mod tests {
-    use crate::scene_tables::LivingTables;
-    use flint_scene::SceneFile;
-    use flint_schema::SchemaRegistry;
-    use flint_wooze::{preset, WoozeSample, AMPLITUDE_MAX, JITTER_MAX, STEP_MIN};
-
-    /// The living tables of a scene holding `table`.
-    fn scene(table: &str) -> LivingTables {
-        let file: SceneFile =
-            toml::from_str(&format!("[scene]\nname = \"grove\"\n{table}")).unwrap();
-        LivingTables::of(&file).unwrap()
-    }
-
-    fn schemas() -> SchemaRegistry {
-        // The engine's set as a game gets it, the living package's with it (#1332)
-        let dirs = flint_core::project::host_schema_dirs(&["../../../../schemas"], None).dirs;
-        SchemaRegistry::load_from_directories(&dirs).unwrap()
-    }
-
-    const GROVE: &str = r#"
-[wooze]
-preset = "linklater"
-glide = 0.4
-step = 0.25
-
-[[wooze.zone]]
-name = "pocket"
-shape = "sphere"
-center = [0, 0, 12]
-radius = 6
-falloff = 4
-glide = 0.8
-
-[[wooze.zone]]
-name = "hush"
-shape = "box"
-center = [20, 0, 0]
-size = [10, 10, 10]
-amplitude = 0.2
-step = 2
-jitter = 0
-"#;
-
-    #[test]
-    fn the_table_becomes_a_field() {
-        let def = scene(GROVE).wooze.unwrap();
-        let (field, issues) = def.field();
-        assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(field.zones().len(), 2);
-
-        let linklater = preset("linklater").unwrap();
-        let far = field.sample([100.0, 0.0, 0.0], 0.0);
-        assert_eq!(far.amplitude, linklater.amplitude, "from the preset");
-        assert_eq!(far.glide, 0.4, "a global key beats its preset");
-        assert_eq!(field.sample([0.0, 0.0, 12.0], 0.0).glide, 0.8);
-        let hush = field.sample([20.0, 0.0, 0.0], 0.0);
-        assert_eq!((hush.amplitude, hush.step, hush.jitter), (0.2, 2.0, 0.0));
-    }
-
-    #[test]
-    fn a_bare_table_opts_in_at_neutral() {
-        let (field, issues) = scene("[wooze]\n").wooze.unwrap().field();
-        assert!(issues.is_empty());
-        assert_eq!(field.sample([0.0; 3], 0.0), WoozeSample::NEUTRAL);
-        assert!(scene("").wooze.is_none());
-    }
-
-    #[test]
-    fn a_grove_passes_its_schema() {
-        let issues = scene(GROVE).wooze.unwrap().check(&schemas());
-        assert!(issues.is_empty(), "{issues:?}");
-    }
-
-    #[test]
-    fn a_malformed_zone_is_named_and_the_good_ones_still_stand() {
-        let def = scene(
-            r#"
-[wooze]
-[[wooze.zone]]
-name = "good"
-shape = "sphere"
-center = [0, 0, 0]
-radius = 1
-glide = 0.5
-
-[[wooze.zone]]
-name = "broken"
-shape = "sphere"
-center = [0, 0, 0]
-radius = -1
-glide = 0.5
-
-[[wooze.zone]]
-shape = "sphere"
-center = [0, 0, 0]
-glide = 0.5
-"#,
-        )
-        .wooze
-        .unwrap();
-        let (field, issues) = def.field();
-        assert_eq!(field.zones().len(), 1);
-        assert_eq!(issues.len(), 2, "{issues:?}");
-        assert!(issues[0].to_string().contains("'broken'"), "{}", issues[0]);
-        assert!(issues[0].to_string().contains("radius"), "{}", issues[0]);
-        assert!(issues[1].to_string().contains("'zone 3'"), "{}", issues[1]);
-
-        let checked = def.check(&schemas());
-        assert_eq!(checked.len(), 2, "one each: {checked:?}");
-        assert!(checked.iter().any(|i| i.zone.as_deref() == Some("broken")));
-    }
-
-    #[test]
-    fn a_wrong_type_is_named_with_its_key() {
-        let def = scene(
-            r#"
-[wooze]
-[[wooze.zone]]
-name = "wrong"
-shape = "sphere"
-center = [0, 0, 0]
-radius = "six"
-glide = 0.5
-"#,
-        )
-        .wooze
-        .unwrap();
-        let issues = def.check(&schemas());
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        assert_eq!(issues[0].zone.as_deref(), Some("wrong"));
-        assert!(issues[0].message.contains("radius"), "{issues:?}");
-    }
-
-    /// A game's schemas load after the engine's, so a game can keep its own world
-    /// within narrower limits, and `flint validate` holds a scene to them.
-    #[test]
-    fn a_games_schema_can_tighten_what_a_zone_may_be() {
-        let mut schemas = schemas();
-        schemas
-            .load_table_string(
-                r#"
-[table.wooze.fields]
-step = { type = "f32", min = 1.0 }
-zone = { type = "array", element = { type = "table", fields = { glide = { type = "f32", min = 0.0, max = 0.5 } } } }
-"#,
-            )
-            .unwrap();
-        let def = scene(GROVE).wooze.unwrap();
-        let issues = def.check(&schemas);
-        assert_eq!(issues.len(), 2, "{issues:?}");
-        assert_eq!(issues[0].zone, None);
-        assert!(issues[0].message.contains("step"), "{issues:?}");
-        assert_eq!(issues[1].zone.as_deref(), Some("pocket"));
-        assert!(issues[1].message.contains("glide"), "{issues:?}");
-    }
-
-    #[test]
-    fn a_bad_global_knob_or_preset_is_an_issue_with_no_zone() {
-        for bad in ["glide = 2.0", "step = 0.0", "preset = \"nope\""] {
-            let def = scene(&format!("[wooze]\n{bad}\n")).wooze.unwrap();
-            let issues = def.check(&schemas());
-            assert_eq!(issues.len(), 1, "{bad}: {issues:?}");
-            assert_eq!(issues[0].zone, None);
-            assert_eq!(def.field().0.sample([0.0; 3], 0.0), WoozeSample::NEUTRAL);
-        }
-    }
-
-    #[test]
-    fn a_misspelt_global_knob_fails_the_table() {
-        let file: SceneFile =
-            toml::from_str("[scene]\nname = \"g\"\n[wooze]\ngilde = 0.3\n").unwrap();
-        let bad = LivingTables::of(&file);
-        assert!(bad.unwrap_err().contains("[wooze]: unknown field `gilde`"));
-    }
-
-    /// The schema is what agents read and games override, the code is what runs,
-    /// so they have to say the same thing.
-    #[test]
-    fn the_schema_and_the_field_agree_on_every_knob() {
-        let schemas = schemas();
-        let wooze = schemas
-            .get_table("wooze")
-            .expect("packages/living/schemas/scene/wooze.toml");
-        let zone = &super::zone_schema(wooze).expect("the zone's schema");
-        let ranges = [
-            ("amplitude", Some(0.0), Some(f64::from(AMPLITUDE_MAX))),
-            ("step", Some(f64::from(STEP_MIN)), None),
-            ("glide", Some(0.0), Some(1.0)),
-            ("jitter", Some(0.0), Some(f64::from(JITTER_MAX))),
-        ];
-        for schema in [wooze, zone] {
-            for (name, min, max) in ranges {
-                let field = schema.get_field(name).unwrap_or_else(|| panic!("{name}"));
-                let close = |a: Option<f64>, b: Option<f64>| match (a, b) {
-                    (Some(a), Some(b)) => (a - b).abs() < 1e-6,
-                    (None, None) => true,
-                    _ => false,
-                };
-                assert!(close(field.min, min), "{name} min {:?}", field.min);
-                assert!(close(field.max, max), "{name} max {:?}", field.max);
-            }
-        }
-        let mut names: Vec<&str> = zone.field_names();
-        names.sort_unstable();
-        let mut keys = flint_wooze::ZONE_KEYS.to_vec();
-        keys.sort_unstable();
-        assert_eq!(names, keys);
     }
 }
 
@@ -1287,23 +923,11 @@ mod species_tests {
         assert_eq!((echoes.count, echoes.alpha), (Some(1), Some(0.3)));
         assert_eq!(both.species["oak"].jitter, Some(0.5));
     }
-
-    #[test]
-    #[cfg(feature = "living")] // `glide = 2.0` is the field's to judge
-    fn a_bad_species_value_is_named_with_its_species() {
-        let preset = crate::scene_tables::WoozePreset::parse(
-            "[living.species.thorn]\nglide = 2.0\nstagger = \"sideways\"\n",
-        )
-        .unwrap();
-        let problems = preset.problems();
-        assert_eq!(problems.len(), 2, "{problems:?}");
-        assert!(problems.iter().all(|p| p.starts_with("species 'thorn': ")));
-    }
 }
 
-/// A build with no wooze field (#1516): the tables still read and settle, and
-/// what only the field could judge is left alone.
-#[cfg(all(test, not(feature = "living")))]
+/// No wooze field (#1516, #1659): the tables still read and settle, and what
+/// only the field could judge is left alone.
+#[cfg(test)]
 mod no_field_tests {
     use super::*;
     use crate::scene_tables::{living_of, wooze_of};
@@ -1319,7 +943,7 @@ mod no_field_tests {
             std::process::id()
         ));
         let mut file = scene("[wooze]\npreset = \"linklatter\"\n");
-        assert!(apply_preset_file(&mut file, &path).is_empty());
+        assert!(apply_preset_file(&mut file, &path, &NoField).is_empty());
         assert_eq!(
             wooze_of(&file).unwrap().preset.as_deref(),
             Some("linklatter")
@@ -1331,15 +955,17 @@ mod no_field_tests {
         let file =
             scene("[living.species.oak]\nglide = 4.0\nsoftness = 2.0\nstagger = \"sideways\"\n");
         let living = living_of(&file).unwrap();
-        let problems = living.species["oak"].problems();
+        let problems = living.species["oak"].problems(&NoField);
         assert_eq!(problems.len(), 2, "{problems:?}");
         assert!(problems.iter().any(|p| p.starts_with("softness")));
         assert!(problems.iter().any(|p| p.starts_with("stagger")));
     }
 
     #[test]
-    fn check_is_the_schemas_half() {
+    fn check_with_no_field_is_the_schemas_half() {
         let def = wooze_of(&scene("[wooze]\namplitude = 3.5\n")).unwrap();
-        assert!(def.check(&SchemaRegistry::new()).is_empty());
+        assert!(def
+            .check_with(&SchemaRegistry::new(), Vec::new())
+            .is_empty());
     }
 }

@@ -1,6 +1,7 @@
 //! The viewer's share of a scene's wooze field (#214, #215, #252): the field
 //! and the clocks the viewer keeps on it, the shading boil's, shallow
-//! wooze's and woozy grass's, as the player's living subsystem keeps them.
+//! wooze's and the beat where the viewer stands (which woozy grass sways on),
+//! as the player's living subsystem keeps them.
 //!
 //! All of it is the living package's (#1558): its CLI extension registers
 //! [`SceneFields`] on the command line (`flint_package::cli::Points`), the
@@ -23,15 +24,14 @@ pub trait Clocks {
     /// The scene's entities are new (a reload): their clocks start over.
     fn restart_meshes(&mut self);
 
-    /// Move every clock on by `dt`, with the viewer at `eye`. `grass_comb`
-    /// is the grass's `GrassConfig::wooze_comb`, `boil_on` the drawn
-    /// config's. With no field the boil is off and nothing else moves.
+    /// Move every clock on by `dt`, with the viewer at `eye`. `boil_on` is
+    /// the drawn config's. With no field the boil is off and nothing else
+    /// moves.
     fn tick(
         &mut self,
         field: Option<&SceneField>,
         world: &FlintWorld,
         eye: [f32; 3],
-        grass_comb: Option<(f32, f32)>,
         boil_on: u32,
         dt: f64,
     );
@@ -39,11 +39,9 @@ pub trait Clocks {
     /// This frame's boil drawing.
     fn boil(&self) -> BoilFrame;
 
-    /// Woozy grass's sway clock, or `None` for the frame's.
-    fn grass_time(&self) -> Option<f32>;
-
-    /// Woozy grass's comb.
-    fn grass_comb(&self) -> Option<ShallowWoozeDraw>;
+    /// Lend the render features what the package keeps for them this frame
+    /// (#1742: living's beat at the viewer, which the grass package reads).
+    fn lend<'a>(&'a self, features: &mut flint_render::feature::FeatureInputs<'a>);
 
     /// What each shallow-wooze entity draws with, as of the last tick.
     fn shallow_draws(&self) -> &[(EntityId, ShallowWoozeDraw)];
@@ -63,7 +61,7 @@ pub struct SceneFields {
 }
 
 fn point() -> Option<&'static SceneFields> {
-    flint_package::cli::points().get::<SceneFields>()
+    crate::app::run_points().get::<SceneFields>()
 }
 
 /// The package's tables in `scene_file` settled; with no package, as
@@ -88,7 +86,7 @@ pub(crate) fn field_of(scene: &flint_scene::SceneFile) -> Option<SceneField> {
                 tracing::warn!(
                     target: "viewer",
                     "this viewer is built without the `living` package: the scene's [wooze] \
-                     field doesn't boil its lines or sway its meshes and grass"
+                     field doesn't boil its lines or sway its meshes"
                 );
             }
             None
@@ -117,12 +115,11 @@ impl FieldClocks {
         field: Option<&SceneField>,
         world: &FlintWorld,
         eye: [f32; 3],
-        grass_comb: Option<(f32, f32)>,
         boil_on: u32,
         dt: f64,
     ) {
         if let Some(clocks) = &mut self.0 {
-            clocks.tick(field, world, eye, grass_comb, boil_on, dt);
+            clocks.tick(field, world, eye, boil_on, dt);
         }
     }
 
@@ -130,12 +127,10 @@ impl FieldClocks {
         self.0.as_ref().map(|c| c.boil()).unwrap_or_default()
     }
 
-    pub(crate) fn grass_time(&self) -> Option<f32> {
-        self.0.as_ref().and_then(|c| c.grass_time())
-    }
-
-    pub(crate) fn grass_comb(&self) -> Option<ShallowWoozeDraw> {
-        self.0.as_ref().and_then(|c| c.grass_comb())
+    pub(crate) fn lend<'a>(&'a self, features: &mut flint_render::feature::FeatureInputs<'a>) {
+        if let Some(clocks) = &self.0 {
+            clocks.lend(features);
+        }
     }
 
     pub(crate) fn shallow_draws(&self) -> &[(EntityId, ShallowWoozeDraw)] {

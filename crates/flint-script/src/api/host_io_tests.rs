@@ -158,7 +158,8 @@ fn test_input_api() {
 }
 
 /// `rumble()` asks the host for a buzz, with no music session anywhere
-/// (#748): ints or floats, every pad or one, and a zero that stops.
+/// (#748): ints or floats, every pad or one, and a zero that stops; the
+/// four-argument form gives each motor its own strength (#1900).
 #[test]
 fn rumble_queues_a_command_for_the_host() {
     let mut engine = ScriptEngine::new();
@@ -171,6 +172,8 @@ fn rumble_queues_a_command_for_the_host() {
             rumble(-1, 0.6, 0.25);
             rumble(0, 1, 2);
             rumble(-1, 0, 0);
+            rumble(-1, 0.0, 0.6, 0.5);
+            rumble(1, 0.8, 0, 0.3);
         }
     "#,
         )
@@ -184,13 +187,23 @@ fn rumble_queues_a_command_for_the_host() {
         .filter_map(|c| match c {
             ScriptCommand::Rumble {
                 pad,
-                strength,
+                low,
+                high,
                 seconds,
-            } => Some((pad, strength, seconds)),
+            } => Some((pad, low, high, seconds)),
             _ => None,
         })
         .collect();
-    assert_eq!(rumbles, [(-1, 0.6, 0.25), (0, 1.0, 2.0), (-1, 0.0, 0.0)]);
+    assert_eq!(
+        rumbles,
+        [
+            (-1, 0.6, 0.6, 0.25),
+            (0, 1.0, 1.0, 2.0),
+            (-1, 0.0, 0.0, 0.0),
+            (-1, 0.0, 0.6, 0.5),
+            (1, 0.8, 0.0, 0.3),
+        ]
+    );
 }
 
 #[test]
@@ -275,4 +288,37 @@ fn test_state_api_without_state_machine() {
         .unwrap()
         .to_string();
     assert_eq!(state, "playing", "fallback state should be 'playing'");
+}
+
+#[test]
+fn a_sticks_push_reaches_scripts_as_x_and_y() {
+    // #1820: an axis2d action reads as #{x, y}; another action along x.
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let id = world.spawn("skier").unwrap();
+    probe_component(&mut world, id);
+    let ast = engine
+        .compile(
+            r#"
+        fn on_update() {
+            let me = self_entity();
+            let lean = action_vec2("lean");
+            set_field(me, "probe", "x", lean.x);
+            set_field(me, "probe", "y", lean.y);
+            set_field(me, "probe", "brake", action_vec2("brake").x);
+            set_field(me, "probe", "none", action_vec2("none").y);
+        }
+    "#,
+        )
+        .unwrap();
+    engine.add_script(id, ast, "skier.rhai".into());
+    let mut input = InputSnapshot::default();
+    input.action_vec2s.insert("lean".into(), (0.25, -0.5));
+    input.action_values.insert("brake".into(), 0.75);
+    engine.provide_context(input, 0.016, 0.0);
+    engine.call_updates(&mut world);
+    assert_eq!(probe_float(&world, id, "x"), 0.25);
+    assert_eq!(probe_float(&world, id, "y"), -0.5);
+    assert_eq!(probe_float(&world, id, "brake"), 0.75);
+    assert_eq!(probe_float(&world, id, "none"), 0.0);
 }

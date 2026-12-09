@@ -154,6 +154,39 @@ fn the_mask_and_its_slots_are_read_in_one_place() {
     }
 }
 
+/// One palette matcher (#320; the frame's since #1916, ADR 0143 decision
+/// 1, which made the palette style's `ascii_and_palette_compile_one_matcher`
+/// this): the prelude's `PALETTE` piece is `palette.wgsl` (ASCII's glyph
+/// shader holds it once and whole, its package's test), and no file in the kernel or any
+/// package declares its `pal_pick`, which a palette reader composes
+/// instead (the palette-style package's own test holds its shader to it).
+#[test]
+fn the_palette_matcher_is_written_once() {
+    use crate::palette::PALETTE_WGSL;
+    let piece = super::prelude::PALETTE;
+    assert!(std::ptr::eq(piece.text, PALETTE_WGSL));
+    assert_eq!(piece.file, "../palette.wgsl");
+    // ASCII's glyph shader holds it once and whole: the ascii package's
+    // test since #1982 (`the_glyph_shader_holds_the_palette_matcher_once`)
+    let mut files = wgsl_files();
+    files.extend(package_wgsl_files());
+    assert!(
+        files
+            .iter()
+            .any(|(name, _)| name.starts_with("packages/palette-style/")),
+        "the palette-style package's shader is read"
+    );
+    for (file, text) in &files {
+        for (name, _) in functions(text) {
+            assert!(
+                !functions(PALETTE_WGSL).iter().any(|(n, _)| *n == name),
+                "{file}: `fn {name}` is the frame's palette matcher's (src/palette.wgsl); \
+                 compose `stylize::prelude::PALETTE` rather than copy it"
+            );
+        }
+    }
+}
+
 /// The user prelude is the same text, not a copy that could drift.
 #[test]
 fn the_user_prelude_includes_the_shared_chunks() {
@@ -164,5 +197,78 @@ fn the_user_prelude_includes_the_shared_chunks() {
         "include_str!(\"../mask_slot.wgsl\")",
     ] {
         assert!(compose.contains(chunk), "custom/compose.rs should {chunk}");
+    }
+}
+
+/// Every `.wgsl` under a package crate's `src/` (`packages/*/crates/*/src`),
+/// by its path from the repository's root: where a style that left the
+/// kernel keeps its shaders (#1915), and a render feature its own.
+#[allow(clippy::disallowed_methods)] // a test reading the tree's own source
+fn package_wgsl_files() -> Vec<(String, String)> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut out = Vec::new();
+    let Ok(packages) = std::fs::read_dir(repo.join("packages")) else {
+        return out;
+    };
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    for package in packages.flatten() {
+        if let Ok(crates) = std::fs::read_dir(package.path().join("crates")) {
+            dirs.extend(crates.flatten().map(|c| c.path().join("src")));
+        }
+    }
+    while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "wgsl") {
+                let name = path
+                    .strip_prefix(&repo)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    out
+}
+
+/// #1939's "written once", over the packages too: every `flint_*` function
+/// of the frame's public prelude (`stylize::prelude`) is declared in its
+/// piece alone, never pasted into a built-in style or a package's shader,
+/// which composes the piece instead (`kit::Wgsl::compose`).
+#[test]
+fn the_frame_prelude_is_written_once_in_the_kernel_and_every_package() {
+    let mut files = wgsl_files();
+    files.extend(package_wgsl_files());
+    assert!(
+        files
+            .iter()
+            .any(|(name, _)| name.starts_with("packages/invert/")),
+        "the invert package's shader is read"
+    );
+    for piece in super::prelude::ALL {
+        let own = piece.file.trim_start_matches("../");
+        for (name, _) in functions(piece.text) {
+            if !name.starts_with("flint_") {
+                continue;
+            }
+            for (file, text) in &files {
+                if file.ends_with(own) {
+                    continue;
+                }
+                let pasted = functions(text).iter().any(|(n, _)| *n == name);
+                assert!(
+                    !pasted,
+                    "{file}: `fn {name}` is the frame's ({}); compose `stylize::prelude` \
+                     rather than copy it",
+                    piece.file
+                );
+            }
+        }
     }
 }

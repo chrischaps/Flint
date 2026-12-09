@@ -3,6 +3,7 @@
 //! (#1221).
 
 use super::*;
+use crate::components;
 use crate::sync::ColliderRereads;
 use flint_core::components as comp;
 use flint_runtime::EventBus;
@@ -391,7 +392,8 @@ fn a_step_where_nothing_changed_resolves_and_remakes_nothing() {
             looks: 1,
             groups: 1,
             scales: 0,
-            shapes: 0
+            shapes: 0,
+            ..ColliderRereads::default()
         }
     );
     // A parent's scale asks each of its four children once
@@ -403,7 +405,8 @@ fn a_step_where_nothing_changed_resolves_and_remakes_nothing() {
             looks: 5,
             groups: 1,
             scales: 4,
-            shapes: 4
+            shapes: 4,
+            ..ColliderRereads::default()
         }
     );
 }
@@ -412,7 +415,7 @@ fn a_step_where_nothing_changed_resolves_and_remakes_nothing() {
 /// control the bench times the new one against.
 fn sensor_flags_only(sync: &PhysicsSync, world: &FlintWorld, physics: &mut PhysicsWorld) {
     for (entity_id, col_handle) in &sync.collider_map {
-        let col = world.view(*entity_id, comp::COLLIDER);
+        let col = world.view(*entity_id, components::COLLIDER);
         if !col.exists() {
             continue;
         }
@@ -422,7 +425,8 @@ fn sensor_flags_only(sync: &PhysicsSync, world: &FlintWorld, physics: &mut Physi
             if collider.is_sensor() != wants_sensor {
                 collider.set_sensor(wants_sensor);
                 if fixed {
-                    physics.touch_static();
+                    let region = collider.compute_aabb();
+                    physics.touch_static(region);
                 }
             }
         }

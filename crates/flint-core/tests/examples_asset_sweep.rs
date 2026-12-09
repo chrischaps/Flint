@@ -174,13 +174,41 @@ fn styled_by(scene: &toml::Table) -> Vec<(AssetKind, String)> {
     out
 }
 
-/// What a stylize golden's flags name, by scene: `--look`, the `--style`
-/// words and the `--sweep` keys.
+/// Every golden list: the kernel's, then each package's
+/// (`packages/<name>/goldens/*.goldens.toml`, #1745, #1811), as one run of
+/// `flint goldens` reads them.
+fn golden_lists(repo: &Path) -> Vec<PathBuf> {
+    let mut lists = vec![repo.join("crates/flint-cli/tests/golden/stylize.goldens.toml")];
+    let mut packaged: Vec<PathBuf> = std::fs::read_dir(repo.join("packages"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|e| {
+            std::fs::read_dir(e.path().join("goldens"))
+                .into_iter()
+                .flatten()
+                .flatten()
+        })
+        .map(|e| e.path())
+        .filter(|p| p.to_string_lossy().ends_with(".goldens.toml"))
+        .collect();
+    packaged.sort();
+    lists.extend(packaged);
+    lists
+}
+
+/// What a golden's flags name, by scene, in every list: `--look`, the
+/// `--style` words and the `--sweep` keys.
 fn named_by_goldens(repo: &Path) -> Vec<(PathBuf, AssetKind, String)> {
-    let manifest = repo.join("crates/flint-cli/tests/golden/stylize.goldens.toml");
-    let doc: toml::Table = std::fs::read_to_string(manifest).unwrap().parse().unwrap();
+    let cases: Vec<toml::Value> = golden_lists(repo)
+        .into_iter()
+        .flat_map(|list| {
+            let doc: toml::Table = std::fs::read_to_string(list).unwrap().parse().unwrap();
+            doc["case"].as_array().cloned().unwrap_or_default()
+        })
+        .collect();
     let mut out = Vec::new();
-    for case in doc["case"].as_array().unwrap() {
+    for case in &cases {
         let scene = repo.join(case["scene"].as_str().unwrap());
         let args: Vec<&str> = case
             .get("args")

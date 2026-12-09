@@ -181,8 +181,9 @@ fn run_spike(base_dir: &Path, secs: u64) -> Result<()> {
     let report = flint_input_capture::measure_granularity(Duration::from_secs(secs), 1000)
         .context("measuring input granularity")?;
     println!(
-        "{} events; receipt median {:.3} ms, driver median {:.3} ms",
-        report.events, report.receipt_median_ms, report.driver_median_ms
+        "{} changes read through {}; the capture's reads median {:.3} ms apart, \
+         gilrs's own reads {:.3} ms",
+        report.events, report.source, report.receipt_median_ms, report.driver_median_ms
     );
     let path = super::write_latency_report(base_dir, "input-granularity", &report.to_toml())?;
     println!("wrote {}", path.display());

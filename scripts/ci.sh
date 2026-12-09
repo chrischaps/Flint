@@ -177,6 +177,11 @@ fi
 echo "ci: scripts/docs-check.py --self-test"
 "$py" scripts/docs-check.py --self-test
 
+# perf-compare's merge and its floors on made-up reports (#1408): two sets
+# taken in turns get the smaller floor, two sets apart the larger
+echo "ci: scripts/perf-compare.py --self-test"
+"$py" scripts/perf-compare.py --self-test
+
 # A package's book pages live in its folder (#1563): none with two homes,
 # and with the book here, each linked from SUMMARY.md and the book's
 # .gitignore list of their copies current

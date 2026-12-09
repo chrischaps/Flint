@@ -476,6 +476,9 @@ pub(crate) struct PerfContext {
     /// The swapchain's present mode, as wgpu resolved it (#380); `None`
     /// where the player has no surface to ask.
     pub present: Option<wgpu::PresentMode>,
+    /// The swapchain's color space and why (#1356:
+    /// `OutputChoice::summary`); `None` where there is no surface.
+    pub output: Option<String>,
     /// The frame-rate pacing (#140), when the web player paces.
     pub pacing: Option<String>,
     /// The WebGPU calls a frame made, on the web (#139).
@@ -495,6 +498,10 @@ pub(crate) struct PerfContext {
     /// unpaced page's rAF intervals (#1318). It tells a frame the display
     /// holds from one the GPU holds.
     pub refresh_ms: Option<f32>,
+    /// The pass knobs the frames drew with (#1317), in `PassKnobs::describe`'s
+    /// words: with them a frame does less or more work than the game's, so
+    /// the line and the readout say so (#1412). `None` for none.
+    pub pass_knobs: Option<String>,
 }
 
 /// The mean frame's calls into WebGPU, counted by the page (`?perf`
@@ -619,30 +626,25 @@ fn gpu_calls_part(g: &GpuCallsPerFrame) -> String {
     )
 }
 
+/// Which buffers the buffer figures count (#1403), said where no device
+/// total stands beside them (the web): every buffer flint-render and its
+/// packages make, not the HUD's (egui's) or the GPU's own (wgpu-core's
+/// zero and validation buffers natively, the browser's on the web).
+pub(crate) const BUFFERS_COUNTED: &str =
+    "buffers are flint-render's and its packages', not egui's or the GPU's own";
+
 /// `gpu mem textures 84.2 MB (scene 40.1 style 8.0 shadow 16.0 model 20.1
-/// glyph 0.0) meshes 3.1 MB device 12.0/96.3 MB`.
+/// glyph 0.0) buffers 9.1 MB (geometry 6.2 storage 0.5 uniform 0.4 staging
+/// 0.0 other 0.0) meshes 3.1 MB device 12.0/96.3 MB`.
 pub(crate) fn gpu_memory_part(
     m: &flint_render::gpu_counts::GpuMemory,
     device: Option<(u64, u64)>,
 ) -> String {
-    let mut part = format!(
-        "gpu mem textures {:.1} MB (scene {:.1} style {:.1} shadow {:.1} model {:.1} glyph {:.1}) meshes {:.1} MB",
-        mb(m.textures()),
-        mb(m.scene_targets),
-        mb(m.style_targets),
-        mb(m.shadow_maps),
-        mb(m.model_textures),
-        mb(m.glyph_atlases),
-        mb(m.mesh_buffers)
-    );
-    if let Some((buffers, textures)) = device {
-        part.push_str(&format!(
-            " device {:.1}/{:.1} MB",
-            mb(buffers),
-            mb(textures)
-        ));
-    }
-    part
+    // The exit line's and the report's words too (#1429)
+    format!(
+        "gpu mem {}",
+        super::perf_report::GpuMemory::of(m, device).words()
+    )
 }
 
 /// Where the GPU's own times come from, said on the readout.
@@ -710,6 +712,11 @@ const MISSES_REFRESH: f32 = 1.15;
 /// the frame waiting on something else (#1318).
 const LIGHT_WORK_SHARE: f32 = 0.5;
 
+/// A GPU whose timestamps say it was busy under this share of the frame
+/// isn't what holds the frames, whatever the CPU side guesses (#1414: a
+/// throttled window's 38 ms frames read GPU-bound beside 0.25 ms of GPU).
+const BUSY_GPU_SHARE: f32 = 0.5;
+
 /// The window's throughput (#1318): its frames and the mean time a frame,
 /// which, unlike one frame's time, doesn't snap to whole refreshes. When the
 /// GPU is what holds the frames back, this is the GPU's time a frame (#568
@@ -724,9 +731,11 @@ pub(crate) struct Throughput {
 
 /// Why a window reads as GPU-bound: unpaced (no `?fps=` pacer), the
 /// player's own work (its phases but the swapchain's waits) under half the
-/// frame, and under vsync the frames missing the refresh. A guess from the
-/// CPU side alone: the compositor or the browser's own main-thread work can
-/// hold frames too, so the readout prints these beside it.
+/// frame, under vsync the frames missing the refresh, and, where the GPU's
+/// timestamps can be read, the GPU busy for at least half the frame. Without
+/// timestamps it is a guess from the CPU side alone: the compositor or the
+/// browser's own main-thread work can hold frames too, so the readout prints
+/// these beside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GpuBound {
     /// The mean frame's own work, ms.
@@ -738,7 +747,7 @@ pub(crate) struct GpuBound {
 
 impl GpuBound {
     /// `unpaced, player 2.10 ms, refresh 8.33 ms`: the inputs.
-    fn inputs(&self) -> String {
+    pub(crate) fn inputs(&self) -> String {
         let display = match self.refresh_ms {
             Some(r) => format!("refresh {r:.2} ms"),
             None => "no vsync".to_string(),
@@ -749,26 +758,66 @@ impl GpuBound {
 
 /// The window's throughput, and whether the GPU looks to be what holds it.
 pub(crate) fn throughput(s: &PerfSummary, c: &PerfContext) -> Option<Throughput> {
-    let ms = mean_frame_ms(s);
-    if !(ms > 0.0 && ms.is_finite()) {
-        return None;
-    }
     let work_ms: f32 = s
         .phases
         .iter()
         .filter(|p| !p.phase.is_wait())
         .map(|p| p.mean)
         .sum();
+    throughput_of(&FramesSeen {
+        ms: mean_frame_ms(s),
+        work_ms,
+        present: c.present,
+        refresh_ms: c.refresh_ms,
+        paced: c.pacing.is_some(),
+        gpu_ms: match &c.gpu {
+            GpuSource::Timed { frame_ms, .. } if *frame_ms > 0.0 => Some(*frame_ms),
+            _ => None,
+        },
+    })
+}
+
+/// What the GPU-bound guess is made from: a window's frames (the perf
+/// line) or a whole run's (`--perf-report`, #1414).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FramesSeen {
+    /// The mean time between frames, ms
+    pub ms: f32,
+    /// The mean frame's own work, every phase but the swapchain's waits, ms
+    pub work_ms: f32,
+    /// The present mode; `None` where there is no surface to ask
+    pub present: Option<wgpu::PresentMode>,
+    /// The display's refresh period, ms, when known
+    pub refresh_ms: Option<f32>,
+    /// A frame-rate pacer (`?fps=`) set the frames' rate
+    pub paced: bool,
+    /// The GPU's own time a frame, ms, where its timestamps can be read;
+    /// `None` without them (off, unsupported, or reading zero, #1316)
+    pub gpu_ms: Option<f32>,
+}
+
+/// The throughput of `f`'s frames, and whether the GPU looks to be what
+/// holds them: unpaced, light work, a display that holds nothing, and a GPU
+/// whose timestamps, where there are any, say it was busy.
+pub(crate) fn throughput_of(f: &FramesSeen) -> Option<Throughput> {
+    let (ms, work_ms) = (f.ms, f.work_ms);
+    if !(ms > 0.0 && ms.is_finite()) {
+        return None;
+    }
     // A display that waits for vblank holds frames at its refresh; one that
     // doesn't (immediate, mailbox) holds nothing
-    let vsync = c.present.is_none_or(under_vsync);
-    let display_free = match (vsync, c.refresh_ms) {
+    let vsync = f.present.is_none_or(under_vsync);
+    let display_free = match (vsync, f.refresh_ms) {
         (false, _) => Some(None),
         (true, Some(r)) if r > 0.0 && ms >= r * MISSES_REFRESH => Some(Some(r)),
         (true, _) => None,
     };
     let gpu_bound = match display_free {
-        Some(refresh_ms) if c.pacing.is_none() && work_ms < ms * LIGHT_WORK_SHARE => {
+        Some(refresh_ms)
+            if !f.paced
+                && work_ms < ms * LIGHT_WORK_SHARE
+                && f.gpu_ms.is_none_or(|g| g >= ms * BUSY_GPU_SHARE) =>
+        {
             Some(GpuBound {
                 work_ms,
                 refresh_ms,
@@ -857,6 +906,10 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
         out.push('\n');
     };
     let f = &s.frames;
+    // First, above the numbers it changes (#1412)
+    if let Some(knobs) = &c.pass_knobs {
+        line(format!("knobs  {knobs}: not the game's frame"));
+    }
     line(format!(
         "frame  {:5.1} p50  {:5.1} p90  {:5.1} p99  {:5.1} max ms",
         f.p50, f.p90, f.p99, f.max
@@ -881,6 +934,9 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
     }
     if let Some(mode) = c.present {
         line(format!("present {}", present_line(mode)));
+    }
+    if let Some(output) = &c.output {
+        line(format!("output {output}"));
     }
     line(format!(
         "worst  {:.1} ms, {:.1} of it the player's",
@@ -947,15 +1003,31 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
             mb(m.model_textures),
             mb(m.glyph_atlases)
         ));
-        let mut meshes = format!("       {:.1} MB meshes", mb(m.mesh_buffers));
-        if let Some((buffers, textures)) = device {
-            meshes.push_str(&format!(
-                "; device {:.1} MB buffers, {:.1} MB textures",
+        // Every buffer flint-render holds, by class (#1403); the meshes are
+        // part of the geometry
+        let b = &m.buffers;
+        line(format!(
+            "       {:.1} MB buffers: geometry {:.1} (meshes {:.1}), storage {:.1}, uniform {:.1}, staging {:.1}, other {:.1}",
+            mb(b.total()),
+            mb(b.geometry),
+            mb(m.mesh_buffers),
+            mb(b.storage),
+            mb(b.uniform),
+            mb(b.staging),
+            mb(b.other)
+        ));
+        line(match device {
+            // What of the device's buffers isn't flint-render's: wgpu's own
+            // (its zero buffer, indirect validation a frame in flight), egui's
+            Some((buffers, textures)) => format!(
+                "       device {:.1} MB buffers ({:.1} not flint-render's), {:.1} MB textures",
                 mb(*buffers),
+                mb(buffers.saturating_sub(b.total())),
                 mb(*textures)
-            ));
-        }
-        line(meshes);
+            ),
+            // The web has no device total: say what the buffers are
+            None => format!("       {BUFFERS_COUNTED}; no device total here"),
+        });
     }
     line(match c.audio {
         Some((late, buffers, buffer_ms, mix_ms)) => format!(
@@ -1037,6 +1109,12 @@ pub(crate) fn readout(s: &PerfSummary, c: &PerfContext) -> String {
     out
 }
 
+/// The copied line's part for the pass knobs (#1412), which
+/// `tools/web-perf/perfline.mjs` reads back as `knobs`.
+pub(crate) fn knobs_part(knobs: &str) -> String {
+    format!("knobs: {knobs}")
+}
+
 /// The copyable line: one row of plain text a visitor can paste into an
 /// issue, every number the readout has.
 pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
@@ -1088,8 +1166,17 @@ pub(crate) fn summary_line(s: &PerfSummary, c: &PerfContext) -> String {
         let at = parts.len() - 1;
         parts.insert(at, h.part());
     }
+    // Before the frame times, which the knobs make the knobs' (#1412): a
+    // line from `?repeat_pass=Scene:8` must not read as a slow scene
+    if let Some(knobs) = &c.pass_knobs {
+        parts.insert(4, knobs_part(knobs));
+    }
     if let Some(mode) = c.present {
         parts.push(format!("present {}", present_name(mode)));
+    }
+    // Which color space the window presents in, and why (#1356)
+    if let Some(output) = &c.output {
+        parts.push(format!("output {output}"));
     }
     if !s.scripts.is_empty() {
         parts.push(format!(
@@ -1265,6 +1352,7 @@ impl super::PlayerApp {
                 mix: meter.mix,
                 gpu,
                 present: Some(context.present_mode_in_use()),
+                output: Some(context.output.summary()),
                 pacing: self.frame_rate_line(),
                 webgpu: None,
                 // The window's calls are the caller's, which keeps the
@@ -1285,6 +1373,7 @@ impl super::PlayerApp {
                     .clock
                     .vsync_period()
                     .map(|secs| (secs * 1000.0) as f32),
+                pass_knobs: self.pass_knob_words(),
             },
         ))
     }
@@ -1531,6 +1620,7 @@ mod tests {
                 frame_ms: 3.9,
             },
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             pacing: Some("30 fps, 1 in 4 of 120 Hz (auto)".into()),
             webgpu: Some(WebGpuCalls {
                 submits: 1.0,
@@ -1547,6 +1637,7 @@ mod tests {
                 worst: Some((84.2, "script whale.rhai:on_update 80.1 ms".into())),
             }),
             refresh_ms: Some(1000.0 / 60.0),
+            pass_knobs: None,
             gpu_calls: Some(GpuCallsPerFrame {
                 buffers: 0.0,
                 bind_groups: 0.5,
@@ -1564,6 +1655,12 @@ mod tests {
                     model_textures: 20 << 20,
                     glyph_atlases: 0,
                     mesh_buffers: 3 << 20,
+                    buffers: flint_render::gpu_counts::BufferMemory {
+                        geometry: 7 << 20,
+                        storage: 1 << 20,
+                        uniform: 2 << 20,
+                        ..Default::default()
+                    },
                 },
                 Some((12 << 20, 96 << 20)),
             )),
@@ -1593,6 +1690,7 @@ mod tests {
     fn phone() -> PerfContext {
         PerfContext {
             present: Some(wgpu::PresentMode::Fifo),
+            output: None,
             refresh_ms: Some(1000.0 / 120.0),
             ..PerfContext::default()
         }
@@ -1632,6 +1730,7 @@ mod tests {
         let s = window_of(12.0, 1.0, 9.0);
         let c = PerfContext {
             present: Some(wgpu::PresentMode::Immediate),
+            output: None,
             ..PerfContext::default()
         };
         let line = summary_line(&s, &c);
@@ -1669,6 +1768,26 @@ mod tests {
         let mut unknown = phone();
         unknown.refresh_ms = None;
         bare(&window_of(29.4, 2.0, 0.0), &unknown);
+        // The GPU's timestamps say it idled: 0.25 ms of a 29.4 ms frame
+        // (#1414's throttled window), so something else held the frames
+        let mut idle = phone();
+        idle.gpu = GpuSource::Timed {
+            passes: Vec::new(),
+            frame_ms: 0.25,
+        };
+        bare(&window_of(29.4, 2.0, 0.0), &idle);
+    }
+
+    /// Timestamps that agree keep the flag: the GPU busy 28 of 29.4 ms
+    #[test]
+    fn a_busy_gpus_timestamps_keep_the_flag() {
+        let mut c = phone();
+        c.gpu = GpuSource::Timed {
+            passes: Vec::new(),
+            frame_ms: 28.0,
+        };
+        let t = throughput(&window_of(29.4, 2.0, 0.0), &c).unwrap();
+        assert!(t.gpu_bound.is_some(), "{t:?}");
     }
 
     /// #1091: the renderer's own count beside the page's, in the copied
@@ -1685,7 +1804,7 @@ mod tests {
         );
         assert!(
             line.contains(
-                " | gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) meshes 3.0 MB device 12.0/96.0 MB | "
+                " | gpu mem textures 84.0 MB (scene 40.0 style 8.0 shadow 16.0 model 20.0 glyph 0.0) buffers 10.0 MB (geometry 7.0 storage 1.0 uniform 2.0 staging 0.0 other 0.0) meshes 3.0 MB device 12.0/96.0 MB | "
             ),
             "{line}"
         );
@@ -1699,7 +1818,35 @@ mod tests {
             "{rows}"
         );
         assert!(
-            rows.contains("; device 12.0 MB buffers, 96.0 MB textures"),
+            rows.contains(
+                "10.0 MB buffers: geometry 7.0 (meshes 3.0), storage 1.0, uniform 2.0, staging 0.0, other 0.0"
+            ),
+            "{rows}"
+        );
+        assert!(
+            rows.contains("device 12.0 MB buffers (2.0 not flint-render's), 96.0 MB textures"),
+            "{rows}"
+        );
+    }
+
+    /// #1403: with no device total (the web) the buffers still read by
+    /// class, and the readout says which buffers they are.
+    #[test]
+    fn the_web_readout_says_which_buffers_it_counts() {
+        let (s, mut c) = sample();
+        if let Some((_, device)) = &mut c.gpu_memory {
+            *device = None;
+        }
+        let line = summary_line(&s, &c);
+        assert!(
+            line.contains(" buffers 10.0 MB (geometry 7.0 storage 1.0 uniform 2.0"),
+            "{line}"
+        );
+        assert!(!line.contains("device"), "{line}");
+        let rows = readout(&s, &c);
+        assert!(rows.contains("10.0 MB buffers: geometry 7.0"), "{rows}");
+        assert!(
+            rows.contains(&format!("{BUFFERS_COUNTED}; no device total here")),
             "{rows}"
         );
     }
@@ -1790,6 +1937,31 @@ mod tests {
         }
         // A phase that never ran isn't listed.
         assert!(!line.contains("physics"), "{line}");
+        // No knobs, no knobs part (#1412)
+        assert!(!line.contains("knobs"), "{line}");
+        assert!(!readout(&s, &c).contains("knobs"));
+    }
+
+    /// #1412: a run with pass knobs says so in the copied line, before the
+    /// frame times they change, and first in the readout.
+    #[test]
+    fn a_knobbed_run_names_its_knobs_in_the_line_and_the_readout() {
+        let (s, mut c) = sample();
+        c.pass_knobs = Some("skipping Style edges; repeating Scene x8".into());
+        let line = summary_line(&s, &c);
+        assert!(
+            line.contains(
+                " | scene 1920x1080 scale 0.75 | knobs: skipping Style edges; repeating Scene x8 | frame p50 "
+            ),
+            "{line}"
+        );
+        let text = readout(&s, &c);
+        assert!(
+            text.starts_with(
+                "knobs  skipping Style edges; repeating Scene x8: not the game's frame\nframe "
+            ),
+            "{text}"
+        );
     }
 
     #[test]
@@ -2004,9 +2176,13 @@ mod tests {
         let real_line = summary_line(&s, &c);
         let real_text = readout(&s, &c);
         c.gpu = GpuSource::Unusable {
-            why: flint_render::TimestampHealth::Unusable { zero: 5, scopes: 7 }
-                .why()
-                .unwrap(),
+            why: flint_render::TimestampHealth::Unusable {
+                zero: 5,
+                scopes: 7,
+                frames: 60,
+            }
+            .why()
+            .unwrap(),
         };
         let line = summary_line(&s, &c);
         assert!(

@@ -24,6 +24,20 @@
 //!
 //! The chosen adapter is logged at `info` level so the pick is visible.
 //!
+//! # wgpu's own switches (#1357)
+//!
+//! [`instance_flags`] starts from `InstanceFlags::default().with_env()`, so
+//! wgpu's instance variables reach every Flint instance: validation, GPU
+//! based validation and, the one CI leans on, `WGPU_STRICT_WEBGPU_COMPLIANCE`.
+//! Under it a native device is held to WebGPU's features and limits, which
+//! is all the web player ever gets, so a native-only feature (immediates,
+//! subgroups, binding arrays, timestamps inside passes, `LoadOp::DontCare`)
+//! fails on the PR rather than in a browser. Flint asks for a feature only
+//! where the adapter has it (`adapter.features() & ..`), so under strict
+//! mode a native-only path takes its web fallback: the draw times
+//! (`TIMESTAMP_QUERY_INSIDE_PASSES`) are off, the GPU timer stays.
+//! `flint_core::env::WGPU` lists them for `flint env` and the book.
+//!
 //! # DX12's shader compiler (#912, #947)
 //!
 //! On DX12 every shader goes from naga's HLSL to bytecode through one of
@@ -93,21 +107,46 @@ pub fn backends() -> wgpu::Backends {
     wgpu::Backends::from_env().unwrap_or(wgpu::Backends::all())
 }
 
-/// Create a wgpu instance over [`backends`], with DX12 compiling shaders
-/// through [`dx12_shaders`]' choice: wgpu's `Auto` unless
-/// `WGPU_DX12_COMPILER` says otherwise. When draws are named for a GPU
-/// debugger ([`crate::gpu_labels::draws`]) it is made with
-/// `InstanceFlags::DEBUG`, without which Vulkan hands the driver no label
-/// in a release build (#1083).
-pub fn instance() -> wgpu::Instance {
-    let backends = backends();
-    let mut flags = wgpu::InstanceFlags::default();
+/// The flags [`instance`] makes its instance with: wgpu's defaults, then
+/// wgpu's own switches (`InstanceFlags::with_env`, #1357), then Flint's.
+///
+/// wgpu reads its variables only through `with_env`, so before #1357 none
+/// of them reached Flint. Each is `0` for off and any other value for on:
+/// `WGPU_STRICT_WEBGPU_COMPLIANCE` (a native device limited to WebGPU's
+/// features and limits, `LoadOp::DontCare` refused: what the web player
+/// gets, so a native-only feature fails natively too; CI's GPU job runs
+/// under it), `WGPU_VALIDATION`, `WGPU_GPU_BASED_VALIDATION`,
+/// `WGPU_VALIDATION_INDIRECT_CALL`, `WGPU_DEBUG`, `WGPU_DISCARD_HAL_LABELS`
+/// and `WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER` (`flint_core::env::WGPU`,
+/// which `flint env` lists).
+///
+/// When draws are named for a GPU debugger ([`crate::gpu_labels::draws`])
+/// `InstanceFlags::DEBUG` is added after them, without which Vulkan hands
+/// the driver no label in a release build (#1083), so `WGPU_DEBUG=0` can't
+/// take it away.
+pub fn instance_flags() -> wgpu::InstanceFlags {
+    let mut flags = wgpu::InstanceFlags::default().with_env();
     if crate::gpu_labels::draws() {
         flags |= wgpu::InstanceFlags::DEBUG;
     }
+    flags
+}
+
+/// Whether [`instance`] makes a strict WebGPU instance
+/// (`WGPU_STRICT_WEBGPU_COMPLIANCE`, #1357): its devices have only the web's
+/// features and limits. [`adapter_line`] says so.
+pub fn strict_webgpu() -> bool {
+    instance_flags().contains(wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE)
+}
+
+/// Create a wgpu instance over [`backends`] with [`instance_flags`], and
+/// DX12 compiling shaders through [`dx12_shaders`]' choice: wgpu's `Auto`
+/// unless `WGPU_DX12_COMPILER` says otherwise.
+pub fn instance() -> wgpu::Instance {
+    let backends = backends();
     wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
-        flags,
+        flags: instance_flags(),
         backend_options: wgpu::BackendOptions {
             dx12: wgpu::Dx12BackendOptions {
                 shader_compiler: dx12_compiler(backends),
@@ -290,6 +329,10 @@ fn dx12_compiler(backends: wgpu::Backends) -> wgpu::Dx12Compiler {
         return wgpu::Dx12Compiler::Fxc;
     }
     let (shaders, compiler) = decide_dx12();
+    if matches!(shaders, Dx12Shaders::StaticDxc { .. }) {
+        // Before the instance makes its compiler, which takes the store (#1355)
+        crate::dxil_cache::install();
+    }
     *LAST_DX12.lock().unwrap() = Some(shaders);
     compiler
 }
@@ -307,14 +350,23 @@ pub fn shader_compiler(backend: wgpu::Backend) -> Option<Dx12Shaders> {
 }
 
 /// An adapter for a report: `name (DiscreteGpu, Vulkan)`, and on DX12
-/// `name (DiscreteGpu, Dx12, shaders DXC (static, v1.9.2609))`.
+/// `name (DiscreteGpu, Dx12, shaders DXC (static, v1.9.2609))`. Under
+/// [`strict_webgpu`] it ends `, strict WebGPU` inside the brackets.
 pub fn adapter_line(info: &wgpu::AdapterInfo) -> String {
+    line_for(info, strict_webgpu())
+}
+
+fn line_for(info: &wgpu::AdapterInfo, strict: bool) -> String {
+    let strict = if strict { ", strict WebGPU" } else { "" };
     match shader_compiler(info.backend) {
         Some(s) => format!(
-            "{} ({:?}, {:?}, shaders {s})",
+            "{} ({:?}, {:?}, shaders {s}{strict})",
             info.name, info.device_type, info.backend
         ),
-        None => format!("{} ({:?}, {:?})", info.name, info.device_type, info.backend),
+        None => format!(
+            "{} ({:?}, {:?}{strict})",
+            info.name, info.device_type, info.backend
+        ),
     }
 }
 
@@ -400,6 +452,9 @@ pub async fn request_adapter(
     }?;
 
     let info = adapter.get_info();
+    if info.backend == wgpu::Backend::Dx12 {
+        crate::dxil_cache::set_adapter(&info);
+    }
     tracing::info!(
         "GPU adapter: {}, driver: {} {}",
         adapter_line(&info),
@@ -627,15 +682,22 @@ mod tests {
             ..wgpu::AdapterInfo::new(wgpu::DeviceType::DiscreteGpu, backend)
         };
         assert_eq!(
-            super::adapter_line(&info(wgpu::Backend::Vulkan)),
+            super::line_for(&info(wgpu::Backend::Vulkan), false),
             "GPU (DiscreteGpu, Vulkan)"
         );
-        let dx12 = super::adapter_line(&info(wgpu::Backend::Dx12));
+        let dx12 = super::line_for(&info(wgpu::Backend::Dx12), false);
         assert!(
             dx12.starts_with("GPU (DiscreteGpu, Dx12, shaders "),
             "{dx12}"
         );
         assert!(dx12.contains("XC ("), "{dx12}");
+        // Under WGPU_STRICT_WEBGPU_COMPLIANCE the line says so (#1357)
+        assert_eq!(
+            super::line_for(&info(wgpu::Backend::Vulkan), true),
+            "GPU (DiscreteGpu, Vulkan, strict WebGPU)"
+        );
+        let dx12 = super::line_for(&info(wgpu::Backend::Dx12), true);
+        assert!(dx12.ends_with("), strict WebGPU)"), "{dx12}");
         assert_eq!(
             super::adapter_short(&info(wgpu::Backend::Vulkan)),
             "GPU (Vulkan)"

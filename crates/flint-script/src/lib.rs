@@ -43,7 +43,6 @@ pub use context::StateScope;
 pub use context::{CameraOverrides, FrameRequests, PostProcessOverrides};
 pub use context::{DrawCommand, DrawItem};
 use context::{InputSnapshot, ScriptCommand};
-pub use context::{SoundPlay, SoundRef};
 pub use engine::output::FnTime;
 use engine::ScriptEngine;
 pub use errors::{ScriptError, ScriptErrors};
@@ -135,6 +134,33 @@ impl ScriptSystem {
             .test
             .verdict
             .is_some()
+    }
+
+    /// The hot reloads since the `n`th of the run, each its script's
+    /// entity, and the count to ask with next (#2080). A reload replaces a
+    /// script's code and runs its new top level; what the old state held
+    /// it may hold no longer.
+    pub fn reloads_since(&self, n: usize) -> (&[flint_core::EntityId], usize) {
+        self.engine.reloads_since(n)
+    }
+
+    /// Whether the top-level state of the script on `entity` holds the
+    /// integer `value`, in a variable or inside its arrays and maps: the
+    /// audio package asks it of a sound's handle after a hot reload (#2080).
+    pub fn state_holds_int(&self, entity: flint_core::EntityId, value: i64) -> bool {
+        self.engine.state_holds_int(entity, value)
+    }
+
+    /// Whether the script on `entity` may call the function `name`: a call
+    /// or the name as a string anywhere in it, function bodies and closures
+    /// included (its AST, so a comment doesn't count; an `import` doesn't
+    /// either). False for an entity with no script loaded. A playtest asks
+    /// whether a `--test-script` calls `test_pass()` (#1663). Once a load.
+    pub fn may_call(&self, entity: flint_core::EntityId, name: &str) -> bool {
+        self.engine
+            .scripts
+            .get(&entity)
+            .is_some_and(|script| engine::instance::may_call(&script.ast, name, false))
     }
 
     /// Which of the actions `names` the loaded scripts read: an action a
@@ -263,6 +289,7 @@ impl ScriptSystem {
             actions_just_pressed: snapshot_actions(input, false),
             actions_just_released: snapshot_actions_released(input),
             action_values: snapshot_action_values(input),
+            action_vec2s: snapshot_action_vec2s(input),
             any_just_pressed: input.any_just_pressed(),
             last_device: input.last_device().as_str().to_string(),
             gamepad_connected: input.gamepad_connected(),
@@ -329,7 +356,6 @@ impl ScriptSystem {
         }
     }
 
-    /// Set camera position and direction for weapon aiming
     /// Who the game is played as (`PlayerView::player`, ADR 0138, #1614):
     /// what `on_interact` and `find_nearest_interactable` measure from.
     /// `None`: no player, and neither finds anything.
@@ -337,6 +363,15 @@ impl ScriptSystem {
         crate::lock_or_recover(&self.engine.ctx).player = player;
     }
 
+    /// What scripts said of the player (`set_player`, `set_mouse_look`;
+    /// #1667) since this was last called, for the host to write into its
+    /// `PlayerView`: after the scene's `on_init`, before the cursor and the
+    /// controls line read the view, and around each update.
+    pub fn take_player_request(&mut self) -> context::PlayerRequest {
+        std::mem::take(&mut crate::lock_or_recover(&self.engine.ctx).player_request)
+    }
+
+    /// Set camera position and direction for weapon aiming
     pub fn set_camera(&mut self, position: [f32; 3], direction: [f32; 3]) {
         let mut c = crate::lock_or_recover(&self.engine.ctx);
         c.camera_position = position;
@@ -492,6 +527,19 @@ impl ScriptSystem {
             .set(value);
     }
 
+    /// Change a module's state in place (#1705): what a host refreshes every
+    /// frame (a package's clocks) keeps its allocations, where
+    /// [`set_module_state`](Self::set_module_state) would make a new value.
+    /// Never set, `f` gets `T::default()`.
+    pub fn with_module_state<T: std::any::Any + Send + Default, R>(
+        &mut self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> R {
+        f(crate::lock_or_recover(&self.engine.ctx)
+            .module_state
+            .get_mut::<T>())
+    }
+
     /// Where the scene's music is this frame, for `music_beat()`,
     /// `music_bar()` and `music_section()` (#745). Persistent: the host's
     /// music subsystem sets it every frame and [`MusicClock::default`]
@@ -499,39 +547,6 @@ impl ScriptSystem {
     pub fn set_music(&mut self, music: MusicClock) {
         let mut c = crate::lock_or_recover(&self.engine.ctx);
         c.music = music;
-    }
-
-    /// Where each playing `audio_source` is in its sound, and the output
-    /// latency where known, for `audio_position` / `audio_output_latency`
-    /// (#658). The host sets them every frame before scripts run, paused or
-    /// not.
-    pub fn set_audio_clock(
-        &mut self,
-        positions: &std::collections::HashMap<flint_core::EntityId, f64>,
-        output_latency: Option<f64>,
-    ) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.audio_positions.clone_from(positions);
-        c.audio_output_latency = output_latency;
-    }
-
-    /// The handles (`play_sound*`'s, the audio engine's keys) of the sounds
-    /// playing now, for `is_sound_playing` (#1000). The host sets it every
-    /// frame before scripts run, beside [`set_audio_clock`](Self::set_audio_clock).
-    pub fn set_sounds_playing(&mut self, handles: impl IntoIterator<Item = u64>) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.sounds_playing.clear();
-        c.sounds_playing.extend(handles);
-    }
-
-    /// The player's own bus volumes, by name, for `user_bus_volume`
-    /// (#1217): the host's at start and after each change. A bus missing
-    /// from it reads as 1.
-    pub fn set_user_bus_volumes<'a>(&mut self, volumes: impl IntoIterator<Item = (&'a str, f64)>) {
-        let mut c = crate::lock_or_recover(&self.engine.ctx);
-        c.user_bus_volumes.clear();
-        c.user_bus_volumes
-            .extend(volumes.into_iter().map(|(name, v)| (name.to_string(), v)));
     }
 
     /// Load the script a `script.source` names for a specific entity (for
@@ -692,6 +707,17 @@ impl ScriptSystem {
     /// any kind of clip; ADR 0139 section 8)
     pub fn call_animation_ends(&mut self, world: &mut FlintWorld, ends: &[(EntityId, String)]) {
         self.engine.call_animation_ends(world, ends);
+    }
+
+    /// Call `on_animation_event(clip, event)` on each entity's script, for
+    /// each `(entity, clip, event)` a playing clip passed (the animation
+    /// package's, of any kind of clip; #1656)
+    pub fn call_animation_events(
+        &mut self,
+        world: &mut FlintWorld,
+        events: &[(EntityId, String, String)],
+    ) {
+        self.engine.call_animation_events(world, events);
     }
 
     /// Call `on_sequence_cue(sequence, cue)` on each entity's script, for
@@ -938,6 +964,20 @@ fn snapshot_action_values(input: &InputState) -> std::collections::HashMap<Strin
         }
     }
     map
+}
+
+/// The `axis2d` actions pushed this frame (#1820).
+fn snapshot_action_vec2s(input: &InputState) -> std::collections::HashMap<String, (f64, f64)> {
+    input
+        .config()
+        .actions
+        .iter()
+        .filter(|(_, cfg)| cfg.kind == flint_runtime::ActionKind::Axis2d)
+        .filter_map(|(name, _)| {
+            let (x, y) = input.action_vec2(name);
+            (x != 0.0 || y != 0.0).then(|| (name.clone(), (x as f64, y as f64)))
+        })
+        .collect()
 }
 
 #[cfg(test)]

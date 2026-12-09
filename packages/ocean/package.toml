@@ -1,0 +1,47 @@
+# The ocean (#1741, epic #1734, ADR 0141): a scene's sea of Gerstner waves,
+# the lakes and rivers a game lays on its own meshes (ADR 0094), the foam
+# round what floats on it (#749), and the `ocean` script module that samples
+# the same waves. A standard package: on unless a game writes
+# `ocean = false`, and then the game links no ocean pipeline and its
+# renderer names none.
+#
+# Its crate is in this folder: crates/flint-ocean. Without a feature it is
+# the components' names, the sea's look and tint and the frame's input as
+# plain data (the waves and a water body's mesh are flint-geometry's);
+# `render` is the renderer's ocean feature (the pipelines, the shader, the
+# refraction grab, the water bodies), drawn at the seam's `Water` band; its
+# `player` part (`flint_ocean::player::PACKAGE`) registers that feature for
+# every host's renderer (the player, `flint render`, `flint edit`), the
+# subsystem every scene has, which lends the frame's input, and the `ocean`
+# script module.
+
+[package]
+name = "ocean"
+version = "0.1.0"
+tier = "standard"
+summary = "The sea, lakes and rivers, the foam round what floats, and ocean_height for scripts"
+engine = "^0.1"
+
+[build]
+features = ["ocean"]
+
+[rust]
+player = "flint-ocean"
+
+# With the physics package listed too (ADR 0137 decision 9): an
+# `ocean_contact` on a dynamic body foams with the velocity the solver gave
+# it (#749). The launchers turn the feature on when a game lists both.
+[with.physics]
+features = ["flint-ocean/physics"]
+
+[provides]
+crates = ["flint-ocean"]
+components = ["ocean", "ocean_contact", "water_body"]
+script_modules = ["ocean"]
+# Every function those modules declare (#1641)
+script_functions = ["ocean_height", "ocean_normal", "ocean_velocity_y"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with the components above hears once that it draws no water.
+[without]
+does = "draw no water"

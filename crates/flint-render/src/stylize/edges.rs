@@ -33,7 +33,7 @@
 use super::kit;
 use super::targets::StyleTexture;
 use super::StyleFrame;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
 
@@ -47,7 +47,7 @@ pub(crate) const EDGE_TARGET: &str = "style edges";
 pub const EDGE_LABEL: &str = "Style edges";
 
 /// The thresholds' floor, so a slider at 0 can't divide by it.
-pub(crate) const MIN_THRESHOLD: f32 = 1e-3;
+pub const MIN_THRESHOLD: f32 = 1e-3;
 
 #[repr(C)]
 #[derive(Copy, Clone, Pod, Zeroable)]
@@ -65,7 +65,7 @@ pub(crate) struct EdgePass {
     /// The depth steps alone (`fs_steps`, #743), for a frame no reader
     /// asks creases of.
     steps_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     depth_bgl: wgpu::BindGroupLayout,
 }

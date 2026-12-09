@@ -16,10 +16,14 @@ prints every entry dated that day or later, newest first, including ones not
 yet gathered into a month. Give it the day of your last engine pull
 (`git log -1 --format=%cs -- engine`, run before pulling). Each day is
 headed once for the kernel (`## 2026-11-27`) and once for each package with
-entries (`## 2026-11-27 · living`); `--package engine,living` prints only
-those. The months, which assembly lists here:
+entries (`## 2026-11-27 · living`). It prints only the packages your game
+carries, read from its `flint.toml`'s `[packages]` (the one beside `engine/`,
+or `--project <path>`); `--package engine,living` names them instead, and
+`--all` prints every package's. Entries from before 2026-11-27 are all the
+kernel's. The months, which assembly lists here:
 
 <!-- months: written by scripts/changelog.sh assemble -->
+- [December 2026](changelog/2026-12.md)
 - [November 2026](changelog/2026-11.md)
 <!-- /months -->
 

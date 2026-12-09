@@ -18,52 +18,186 @@
 //! Every read goes through `flint_core::vfs`, so a game bundle's looks work
 //! on the web; the engine's own looks are compiled in.
 
-use flint_core::project::{shown, AssetKind, AssetScope, OrderChange};
+use flint_core::project::{shown, AssetKind, AssetScope, OrderChange, Project};
 use flint_core::vfs;
 use flint_scene::PostProcessDef;
 use std::path::{Path, PathBuf};
 
-/// The engine's looks, compiled in so a look works from a game repo, an
-/// installed binary or the web as well as from the engine checkout.
-const BUILTIN: &[(&str, &str)] = &[
-    (
-        "ascii_noir",
-        include_str!("../../../styles/ascii_noir.look.toml"),
-    ),
-    ("matrix", include_str!("../../../styles/matrix.look.toml")),
-    (
-        "ink_wash",
-        include_str!("../../../styles/ink_wash.look.toml"),
-    ),
-    (
-        "graphite",
-        include_str!("../../../styles/graphite.look.toml"),
-    ),
-    (
-        "watercolor",
-        include_str!("../../../styles/watercolor.look.toml"),
-    ),
-    (
-        "coloured_pencil",
-        include_str!("../../../styles/coloured_pencil.look.toml"),
-    ),
-    (
-        "blueprint",
-        include_str!("../../../styles/blueprint.look.toml"),
-    ),
-    (
-        "charcoal",
-        include_str!("../../../styles/charcoal.look.toml"),
-    ),
-    (
-        "rotoscope",
-        include_str!("../../../styles/rotoscope.look.toml"),
-    ),
-];
+/// The looks style packages brought (ADR 0143 decision 4, #1915), each
+/// once by name: a host adds the package list's at launch
+/// ([`add_package_look`]), so a look goes with its family's package. The
+/// kernel compiles in none (#1917): its list went with #1982's last look
+/// (packages/<p>/styles/<name>.look.toml, `Registry::look`), and
+/// `scripts/package-names-check.py` fails an `include_str!` of a
+/// `.look.toml` in any kernel crate.
+static PACKAGE_LOOKS: std::sync::RwLock<Vec<PackageLook>> = std::sync::RwLock::new(Vec::new());
 
-/// The names of the looks compiled in.
+/// A look a style package brought: whose it is, its name and its text.
+#[derive(Clone, Copy)]
+struct PackageLook {
+    package: &'static str,
+    name: &'static str,
+    text: &'static str,
+}
+
+/// The packages whose looks a project leaves out (its `[packages]`,
+/// [`leave_out_package_looks`], #2017), by the project: its root and its
+/// list as written. Their looks stay registered but a scope in that
+/// project doesn't find them, and asking for one names its package. Kept
+/// by project, not for the process, since what a list leaves out is the
+/// list's alone: two projects in one process (`flint goldens`' cases, a
+/// test binary's games) each see their own.
+type LeftOut = (PathBuf, flint_core::package::PackageList, Vec<String>);
+static LEFT_OUT: std::sync::RwLock<Vec<LeftOut>> = std::sync::RwLock::new(Vec::new());
+
+/// Looks this build has none of, each with its package and why
+/// ([`note_missing_look`], #2017): a package compiled out of the build.
+static MISSING: std::sync::RwLock<Vec<(String, String, String)>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Add package `package`'s look (`Registry::look`), from the run's launch:
+/// found by name before any file is searched. The same name again keeps
+/// the first.
+pub fn add_package_look(package: &'static str, name: &'static str, text: &'static str) {
+    let mut looks = PACKAGE_LOOKS.write().unwrap_or_else(|e| e.into_inner());
+    if !looks.iter().any(|l| l.name == name) {
+        looks.push(PackageLook {
+            package,
+            name,
+            text,
+        });
+    }
+}
+
+/// Leave out of `project`'s look search the looks of each package
+/// `left_out` names (its `[packages]` leaving it out, #2017), as
+/// `StyleRegistry::leave_out_packages` does their styles: a scope in that
+/// project no longer finds one by name, and a scene's `look`, `--look` or
+/// `set_look` naming it hears whose it is. A host calls it where it reads
+/// the list against the manifests (`InUse`), with the looks already added
+/// ([`add_package_look`]). A project with no `[packages]` leaves nothing
+/// out, and is never asked about.
+pub fn leave_out_package_looks(project: &Project, left_out: impl Fn(&str) -> bool) {
+    let Some(list) = &project.packages else {
+        return;
+    };
+    // The packages of the looks this build has, and of those it was built
+    // without ([`note_missing_look`]): a list that leaves a package out is
+    // the reason to give, whether or not the build has the package
+    let mut packages: Vec<String> = PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|l| l.package.to_string())
+        .collect();
+    packages.extend(
+        MISSING
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, package, _)| package.clone()),
+    );
+    let mut gone: Vec<String> = Vec::new();
+    for package in packages {
+        if left_out(&package) && !gone.contains(&package) {
+            gone.push(package);
+        }
+    }
+    let mut record = LEFT_OUT.write().unwrap_or_else(|e| e.into_inner());
+    record.retain(|(root, l, _)| !(*root == project.root && l == list));
+    if !gone.is_empty() {
+        record.push((project.root.clone(), list.clone(), gone));
+    }
+}
+
+/// The packages whose looks `project` leaves out
+/// ([`leave_out_package_looks`]), none for a project nobody said of.
+fn left_out_of(project: &Project) -> Vec<String> {
+    let Some(list) = &project.packages else {
+        return Vec::new();
+    };
+    LEFT_OUT
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|(root, l, _)| *root == project.root && l == list)
+        .map(|(_, _, gone)| gone.clone())
+        .unwrap_or_default()
+}
+
+/// Note that look `name` is package `package`'s and this build has none
+/// of it, `why` (`this build has none of it`, #2017): asking for it says
+/// so ([`missing_look`]). A look the build has, or one noted already, is
+/// passed over.
+pub fn note_missing_look(name: &str, package: &str, why: &str) {
+    let found = PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|l| l.name == name);
+    let mut missing = MISSING.write().unwrap_or_else(|e| e.into_inner());
+    if found || missing.iter().any(|(n, _, _)| n == name) {
+        return;
+    }
+    missing.push((name.to_string(), package.to_string(), why.to_string()));
+}
+
+/// Why look `name` isn't found by name from `scope`, when its project
+/// leaves its package out ([`leave_out_package_looks`]) or this build
+/// lacks it ([`note_missing_look`]): `the `pencil` package's look, and
+/// [packages] in flint.toml leaves it out`. The look's counterpart of
+/// `StyleRegistry::missing`.
+pub fn missing_look(name: &str, scope: &AssetScope) -> Option<String> {
+    let left_out = left_out_of(&scope.project);
+    let held = PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|l| l.name == name)
+        .map(|l| (l.package.to_string(), None));
+    let (package, why) = held.or_else(|| {
+        MISSING
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|(n, _, _)| n == name)
+            .map(|(_, package, why)| (package.clone(), Some(why.clone())))
+    })?;
+    if left_out.contains(&package) {
+        return Some(format!(
+            "the `{package}` package's look, and [packages] in flint.toml leaves it out"
+        ));
+    }
+    why.map(|why| format!("the `{package}` package's look, and {why}"))
+}
+
+/// Every compiled-in look: the style packages', in the order they came.
+fn builtins() -> Vec<(&'static str, &'static str)> {
+    PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|l| (l.name, l.text))
+        .collect()
+}
+
+/// The compiled-in looks `scope` finds by name: [`builtins`] less those of
+/// a package its project leaves out (#2017).
+fn builtins_in(scope: &AssetScope) -> Vec<(&'static str, &'static str)> {
+    let left_out = left_out_of(&scope.project);
+    PACKAGE_LOOKS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .filter(|l| !left_out.iter().any(|p| p == l.package))
+        .map(|l| (l.name, l.text))
+        .collect()
+}
+
+/// The names of the looks compiled in, the style packages' after the
+/// engine's.
 pub fn builtin_names() -> impl Iterator<Item = &'static str> {
-    BUILTIN.iter().map(|(name, _)| *name)
+    builtins().into_iter().map(|(name, _)| name)
 }
 
 /// A look as written.
@@ -453,15 +587,29 @@ pub fn find_in(name_or_path: &str, scope: &AssetScope) -> Result<Look, String> {
             .map_err(|e| format!("reading look {}: {e}", path.display()))?;
         return Look::parse(&file_stem(path), &text, &shown(path));
     }
-    if let Some((name, text)) = BUILTIN.iter().find(|(n, _)| *n == name_or_path) {
+    if let Some((name, text)) = builtins_in(scope)
+        .into_iter()
+        .find(|(n, _)| *n == name_or_path)
+    {
         return Look::parse(name, text, "built-in");
     }
     let names: Vec<String> = list_in(scope).into_iter().map(|l| l.name).collect();
-    let mut message = format!(
-        "unknown look '{name_or_path}'; known: {} (`flint render --look help` describes \
-         them). Not built in, and no file. Tried:",
-        names.join(", ")
-    );
+    // A left-out package's look says whose it is (#2017), as an unknown
+    // style does (`StyleRegistry::missing_clause`), not that it's a typo
+    let (whose, files) = match missing_look(name_or_path, scope) {
+        Some(why) => (format!(" ({why})"), "No file of that name either"),
+        None => (String::new(), "Not built in, and no file"),
+    };
+    // A game that leaves every style package out knows no look at all
+    let known = if names.is_empty() {
+        "no look is known here".to_string()
+    } else {
+        format!(
+            "known: {} (`flint render --look help` describes them)",
+            names.join(", ")
+        )
+    };
+    let mut message = format!("unknown look '{name_or_path}'{whose}; {known}. {files}. Tried:");
     for path in &answer.tried {
         message.push_str("\n  ");
         message.push_str(&shown(path));
@@ -495,6 +643,9 @@ pub fn list_checked(scene_path: impl AsRef<Path>) -> (Vec<Look>, Vec<String>) {
 /// file hides a farther one of its name), then the built-ins no file
 /// shadows.
 pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
+    // Every look read and parsed: a load report's own row (#1576), which
+    // a scene's entry pays twice (list_looks() and F4's picker)
+    let _span = flint_core::load_report::span(flint_core::load_report::Stage::Looks, String::new);
     let mut looks: Vec<Look> = Vec::new();
     let mut skipped = Vec::new();
     for listed in scope.list(AssetKind::Looks) {
@@ -507,8 +658,8 @@ pub fn list_checked_in(scope: &AssetScope) -> (Vec<Look>, Vec<String>) {
             Err(e) => skipped.push(format!("skipping {}: {e}", shown(&path))),
         }
     }
-    for (name, text) in BUILTIN {
-        if !looks.iter().any(|l| l.name == *name) {
+    for (name, text) in builtins_in(scope) {
+        if !looks.iter().any(|l| l.name == name) {
             if let Ok(look) = Look::parse(name, text, "built-in") {
                 looks.push(look);
             }
@@ -539,39 +690,27 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn every_builtin_look_parses_and_checks() {
-        for (name, text) in BUILTIN {
-            let look =
-                Look::parse(name, text, "built-in").unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert_eq!(look.name, *name, "[look] name matches the file");
-            assert!(!look.description.is_empty(), "{name} says what it is");
-            assert!(!look.tune.is_empty(), "{name} suggests a sweep");
-        }
-    }
-
-    #[test]
     #[allow(clippy::disallowed_methods)] // a test reads its own files off the disk
-    fn the_shipped_files_are_the_builtins() {
-        // A new styles/*.look.toml is compiled in, or a game repo (or the
-        // web) can't find it.
+    fn the_engine_ships_no_look_of_its_own() {
+        // Every look is its family's package's (#1982, #1917): a look file
+        // in the engine's styles/ would be one no package brings, which a
+        // game repo (or the web) can't find.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../styles");
-        let mut on_disk: Vec<String> = std::fs::read_dir(dir)
+        let on_disk: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.to_string_lossy().ends_with(".look.toml"))
             .map(|p| file_stem(&p))
             .collect();
-        on_disk.sort();
-        let mut builtin: Vec<String> = builtin_names().map(str::to_string).collect();
-        builtin.sort();
-        assert_eq!(on_disk, builtin);
+        assert_eq!(on_disk, Vec::<String>::new(), "a look goes in its package");
     }
 
     /// #1159: a look already read is laid from what was read, and the
     /// search isn't asked: here there is no file to find.
     #[test]
     fn a_look_already_read_is_not_searched_for_again() {
+        package_looks();
         let mut files = MemorySource::new();
         files.insert("game/flint.toml", "");
         flint_core::vfs::scoped(Arc::new(files), || {
@@ -591,8 +730,8 @@ mod tests {
             assert_eq!(laid.bloom_intensity, 0.4, "the look's");
             assert_eq!(laid.look.as_deref(), Some("dusk"));
             // A name it doesn't hold is found as resolve_in finds it
-            let built_in = resolve_read(&def, Some("graphite"), &scope, &read).unwrap();
-            let searched = resolve_in(&def, Some("graphite"), &scope).unwrap();
+            let built_in = resolve_read(&def, Some("swatch_wash"), &scope, &read).unwrap();
+            let searched = resolve_in(&def, Some("swatch_wash"), &scope).unwrap();
             assert_eq!(format!("{built_in:?}"), format!("{searched:?}"));
         });
     }
@@ -643,7 +782,7 @@ mod tests {
         )
         .unwrap();
         let def = look.apply(None).unwrap();
-        let styles = crate::stylize::StyleRegistry::new();
+        let styles = crate::style_swatch::registry();
         let tables = def.style_tables();
         let (_, warnings) = crate::stylize::StyleSettings::from_tables(&tables, &styles);
         assert!(
@@ -652,8 +791,11 @@ mod tests {
                 .any(|w| w.contains("unknown style 'watercolour'")),
             "{warnings:?}"
         );
-        let err = Look::parse("t", "[post_process.styles.ascii]\ncell = 400", "test").unwrap_err();
-        assert!(err.contains("cell=400"), "{err}");
+        // A built-in's (the frame's own `mask_view`, the one left with
+        // params since #1982) is checked at parse
+        let err =
+            Look::parse("t", "[post_process.styles.mask_view]\noutline = 40", "test").unwrap_err();
+        assert!(err.contains("outline=40"), "{err}");
     }
 
     /// #1272: what a registry says of a look's tables for styles that
@@ -663,24 +805,28 @@ mod tests {
     fn a_looks_user_style_tables_are_judged_against_the_registries_given() {
         let look = Look::parse(
             "t",
-            "[post_process.styles.watercolour]\nenabled = true\n\
-             [post_process.styles.invert]\nenabled = true",
+            "[post_process.styles.style_swach]\nenabled = true\n\
+             [post_process.styles.style_swatch]\nenabled = true",
             "test",
         )
         .unwrap();
-        let styles = crate::stylize::StyleRegistry::new();
+        let styles = crate::style_swatch::registry();
         let warnings = look.style_warnings(&[&styles]);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("unknown style 'watercolour'")
-                && warnings[0].contains("did you mean `watercolor`?"),
+            warnings[0].contains("unknown style 'style_swach'")
+                && warnings[0].contains("did you mean `style_swatch`?"),
             "{warnings:?}"
         );
-        // No registry at all: still named
-        assert_eq!(look.style_warnings(&[]).len(), 1);
+        // No registry at all: both named (the swatch is no built-in)
+        assert_eq!(look.style_warnings(&[]).len(), 2);
         // A look naming built-ins alone has nothing to say
-        let plain =
-            Look::parse("p", "[post_process.styles.invert]\nenabled = true", "test").unwrap();
+        let plain = Look::parse(
+            "p",
+            "[post_process.styles.glyph_swatch]\nenabled = true",
+            "test",
+        )
+        .unwrap();
         assert!(plain.style_warnings(&[&styles]).is_empty());
     }
 
@@ -688,6 +834,117 @@ mod tests {
     fn a_look_cannot_name_a_look() {
         let err = Look::parse("t", "[post_process]\nlook = \"matrix\"", "test").unwrap_err();
         assert!(err.contains("another look"), "{err}");
+    }
+
+    /// Two looks a style package would ship, over the kernel's test style
+    /// (`style_swatch`), for the tests that need a compiled-in look that
+    /// isn't ASCII's: pencil's `graphite` and `charcoal` stood here until
+    /// #1980 made them the pencil package's. Registered as a package's
+    /// look is (`add_package_look`), so they are built-ins to the search.
+    const SWATCH_WASH: &str = "[post_process]\nexposure = 0.9\n\
+        [post_process.styles.style_swatch]\namount = 0.3\ntrail = 0.2\nmode = \"add\"\n";
+    const SWATCH_GLAZE: &str =
+        "[post_process]\nbloom_intensity = 0.2\n[post_process.styles.style_swatch]\namount = 0.7\n";
+
+    fn package_looks() {
+        add_package_look("style_swatch", "swatch_wash", SWATCH_WASH);
+        add_package_look("style_swatch", "swatch_glaze", SWATCH_GLAZE);
+    }
+
+    /// #2017: a look whose package the project leaves out, or this build
+    /// lacks, isn't found by name, and asking for it says whose it is
+    /// rather than reading as a typo or a missing file. What a project
+    /// leaves out is its own: another project in the process (and one
+    /// with no `[packages]`) still finds the look.
+    #[test]
+    fn a_left_out_packages_look_names_its_package() {
+        // The kernel's swatch looks are what "known" lists: registered
+        // here, so the words hold run alone as in any order (#2028)
+        package_looks();
+        add_package_look("swatch-sketch", "swatch_smudge", SWATCH_GLAZE);
+        let mut files = MemorySource::new();
+        files.insert("plain/flint.toml", "");
+        files.insert("sketchy/flint.toml", "[packages]\nswatch-sketch = false\n");
+        flint_core::vfs::scoped(Arc::new(files), || {
+            let plain = AssetScope::for_scene(Path::new("plain/scenes/a.scene.toml"));
+            let sketchy = AssetScope::for_scene(Path::new("sketchy/scenes/a.scene.toml"));
+            assert!(sketchy.project.packages.is_some(), "the list reads");
+            assert!(
+                find_in("swatch_smudge", &sketchy).is_ok(),
+                "until a host says"
+            );
+
+            leave_out_package_looks(&sketchy.project, |p| p == "swatch-sketch");
+            let e = find_in("swatch_smudge", &sketchy).unwrap_err();
+            assert!(
+                e.starts_with(
+                    "unknown look 'swatch_smudge' (the `swatch-sketch` package's look, and \
+                     [packages] in flint.toml leaves it out); known: "
+                ),
+                "{e}"
+            );
+            assert!(e.contains("No file of that name either. Tried:"), "{e}");
+            assert!(!e.contains("Not built in"), "{e}");
+            assert!(
+                !list_in(&sketchy).iter().any(|l| l.name == "swatch_smudge"),
+                "a left-out look isn't listed (F4, `--look help`, scripts' list)"
+            );
+            assert!(
+                find_in("swatch_smudge", &plain).is_ok(),
+                "another project's"
+            );
+            assert!(list_in(&plain).iter().any(|l| l.name == "swatch_smudge"));
+            // A project with no list is never asked about
+            leave_out_package_looks(&plain.project, |_| true);
+            assert!(find_in("swatch_smudge", &plain).is_ok(), "no [packages]");
+
+            leave_out_package_looks(&sketchy.project, |_| false);
+            assert!(
+                find_in("swatch_smudge", &sketchy).is_ok(),
+                "back when let in"
+            );
+
+            // A package the build compiled out: only its manifest knows the look
+            note_missing_look(
+                "swatch_charcoal",
+                "swatch-sketch",
+                "this build has none of it (`flint build` makes one that does)",
+            );
+            let e = find_in("swatch_charcoal", &plain).unwrap_err();
+            assert!(
+                e.contains(
+                    "(the `swatch-sketch` package's look, and this build has none of it \
+                     (`flint build` makes one that does)); known: "
+                ),
+                "{e}"
+            );
+            // Built without it and left out by the list too: the list is
+            // what the game can change, so it is what is said
+            leave_out_package_looks(&sketchy.project, |p| p == "swatch-sketch");
+            let e = find_in("swatch_charcoal", &sketchy).unwrap_err();
+            assert!(
+                e.contains("look, and [packages] in flint.toml leaves it out)"),
+                "{e}"
+            );
+            leave_out_package_looks(&sketchy.project, |_| false);
+            // A look the build has is never noted missing
+            note_missing_look("swatch_smudge", "swatch-sketch", "gone");
+            assert_eq!(missing_look("swatch_smudge", &plain), None);
+
+            // A plain misspelling keeps the old words
+            let e = find_in("swatch_smuge", &plain).unwrap_err();
+            assert!(e.contains("Not built in, and no file. Tried:"), "{e}");
+
+            // A project that leaves every style package out knows no look,
+            // and says so rather than listing nothing
+            leave_out_package_looks(&sketchy.project, |_| true);
+            let e = find_in("swatch_smudge", &sketchy).unwrap_err();
+            assert!(
+                e.contains("leaves it out); no look is known here. No file"),
+                "{e}"
+            );
+            leave_out_package_looks(&sketchy.project, |_| false);
+        });
     }
 
     fn authored(text: &str) -> PostProcessDef {
@@ -698,9 +955,10 @@ mod tests {
     /// when the scene says nothing else.
     #[test]
     fn a_scene_look_alone_is_the_cli_look() {
-        let scene = authored("look = \"graphite\"");
+        package_looks();
+        let scene = authored("look = \"swatch_wash\"");
         let resolved = resolve(&scene, scene.look.as_deref(), "levels/a.scene.toml").unwrap();
-        let cli = find("graphite", "levels/a.scene.toml")
+        let cli = find("swatch_wash", "levels/a.scene.toml")
             .unwrap()
             .apply(Some(&authored("")))
             .unwrap();
@@ -709,28 +967,33 @@ mod tests {
             toml::Table::try_from(&cli).unwrap().remove("styles")
         );
         assert_eq!(resolved.exposure, cli.exposure);
-        assert_eq!(resolved.look.as_deref(), Some("graphite"));
+        assert_eq!(resolved.look.as_deref(), Some("swatch_wash"));
     }
 
     #[test]
     fn a_scene_look_goes_under_the_scenes_keys() {
-        // graphite sets the pencil style; the scene keeps its own spacing
+        package_looks();
+        // The wash sets the swatch's table; the scene keeps its own amount
         // and its own exposure
-        let scene = authored("look = \"graphite\"\nexposure = 1.7\n[styles.pencil]\nspacing = 9");
+        let scene =
+            authored("look = \"swatch_wash\"\nexposure = 1.7\n[styles.style_swatch]\namount = 0.9");
         let out = resolve(&scene, scene.look.as_deref(), "x.scene.toml").unwrap();
         assert_eq!(out.exposure, 1.7);
-        let pencil = &out.styles["pencil"];
+        let swatch = &out.styles["style_swatch"];
         assert_eq!(
-            pencil["spacing"].as_integer(),
-            Some(9),
+            flint_core::toml_util::toml_f64(&swatch["amount"]),
+            Some(0.9),
             "the scene's key wins"
         );
-        let look = find("graphite", "x.scene.toml").unwrap();
-        let look_pencil = look.post_process["styles"]["pencil"].as_table().unwrap();
-        for key in look_pencil.keys().filter(|k| *k != "spacing") {
+        let look = find("swatch_wash", "x.scene.toml").unwrap();
+        let look_swatch = look.post_process["styles"]["style_swatch"]
+            .as_table()
+            .unwrap();
+        assert!(look_swatch.len() > 1, "the look sets more than the scene");
+        for key in look_swatch.keys().filter(|k| *k != "amount") {
             assert_eq!(
-                pencil.get(key),
-                look_pencil.get(key),
+                swatch.get(key),
+                look_swatch.get(key),
                 "the look's {key} stays"
             );
         }
@@ -738,14 +1001,17 @@ mod tests {
 
     #[test]
     fn resolving_again_starts_from_the_scene() {
-        let scene = authored("look = \"matrix\"\nexposure = 1.2");
-        let matrix = resolve(&scene, Some("matrix"), "x.scene.toml").unwrap();
-        let ink = resolve(&matrix, Some("ink_wash"), "x.scene.toml").unwrap();
-        let ink_direct = resolve(&scene, Some("ink_wash"), "x.scene.toml").unwrap();
+        package_looks();
+        // (the glaze: ASCII's `matrix` stood here until #1982)
+        let scene = authored("look = \"swatch_glaze\"\nexposure = 1.2");
+        let matrix = resolve(&scene, Some("swatch_glaze"), "x.scene.toml").unwrap();
+        // (a package's look: pencil's graphite stood here until #1980)
+        let ink = resolve(&matrix, Some("swatch_wash"), "x.scene.toml").unwrap();
+        let ink_direct = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
         assert_eq!(
             toml::Table::try_from(&ink).unwrap(),
             toml::Table::try_from(&ink_direct).unwrap(),
-            "matrix leaves nothing behind"
+            "the glaze leaves nothing behind"
         );
         let none = resolve(&ink, None, "x.scene.toml").unwrap();
         assert!(none.styles.is_empty(), "no look: the scene's keys alone");
@@ -760,8 +1026,9 @@ mod tests {
     /// every look on the first.
     #[test]
     fn a_scenes_unknown_key_doesnt_stop_a_look() {
+        package_looks();
         let scene = authored("enabled = true\nvignette = 0.18\nexposure = 1.3");
-        for look in [Some("graphite"), Some("ink_wash"), None] {
+        for look in [Some("swatch_wash"), Some("swatch_glaze"), None] {
             let out =
                 resolve(&scene, look, "x.scene.toml").unwrap_or_else(|e| panic!("{look:?}: {e}"));
             assert_eq!(out.exposure, 1.3, "{look:?}: the scene's own key stays");
@@ -771,13 +1038,16 @@ mod tests {
                 "the authored record is kept whole, so the next look starts from the scene"
             );
         }
-        let graphite = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
-        assert!(graphite.styles.contains_key("pencil"), "the look is drawn");
+        let graphite = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
+        assert!(
+            graphite.styles.contains_key("style_swatch"),
+            "the look is drawn"
+        );
         // The scene's look, as the player and `flint render` read it
-        let named = authored("look = \"graphite\"\nenabled = true");
+        let named = authored("look = \"swatch_wash\"\nenabled = true");
         assert_eq!(
             resolve_scene(&named, "x.scene.toml").look.as_deref(),
-            Some("graphite")
+            Some("swatch_wash")
         );
     }
 
@@ -785,8 +1055,9 @@ mod tests {
     /// it doesn't stop a look either; it is drawn as the scene asked.
     #[test]
     fn a_scenes_out_of_range_value_doesnt_stop_a_look() {
+        package_looks();
         let scene = authored("bloom_intensity = 3.0");
-        let out = resolve(&scene, Some("graphite"), "x.scene.toml").unwrap();
+        let out = resolve(&scene, Some("swatch_wash"), "x.scene.toml").unwrap();
         assert_eq!(out.bloom_intensity, 3.0);
     }
 
@@ -832,6 +1103,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test asserts on the TOML exactly as written
     fn looks_are_found_through_the_vfs() {
+        package_looks();
         let source: MemorySource = [
             (
                 "game/styles/dusk.look.toml",
@@ -861,7 +1133,7 @@ mod tests {
             );
             let names: Vec<String> = list(scene).into_iter().map(|l| l.name).collect();
             assert!(names.contains(&"dusk".to_string()));
-            assert!(names.contains(&"graphite".to_string()), "built-ins too");
+            assert!(names.contains(&"swatch_wash".to_string()), "built-ins too");
             assert_eq!(names.iter().filter(|n| *n == "matrix").count(), 1);
         });
     }
@@ -872,6 +1144,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test asserts on the TOML exactly as written
     fn a_nested_scene_finds_the_projects_looks_by_the_one_rule() {
+        package_looks();
         let look = |exposure: f32| format!("[post_process]\nexposure = {exposure}\n").into_bytes();
         let source: MemorySource = [
             ("game/flint.toml", Vec::new()),
@@ -900,14 +1173,14 @@ mod tests {
             // The mounted engine's, last of the files
             assert_eq!(exposure("stock", deep), Some(1.5));
             // No file: the built-in
-            assert!(find("graphite", deep).unwrap().is_builtin());
+            assert!(find("swatch_wash", deep).unwrap().is_builtin());
             // A path, from each directory of the walk
             assert_eq!(exposure("out/tuned.look.toml", deep), Some(2.25));
             assert_eq!(exposure("out/plain.toml", deep), Some(2.5));
             assert_eq!(find("out/tuned.look.toml", deep).unwrap().name, "tuned");
 
             let names: Vec<String> = list(deep).into_iter().map(|l| l.name).collect();
-            for name in ["dusk", "matrix", "stock", "graphite"] {
+            for name in ["dusk", "matrix", "stock", "swatch_wash"] {
                 assert_eq!(names.iter().filter(|n| *n == name).count(), 1, "{name}");
             }
 

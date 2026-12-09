@@ -58,10 +58,11 @@ the URL of a site already up. A scene may carry its own query after `+`:
 | `--browser chrome\|firefox` | `chrome` | `firefox` drives headed Firefox over WebDriver BiDi on `--port` (it has no CDP), on a fresh profile whose `layout.css.devPixelsPerPx` is the DPR, as Chrome's `--force-device-scale-factor` is (#430) |
 | `--firefox <path>` | the usual install, or `FIREFOX` | |
 | `--prefs k=v,k=v` | | more Firefox prefs for the run's profile, or its own overridden (`true`, `false` and integers are typed). `layout.frame_rate=60` is the one to compare builds with (below) |
-| `--trace` | off | from the moment the gate lifts, keeps the time of every frame the browser gives the page (a `requestAnimationFrame` loop beside the player's, `trace.mjs`), and writes it to each page's JSON as `trace`: the frames each second (`fps`), how many seconds ran at 45 fps or less (`slowSeconds`), and the spells of slow frames, each with when it began and how long it lasted. The table gains a column. It's how to tell a frame's own work running long from the browser missing vsync (#962) |
+| `--trace` | off | from the moment the gate lifts, keeps the time of every frame the browser gives the page (a `requestAnimationFrame` loop beside the player's, `trace.mjs`). The page starts it itself, from a script installed before its own (`TRACE_PRELOAD_JS`), when `#gate` takes `data-gone`: started by the driver once it saw the lift, it began up to a second late and missed #1349's freeze in most runs. `trace.gateLiftedMs` is when that was, in ms from the page's start. Each page's JSON keeps it as `trace`: the frames each second (`fps`), how many seconds ran at 45 fps or less (`slowSeconds`), and the spells of slow frames, each with when it began and how long it lasted. The table gains a column. It's how to tell a frame's own work running long from the browser missing vsync (#962) |
 
 | `--save-trace` | off | after the last read, presses the readout's **Save trace** (a build with the scope recorder: `trunk build --release --cargo-profile web-release --features trace`) and keeps the file the page offers as `<label>.trace.json`. The browser downloads into a folder of the run's own. Each page's JSON gets `savedTrace`: the file, its header and `scopes.mjs`'s summary (scopes, how many read 0, by name, and the shortest durations above 0, which on a coarse clock are whole steps), and the table a column. A page whose file never comes is an error, and the run exits 1 (#1266) |
 | `--isolate` | off | serves the folder cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`), which a browser needs before it gives `performance.now()` its finer step: Chrome 100 µs to 5 µs, Firefox 1 ms to 20 µs. GitHub Pages can't send them. The table's header says whether the pages were isolated |
+| `--profile <dir>` | off | Firefox only: the Gecko profiler runs from the browser's start (`MOZ_PROFILER_STARTUP`, every thread, 1 ms, JS, stacks, markers on all threads, IPC), and the run waits up to two minutes after `browser.close` for `<dir>/firefox@dpr<d>.json`, the raw profile written as Firefox shuts down. It's 100 to 130 MB for a 10 s page. Killing Firefox as soon as the port closes truncates it. Read it with the Firefox Profiler (Load a file), or by script: `threads[].markers` and `processes[]`, as #1349 did. The GPU process isn't in it: follow its IPC from the content process (`PCompositorBridge::Msg_DidComposite`, `PWebGPU::Msg_ServerMessage`) |
 
 A scene item with `+scope_bench=1` times a scope in that browser before the
 game plays (`flint_core::profile::cost`, the same bench as ADR 0128's desktop
@@ -151,7 +152,7 @@ here and there), and only then holds 60. A second page in the same Firefox
 ran at 60 for 3 s, then at half rate for the other 41 s. The readout's p99
 reads 31 to 33 ms in any window that covers a spell like that. With
 `layout.frame_rate=60`, Firefox's own 60 Hz timer drives the refresh, and
-every page held 60 from the start, apart from #1349's freeze (below). Chrome
+every page held 60 from the start, apart from #1349's first-frame freeze (below, fixed). Chrome
 doesn't do this. Whether a Firefox a person opens does it too is unmeasured:
 every run here was a fresh profile driven over BiDi.
 
@@ -194,4 +195,37 @@ With `layout.frame_rate=60` (three rounds more), Sun Prints read p99 17.1 to
 Sun Prints, Firefox gave the page no frame for 1.7 to 2.0 s about 0.1 s
 after the gate lifted: 5 of 7 runs on main, 1 of 9 on each of the other two
 builds. The player counts a hitch that early as startup, apart from the
-readout's count, which reads 0. #1349 follows it up.
+readout's count, which reads 0.
+
+**That freeze was every run, in both browsers (#1349).** The browser builds
+the first frames' pipelines in its GPU process, and the page gets no frame
+until they're built. The counts above measured the trace's start, not the
+freeze: the driver began the trace once it saw the lift, up to a second
+late, and caught the freeze only when it began first. Started by the page at
+the lift (`TRACE_PRELOAD_JS`), it caught the freeze in every run of main's
+build (b7a6b31b, 2026-11-29, `--seconds 15 --reads 1`, alternated):
+
+| browser | main: freeze after Begin | the fix: freeze after Begin, worst frame | Begin, ms from page start (main, fix) |
+|---|---|---|---|
+| Firefox 159 | 5 of 5, 2.30 to 2.55 s | 0 of 5, 66.7 to 83.4 ms | 382 to 444, 2897 to 3091 |
+| Chrome 157 | 3 of 3, 1.13 to 2.62 s | 0 of 3, 16.8 to 17.1 ms | 365 to 1778, 2077 to 2170 |
+
+Gecko profiles (`--profile`) of seven Firefox runs named it. From the first
+frame's WebGPU batch (713 messages) to the next `PCompositorBridge::Msg_DidComposite`
+from the GPU process took 2.48 to 2.82 s, with only `PWebGPU::Msg_ServerMessage`
+replies coming back in between, while the page's own thread sat idle and
+vsync kept arriving. The page now offers Begin once the first frames' work is
+done on the GPU (`crates/flint-player/CLAUDE.md`, "Begin waits for the first
+frames"), so the freeze passes behind the gate: in four profiled runs of the
+fix it ended 46 to 47 ms before the gate lifted.
+
+## The wasm's code by crate (#1526)
+
+`wasm_crates.py` (Python, standard library only) reads a wasm's name section
+and credits each function body to a crate: one build's table, or two builds'
+side by side with the change (`--groups` sums them into Flint's crates, the
+GPU stack, egui's text, rhai and the rest; `--grep <regex>` lists the
+functions a path matches). trunk's output has no names, so build one that
+keeps them with trunk's own wasm-bindgen and wasm-opt: the commands, and
+what the tables said from #754 to #1526, are `docs/design/web.md`'s "Where it
+grew (#1526)".

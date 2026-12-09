@@ -448,15 +448,17 @@ impl PlayerApp {
         // scene's world is installed reuses one
         self.core.world = FlintWorld::after(&self.core.world);
 
-        // Clear terrain: its ground goes with it (#1623)
+        // Clear terrain: its ground goes with it (#1623). Its chunks are the
+        // terrain feature's (#1740), which the next scene's `bind_scene`
+        // empties before anything draws
         self.core
             .resources
             .remove::<flint_geometry::ground::SceneGround>();
         if let Some(renderer) = &mut self.scene_renderer {
-            renderer.clear_terrain();
-            // Entity ids are never reused, so the old scene's bones are garbage.
-            renderer.clear_entity_bone_buffers();
-            renderer.unload_grass();
+            // Entity ids are never reused, so the old scene's held poses are
+            // garbage (the render features forget their bones, rig's, and the
+            // grass, grass's, at the next scene's bind, #1744, #1742)
+            renderer.clear_motion_holds();
         }
 
         // Clear transient rendering state

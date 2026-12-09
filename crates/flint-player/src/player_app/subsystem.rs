@@ -108,19 +108,30 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
     let registry = crate::packages::registry();
     let mut built = Vec::new();
     let mut said: Vec<&str> = Vec::new();
+    let say = |package: &'static str, ctx: &SceneCtx, said: &mut Vec<&'static str>| {
+        if said.contains(&package) {
+            return;
+        }
+        said.push(package);
+        for line in registry.left_out_lines(package) {
+            if let Some(line) = line(ctx) {
+                tracing::warn!(target: "load", "{line}");
+            }
+        }
+    };
     for (package, build) in registry.builders() {
         if ctx.leaves_out(package).is_some() {
-            if !said.contains(&package) {
-                said.push(package);
-                for line in registry.left_out_lines(package) {
-                    if let Some(line) = line(ctx) {
-                        tracing::warn!(target: "load", "{line}");
-                    }
-                }
-            }
+            say(package, ctx, &mut said);
             continue;
         }
         built.extend(build(ctx));
+    }
+    // A package with no scene builder says its line too (#1915: a style
+    // package's, which only registers a style)
+    for package in registry.built_with() {
+        if ctx.leaves_out(package).is_some() {
+            say(package, ctx, &mut said);
+        }
     }
     built
 }
@@ -130,17 +141,25 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
 /// build has: the animation package's (its clips and `tween`), the
 /// flipbook package's (#1620), the particles package's (#1622: an effect
 /// needs no emitter in the scene), the physics package's (#1617), the
-/// terrain package's (`terrain_height`, #1623), the audio package's and the
-/// music package's `music` module (#1619). A test of a scene's own leaves
-/// them out.
+/// terrain package's (`terrain_height`, #1623), the panels package's (its
+/// module's edits, #1739), the sprite package's (its `sprite` and
+/// `screen_ui` modules, #1665), the audio package's and the music
+/// package's `music` module (#1619), the grass package's (#1864: a game
+/// may grow grass from an extension's update, after the scene's
+/// subsystems are built; it lends the camera only on a frame with grass).
+/// A test of a scene's own leaves them out.
 #[cfg(test)]
 pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
     &[
         "animation",
         "audio",
         "flipbook",
+        "grass",
+        "ocean",
+        "panels",
         "particles",
         "physics",
+        "sprite",
         "terrain",
     ],
     &[
@@ -149,10 +168,14 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "audio",
         "music",
         "flipbook",
+        "ocean",
+        "panels",
         "particle",
         "physics",
         "physics_2d",
         "nav",
+        "sprite",
+        "screen_ui",
         "terrain",
     ],
 );
@@ -387,7 +410,11 @@ macro_rules! with_stage_ctx {
             project: &$app.core.project,
             scene_path: &$app.core.scene_path,
             scene_file_writable: $app.launch.scene_file_writable,
-            pixels_per_point: $app.hud.egui_ctx.pixels_per_point(),
+            pixels_per_point: $crate::player_app::frame::hud_scale(
+                $app.window.is_some(),
+                $app.launch.pixels_per_point,
+                $app.hud.egui_ctx.pixels_per_point(),
+            ),
             cursor_captured: $app.focus.cursor_captured,
             note: &mut $app.hud.key_note,
             requests: &mut $app.core.script_requests,
@@ -407,9 +434,13 @@ macro_rules! with_stage_ctx {
 #[allow(unused_imports)]
 pub(crate) use with_stage_ctx;
 
-/// `$body` with `$ctx` a [`SceneCtx`] over `$app`'s fields.
+/// `$body` with `$ctx` a [`SceneCtx`] over `$app`'s fields. Its GPU is the
+/// window's, else a rendered playtest's offscreen target (#1191), whose
+/// renderer the builders are lent too: what they upload at the scene's
+/// entry (a flipbook's sheets, #1657) is then drawn there as in a window.
 macro_rules! with_scene_ctx {
     ($app:expr, |$ctx:ident| $body:expr) => {{
+        let offscreen: Option<&'static flint_render::HeadlessContext> = $app.offscreen;
         #[allow(unused_mut)]
         let mut $ctx = $crate::player_app::subsystem::SceneCtx {
             world: &mut $app.core.world,
@@ -420,7 +451,11 @@ macro_rules! with_scene_ctx {
             post: $app.scene.post_process.as_ref(),
             script: &mut $app.core.script,
             renderer: $app.scene_renderer.as_mut(),
-            gpu: $app.render_context.as_ref().map(|c| (&c.device, &c.queue)),
+            gpu: $app
+                .render_context
+                .as_ref()
+                .map(|c| (&c.device, &c.queue))
+                .or(offscreen.map(|g| (&g.device, &g.queue))),
             pads: Some($crate::player_app::subsystem::Pads::new(
                 &mut $app.gilrs,
                 &mut $app.pad_rumble,

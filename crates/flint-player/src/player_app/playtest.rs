@@ -15,7 +15,10 @@
 //! The run ends at the first of: a script's `test_pass()` or `test_fail()`,
 //! `quit_game()`, a failed scene transition, `exit_after` (the end of a
 //! run that passes if nothing failed) or `timeout` (the end of a run that
-//! was meant to end itself first, a failure). It fails on a failed
+//! was meant to end itself first, a failure). With neither given the run
+//! ends at [`DEFAULT_EXIT_AFTER`]: an `exit_after`, unless a test script
+//! may call `test_pass()`, when it is a `timeout` (#1663): that script
+//! decides the run, so reaching the end without its verdict fails. It fails on a failed
 //! assertion, `test_fail`, an input-script `expect` or `wait` that didn't
 //! hold, any script error, a failed transition, a timeout, and under
 //! `strict` any warning while the scene loaded. The [`PlaytestReport`] is
@@ -26,6 +29,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use flint_core::sound::SoundReport;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -36,8 +40,60 @@ use super::PlayerApp;
 
 /// The step when none is given: the player's fixed physics step.
 pub const DEFAULT_STEP: f64 = 1.0 / 60.0;
-/// How long a run lasts when it says neither `exit_after` nor `timeout`.
+/// How long a run lasts when it says neither `exit_after` nor `timeout`:
+/// its `exit_after`, or its `timeout` when a test script may call
+/// `test_pass()` ([`EndRule`]).
 pub const DEFAULT_EXIT_AFTER: f64 = 10.0;
+
+/// When a run ends, from `exit_after`, `timeout` and its test scripts.
+#[derive(Debug, Clone, PartialEq)]
+struct EndRule {
+    exit_after: Option<f64>,
+    timeout: Option<f64>,
+    /// The test scripts that may call `test_pass()`, as shown, when the
+    /// run gave neither time: the default end is then a timeout (#1663).
+    awaits_verdict: Vec<String>,
+}
+
+impl EndRule {
+    /// `exit_after` and `timeout` as given; with neither, the default end,
+    /// a timeout when `awaits_verdict` names a script.
+    fn of(options: &PlaytestOptions, awaits_verdict: Vec<String>) -> Self {
+        match (options.exit_after, options.timeout) {
+            (None, None) if !awaits_verdict.is_empty() => Self {
+                exit_after: None,
+                timeout: Some(DEFAULT_EXIT_AFTER),
+                awaits_verdict,
+            },
+            (None, None) => Self {
+                exit_after: Some(DEFAULT_EXIT_AFTER),
+                timeout: None,
+                awaits_verdict: Vec::new(),
+            },
+            (exit_after, timeout) => Self {
+                exit_after,
+                timeout,
+                awaits_verdict: Vec::new(),
+            },
+        }
+    }
+
+    /// The timeout failure's words.
+    fn timeout_message(&self, now: f64) -> String {
+        let at = self.timeout.unwrap_or(now);
+        if self.awaits_verdict.is_empty() {
+            format!(
+                "the run did not end itself (test_pass(), test_fail() or quit_game()) by {at} s"
+            )
+        } else {
+            format!(
+                "no verdict by the default end, {at} s: {} calls test_pass(), so the run waits for it; \
+                 give --timeout for longer, or --exit-after to pass at the end without one",
+                self.awaits_verdict.join(", ")
+            )
+        }
+    }
+}
 
 /// What to play and how.
 #[derive(Debug, Clone)]
@@ -52,6 +108,10 @@ pub struct PlaytestOptions {
     /// it spawns in every scene (`playtest`, `playtest_2` ...): the whole
     /// script API and the `test_*` functions, with nothing in the scene.
     pub test_scripts: Vec<PathBuf>,
+    /// An expression timeline (#1776): its states reach the scripts'
+    /// `on_expression` at their game times, as `flint-player
+    /// --expression-timeline` plays them, on the playtest's stepped clock.
+    pub expression_timeline: Option<String>,
     /// Game seconds a frame.
     pub frame_step: f64,
     /// `random()`'s seed; `None` is the player's stepped-run seed.
@@ -67,9 +127,13 @@ pub struct PlaytestOptions {
     pub dump: Vec<String>,
     /// Put wall-clock times in the report (then no two runs are alike).
     pub timings: bool,
-    /// The screen scripts see, in points; with `render`, the frame's
-    /// pixels too.
+    /// The screen in pixels: a rendered run's frame. Scripts see it in
+    /// points, `screen / pixels_per_point`.
     pub screen: (f32, f32),
+    /// Pixels a point (#2100), as `flint-player --pixels-per-point` and a
+    /// shot list's `points_wide` set it: the HUD, egui and point-sized
+    /// styles (ASCII cells) draw at this scale. 1 is a point a pixel.
+    pub pixels_per_point: f32,
     /// Draw every frame offscreen (#1191): models load, the HUD is painted,
     /// and screenshots and `frame` checks see what was drawn.
     pub render: bool,
@@ -92,6 +156,7 @@ impl PlaytestOptions {
             schemas: Vec::new(),
             input_script: None,
             test_scripts: Vec::new(),
+            expression_timeline: None,
             frame_step: DEFAULT_STEP,
             seed: None,
             exit_after: None,
@@ -100,6 +165,7 @@ impl PlaytestOptions {
             dump: Vec::new(),
             timings: false,
             screen: (1280.0, 720.0),
+            pixels_per_point: 1.0,
             render: false,
             screenshot: None,
             screenshot_at: 0.0,
@@ -235,14 +301,23 @@ pub struct PerfReport {
 /// draws summed over its frames.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RenderReport {
+    /// The frame, in pixels.
     pub width: u32,
     pub height: u32,
+    /// Pixels a point (#2100), left out at 1 so a report of a run at one
+    /// pixel a point keeps its bytes.
+    #[serde(skip_serializing_if = "one_pixel_a_point")]
+    pub pixels_per_point: f32,
     /// Frames drawn: every frame the run stepped.
     pub frames: u64,
     /// The renderer's draw calls summed over the frames (the F2 overlay's
     /// `Draw calls`), and the draws the culls left out.
     pub draw_calls: u64,
     pub culled_draws: u64,
+}
+
+fn one_pixel_a_point(ppp: &f32) -> bool {
+    *ppp == 1.0
 }
 
 /// A screenshot the run wrote.
@@ -297,6 +372,12 @@ pub struct PlaytestReport {
     pub checks: Vec<CheckOutcome>,
     pub script_errors: Vec<ScriptErrorReport>,
     pub warnings: WarningsReport,
+    /// The test scripts whose verdict the run waited for (#1663): with
+    /// neither `exit_after` nor `timeout` given, a test script that may
+    /// call `test_pass()` makes the default end a timeout, and this names
+    /// it. Empty (and left out) otherwise.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub awaits_verdict: Vec<String>,
     /// What scripts gave `test_log`, each key's last value.
     pub log: BTreeMap<String, Value>,
     /// The `persist_*` store at the end.
@@ -305,6 +386,11 @@ pub struct PlaytestReport {
     /// entity that isn't there is `null`.
     pub entities: BTreeMap<String, Value>,
     pub perf: PerfReport,
+    /// What became of the sounds asked for (#2076): a playtest has no
+    /// mixer, so it counts the plays asked of it and names each sound and
+    /// bus that isn't one. Left out when nothing was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundReport>,
     /// What was drawn, with `render`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderReport>,
@@ -355,6 +441,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
         checks: Vec::new(),
         script_errors: Vec::new(),
         warnings: warnings_report(messages),
+        awaits_verdict: Vec::new(),
         log: BTreeMap::new(),
         persist: BTreeMap::new(),
         entities: BTreeMap::new(),
@@ -366,6 +453,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms: None,
             wall_ms_per_frame: None,
         },
+        sound: None,
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -385,6 +473,10 @@ fn warnings_report(messages: Vec<Warning>) -> WarningsReport {
 fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     if options.frame_step.is_nan() || options.frame_step <= 0.0 {
         anyhow::bail!("--frame-step must be over 0 (got {})", options.frame_step);
+    }
+    let ppp = options.pixels_per_point;
+    if !ppp.is_finite() || ppp <= 0.0 {
+        anyhow::bail!("--pixels-per-point must be over 0 (got {ppp})");
     }
     if options.screenshot.is_some() && !options.render {
         anyhow::bail!("--screenshot needs --render: a playtest without it draws no frame");
@@ -422,6 +514,11 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         .as_deref()
         .map(crate::InputScript::load)
         .transpose()?;
+    // Read before the scene, as the player reads it, so a bad timeline
+    // fails the start before anything loads. No socket: a playtest steps
+    // as fast as it can, so nothing outside could time a state to it
+    let expression_feed =
+        crate::ExpressionFeed::open(options.expression_timeline.as_deref(), None)?;
     let save_seed = options
         .save_from
         .as_deref()
@@ -440,25 +537,36 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     crate::settle_scene(&mut scene_file, scene_path)
         .with_context(|| flint_scene::load_failed(scene_path))?;
 
+    let scene_at = scene_path.to_path_buf();
     let mut app = PlayerApp::with_audio(
         world,
         scene,
         false,
         None,
         scene_file.scene.input_config.clone(),
-        flint_package::sound::Output::Silent,
+        // A mixer with no device on the game clock (#2070): a script that
+        // waits on a sound does here what it does in the game
+        flint_package::sound::Output::Stepped,
     );
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
     launch.save_seed = save_seed;
-    launch.headless_screen = Some(options.screen);
+    // The screen scripts see is in points; the frame stays its pixels
+    launch.headless_screen = Some(screen_points(options));
     launch.window_size = (options.screen.0 as u32, options.screen.1 as u32);
+    if options.pixels_per_point != 1.0 {
+        launch.pixels_per_point = Some(options.pixels_per_point);
+    }
     // An unattended run writes nothing beside the game
     launch.procgen_disk_cache = false;
     launch.scene_file_writable = false;
+    // The scene's own `look` of a left-out package names it (#2017)
+    crate::packages::leave_out_looks(&scene_at, &schema_dirs);
     app.apply_scene_settings(&scene_file);
     app.capture.input_script = input_script;
     app.launch.test_scripts = options.test_scripts.clone();
+    // The run's, as the player's: a subsystem from the first scene on
+    app.launch.expression_feed = expression_feed;
     app.capture.path = options.screenshot.clone();
     app.capture.at = options.screenshot_at;
     app.capture.every = options.screenshot_every;
@@ -529,6 +637,24 @@ pub fn test_entity_name(n: usize) -> String {
 pub const TEST_ENTITY: &str = "playtest";
 
 impl PlayerApp {
+    /// The `--test-script`s that may call `test_pass()` (#1663), as shown:
+    /// a call or the name as a string anywhere in the file, read from the
+    /// AST each attached script loaded with. Asked once, after the start.
+    fn test_scripts_awaited(&self, options: &PlaytestOptions) -> Vec<String> {
+        options
+            .test_scripts
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| {
+                self.core
+                    .world
+                    .get_id(&test_entity_name(*n))
+                    .is_some_and(|id| self.core.script.may_call(id, "test_pass"))
+            })
+            .map(|(_, path)| flint_core::project::shown(path))
+            .collect()
+    }
+
     /// Spawn an entity for each of `launch.test_scripts` (#1192) and attach
     /// the script to it, as given (not searched for), after the scene's
     /// scripts are pointed at and before they initialize, so its top level
@@ -567,8 +693,14 @@ impl PlayerApp {
     }
 }
 
-/// A rendered run's target in pixels: the screen scripts see, one pixel a
-/// point.
+/// The screen scripts see, in points: the frame's pixels over the run's
+/// pixels a point (#2100).
+fn screen_points(options: &PlaytestOptions) -> (f32, f32) {
+    let ppp = options.pixels_per_point;
+    (options.screen.0 / ppp, options.screen.1 / ppp)
+}
+
+/// A rendered run's target in pixels: `screen`, whatever the scale.
 fn target_size(options: &PlaytestOptions) -> (u32, u32) {
     (
         options.screen.0.round().max(1.0) as u32,
@@ -602,10 +734,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     };
     warnings::set_phase(Phase::Run);
 
-    let exit_after = match (options.exit_after, options.timeout) {
-        (None, None) => Some(DEFAULT_EXIT_AFTER),
-        (e, _) => e,
-    };
+    let end = EndRule::of(options, app.test_scripts_awaited(options));
     let mut frames = 0u64;
     let mut fixed_steps = 0u64;
     let mut drawn = options.render.then(|| {
@@ -613,6 +742,7 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         RenderReport {
             width,
             height,
+            pixels_per_point: options.pixels_per_point,
             frames: 0,
             draw_calls: 0,
             culled_draws: 0,
@@ -622,12 +752,12 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
         // The run's clock (#1760): --exit-after and --timeout count from
         // the first frame, as a take's do
         let now = app.core.run_time();
-        if let Some(t) = exit_after {
+        if let Some(t) = end.exit_after {
             if now + 1e-9 >= t {
                 break Ended::ExitAfter;
             }
         }
-        if let Some(t) = options.timeout {
+        if let Some(t) = end.timeout {
             if now + 1e-9 >= t {
                 break Ended::Timeout;
             }
@@ -670,7 +800,16 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     }
     let wall_ms = wall.elapsed().as_secs_f64() * 1000.0;
     let messages = warnings::end();
-    let mut report = report(&app, options, ended, frames, fixed_steps, messages, wall_ms);
+    let mut report = report(
+        &app,
+        options,
+        &end,
+        ended,
+        frames,
+        fixed_steps,
+        messages,
+        wall_ms,
+    );
     report.render = drawn;
     report.save = save_report(&app, options);
     if let Some(save) = report.save.as_ref().filter(|s| !s.untouched) {
@@ -686,9 +825,11 @@ pub fn run(options: &PlaytestOptions) -> PlaytestReport {
     report
 }
 
+#[allow(clippy::too_many_arguments)]
 fn report(
     app: &PlayerApp,
     options: &PlaytestOptions,
+    end: &EndRule,
     ended: Ended,
     frames: u64,
     fixed_steps: u64,
@@ -774,10 +915,7 @@ fn report(
     if ended == Ended::Timeout {
         failures.push(Failure {
             kind: "timeout",
-            message: format!(
-                "the run did not end itself (test_pass(), test_fail() or quit_game()) by {} s",
-                options.timeout.unwrap_or(now)
-            ),
+            message: end.timeout_message(now),
             file: None,
             line: None,
             at: Some(now),
@@ -797,6 +935,26 @@ fn report(
             line: None,
             at: None,
         });
+    }
+    // A sound a script, source or trigger named that is nowhere (#2070):
+    // in play a warning nobody hears, and the moment is silent. Reported
+    // always, a failure under `strict`
+    let sound = flint_package::sound::of(&app.core.resources)
+        .map(|s| s.report())
+        .filter(|s| !s.is_empty());
+    if let Some(sound) = sound.as_ref().filter(|_| options.strict) {
+        for (name, times) in &sound.unknown_sounds {
+            failures.push(Failure {
+                kind: "sound",
+                message: format!(
+                    "no sound '{name}' to play ({times} time{})",
+                    if *times == 1 { "" } else { "s" }
+                ),
+                file: None,
+                line: None,
+                at: None,
+            });
+        }
     }
     if options.strict {
         for w in messages.iter().filter(|w| w.at_load > 0) {
@@ -876,6 +1034,7 @@ fn report(
         checks,
         script_errors,
         warnings: warnings_report(messages),
+        awaits_verdict: end.awaits_verdict.clone(),
         log: record.logged.clone(),
         persist,
         entities,
@@ -889,6 +1048,7 @@ fn report(
         },
         render: None,
         save: None,
+        sound,
         screenshots: app
             .capture
             .shots

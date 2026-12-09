@@ -910,15 +910,14 @@ mod tests {
         );
     }
 
-    /// A schema whose every field retired (`sprite_animator`, ADR 0139) is
-    /// not open: a scene still writing one hears why it went, and anything
-    /// else it writes is unknown too.
+    /// A schema whose every field retired is not open: a scene still writing
+    /// one hears why it went, and anything else it writes is unknown too.
     #[test]
     fn a_schema_of_retired_fields_alone_still_reports_them() {
         let mut retired = std::collections::BTreeMap::new();
-        retired.insert("clip".to_string(), "it is animator's now".to_string());
+        retired.insert("clip".to_string(), "it is new_player's now".to_string());
         let schema = ComponentSchema {
-            name: "sprite_animator".to_string(),
+            name: "old_player".to_string(),
             description: None,
             fields: HashMap::new(),
             panel: None,
@@ -936,7 +935,7 @@ mod tests {
         );
         assert_eq!(
             found[0].hint.as_deref(),
-            Some("it is animator's now"),
+            Some("it is new_player's now"),
             "the schema's reason"
         );
     }

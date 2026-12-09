@@ -10,7 +10,7 @@
 //!
 //! | Moment | Hook | What the player lends |
 //! |---|---|---|
-//! | a scene's panels, after its renderer share | [`DebugHud::scene_panels`] | [`HudScene`]: the world, the grass the scene bound, its authored styles, looks, schemas, the packages' panels |
+//! | a scene's panels, after its renderer share | [`DebugHud::scene_panels`] | [`HudScene`]: the world, its authored styles, looks, schemas, the packages' panels |
 //! | a look changed (#356) | [`DebugHud::look_changed`] | the authored styles under it, its name |
 //! | once a frame, before the renderer prepares | [`DebugHud::sync`] | [`PanelCtx`]: world, renderer, device, camera, the run's resources, the panels' answers |
 //! | the script's world lines are in | [`DebugHud::world_lines`] | the world and the camera, the frame's lines |
@@ -23,6 +23,9 @@
 //! [`HitchCounters`], kernel types.
 
 use crate::panels::{DebugPanel, DebugPanels, PanelCtx};
+// A panel draws its own world lines since #1837, so the view they are drawn
+// from is the panels' vocabulary; here at its old path
+pub use crate::panels::WorldView;
 use flint_core::world_line::WorldLine;
 use flint_ecs::FlintWorld;
 use flint_render::stylize::{StyleRegistry, StyleSettings};
@@ -57,8 +60,9 @@ pub trait DebugHud: Send {
     /// are open now, `None` when it had none to toggle.
     fn toggle(&mut self, panels: &mut DebugPanels, which: Toggle) -> Option<bool>;
 
-    /// Lines a panel draws in the world this frame (the ocean's parity
-    /// probe, #749), added to `out`.
+    /// Lines the panels draw in the world this frame, added to `out`: each
+    /// panel's own [`DebugPanel::world_lines`] (#1837; the ocean package's
+    /// parity probe, #749).
     fn world_lines(&mut self, panels: &mut DebugPanels, view: &WorldView, out: &mut Vec<WorldLine>);
 
     /// The HUD pass's panels: what each paints in the world, then the open
@@ -84,21 +88,11 @@ pub enum Toggle {
     Render,
 }
 
-/// The grass the scene's renderer share bound, for its panel.
-pub struct GrassPanel {
-    pub config: flint_render::GrassConfig,
-    /// The entity holding the `grass.*` fields.
-    pub entity: String,
-    /// Which component holds them: `terrain` or `grass_ground`.
-    pub component: &'static str,
-}
-
 /// What [`DebugHud::scene_panels`] is lent: the scene as the player brought
 /// it up.
 pub struct HudScene<'a> {
     pub world: &'a FlintWorld,
     pub scene_path: &'a str,
-    pub grass: Option<GrassPanel>,
     /// The style settings the scene authors (its `[post_process.styles]`),
     /// for the style editors' Authored button and markers (#268).
     pub authored: StyleSettings,
@@ -116,15 +110,6 @@ pub struct HudScene<'a> {
     /// The packages' panels for this scene (`ScenePanels`, #1558), made by
     /// the player in registration order, for the HUD to place.
     pub packages: Vec<Box<dyn DebugPanel>>,
-}
-
-/// The camera and clock a panel's world lines are drawn from.
-pub struct WorldView<'a> {
-    pub world: &'a FlintWorld,
-    /// The clock the renderer's waves run on.
-    pub time: f64,
-    pub eye: [f32; 3],
-    pub forward: [f32; 3],
 }
 
 /// What [`DebugHud::ui`] is lent.

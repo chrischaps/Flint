@@ -10,8 +10,8 @@ description = "Game loop, input, and event system for Flint engine"
 # by default: every runtime crate links this one for `InputState`, and only
 # the player and the rhythm capture read pads; their own `gamepad` features
 # turn it on (#221, #748). Off, `pad` is a stand-in whose `Gilrs::new()`
-# always fails.
-gamepad = ["dep:gilrs"]
+# always fails. On Windows it also reads XInput at the frame's poll (#1847).
+gamepad = ["dep:gilrs", "dep:rusty-xinput"]
 # The F1 card, `debug_key_card` (#1170): the debug key table painted with
 # egui, for the player and the editors alike. Off, the table has no UI.
 egui = ["dep:egui"]
@@ -25,6 +25,9 @@ winit = { workspace = true }
 serde = { workspace = true }
 gilrs = { workspace = true, optional = true }
 egui = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+rusty-xinput = { workspace = true, optional = true }
 
 [lints]
 workspace = true

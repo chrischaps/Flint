@@ -1,0 +1,51 @@
+# The kuwahara package's goldens (#1957, ADR 0143): its cases, which were
+# the rig's list's (and the kernel's stylize list's before #1811), their
+# goldens moved byte for byte. A case is the package's when it draws the
+# Kuwahara style, by a scene's `[post_process.styles.kuwahara]`, its own
+# `--style kuwahara`, or a look the package ships (`--look ink_wash`,
+# `golden_lists::arg_uses`), so a build without the package skips it.
+#
+# Their scene, the plain props bench, draws the skinned YBot too, which is
+# the rig's, so the list runs only in a build with both. The ink over the
+# paint needs contour too: kuwahara-with-contour.goldens.toml beside this.
+#
+#   cargo run --bin flint -- goldens packages/kuwahara/goldens/kuwahara-with-rig.goldens.toml
+
+[suite]
+name = "kuwahara-with-rig"
+package = "kuwahara"
+with = ["rig"]
+root = "../../.."
+width = 640
+height = 360
+# The fixtures are written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+[[case]]
+name = "kuwahara"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "kuwahara:radius=5"]
+tolerance = { level = 8, share = 0.003, mean = 0.25 }
+
+[[case]]
+name = "kuwahara-blend-zero"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--style", "kuwahara:radius=5,blend=0"]
+matches = ["--no-grid"]
+
+# Watercolor over Kuwahara is the watercolor package's since #1973:
+# packages/watercolor/goldens/watercolor-with-kuwahara.goldens.toml
+
+# Kuwahara under it: the smooth styles' tolerance
+[[case]]
+name = "look-ink-wash"
+scene = "tests/fixtures/scenes/stylize_props_plain.scene.toml"
+args = ["--no-grid", "--look", "ink_wash"]
+tolerance = { level = 8, share = 0.003, mean = 0.25 }

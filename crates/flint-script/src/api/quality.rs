@@ -103,7 +103,7 @@ fn quality_dynamic(v: QualityValue) -> Dynamic {
 /// True when every key was taken; a bad key is warned about and skipped.
 pub(crate) fn request_quality(c: &mut ScriptCallContext, settings: &Map) -> bool {
     let mut all_taken = true;
-    let mut quality = c.quality;
+    let mut quality = c.quality.clone();
     for (key, value) in settings {
         let result = match quality_value(value) {
             Some(v) => quality.set(key.as_str(), v),
@@ -158,6 +158,45 @@ mod tests {
         );
         let unknown: bool = rhai.eval("get_quality(\"sharpness\") == ()").unwrap();
         assert!(unknown);
+    }
+
+    /// A render feature's quality knobs are keys too (#1783): the host hands
+    /// them over in the state (`set_quality_state`, the renderer's map), and
+    /// a script lists, reads and sets them as `<package>.<key>`
+    #[test]
+    fn a_features_quality_keys_are_listed_read_and_set() {
+        use flint_core::quality::{QualitySettings, QualityValue};
+        let engine = ScriptEngine::new();
+        {
+            let mut c = engine.ctx.lock().unwrap();
+            c.quality = QualitySettings::default();
+            c.quality
+                .features
+                .insert("toy.glow".into(), QualityValue::Float(1.0));
+            c.quality
+                .features
+                .insert("toy.casts".into(), QualityValue::Bool(true));
+        }
+        let rhai = engine.rhai_engine();
+        let keys: i64 = rhai.eval("get_quality().len()").unwrap();
+        assert_eq!(keys as usize, QualitySettings::KEYS.len() + 2);
+        let glow: f64 = rhai.eval("get_quality()[\"toy.glow\"]").unwrap();
+        assert_eq!(glow, 1.0);
+        let ok: bool = rhai
+            .eval("set_quality(#{ \"toy.glow\": 2.5, \"toy.casts\": false })")
+            .unwrap();
+        assert!(ok);
+        {
+            let c = engine.ctx.lock().unwrap();
+            assert!(c.requests.quality);
+            assert_eq!(c.quality.features["toy.glow"], QualityValue::Float(2.5));
+            assert_eq!(c.quality.features["toy.casts"], QualityValue::Bool(false));
+        }
+        let casts: bool = rhai.eval("get_quality(\"toy.casts\")").unwrap();
+        assert!(!casts);
+        // A key no feature has is refused, as a core key no setting has is
+        let ok: bool = rhai.eval("set_quality(\"nope.x\", 1)").unwrap();
+        assert!(!ok);
     }
 
     #[test]

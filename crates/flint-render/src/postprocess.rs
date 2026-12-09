@@ -5,7 +5,7 @@
 //! sRGB surface with exposure, ACES tonemapping, gamma, and vignette.
 
 use crate::camera::Camera;
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
 
@@ -19,16 +19,13 @@ const BLOOM_SLOT_STRIDE: u64 = crate::bind_cache::SLOT_STRIDE;
 /// HDR texture format used for the intermediate scene buffer and bloom chain.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The reality tear's mask and the noise under it (#397), shared by the
-/// composite and the style mask so a `blend_source = "tear"` prop turns
-/// exactly where the composite tears. Prepended to each: WGSL has no include.
-pub const TEAR_MASK_WGSL: &str = include_str!("tear_mask.wgsl");
-
-/// The composite's source: [`TEAR_MASK_WGSL`], the tonemap curve every lit
+/// The composite's source: [`wgsl::TEAR_MASK`](crate::wgsl::TEAR_MASK) (the
+/// frame's tear and grain's `hash2`, in the public prelude since #1912), the tonemap curve every lit
 /// shader shares (`tonemap.wgsl`, #738), then `composite_shader.wgsl`, with
 /// the fog veil's path (#513) folded out.
 pub const COMPOSITE_WGSL: &str = concat!(
     "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = false;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -40,6 +37,26 @@ pub const COMPOSITE_WGSL: &str = concat!(
 /// draw from code that never names it.
 pub const COMPOSITE_VEILED_WGSL: &str = concat!(
     "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = false;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// The composite for a window presenting HDR (#1356): the same source
+/// with the HDR tone curve folded in, into the window's float stage.
+pub const COMPOSITE_HDR_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = false;\n",
+    "const HDR_OUTPUT: bool = true;\n",
+    include_str!("tear_mask.wgsl"),
+    include_str!("tonemap.wgsl"),
+    include_str!("composite_shader.wgsl")
+);
+
+/// [`COMPOSITE_HDR_WGSL`] for a frame with the fog veil (#513).
+pub const COMPOSITE_HDR_VEILED_WGSL: &str = concat!(
+    "const FOG_VEILED: bool = true;\n",
+    "const HDR_OUTPUT: bool = true;\n",
     include_str!("tear_mask.wgsl"),
     include_str!("tonemap.wgsl"),
     include_str!("composite_shader.wgsl")
@@ -66,165 +83,7 @@ pub fn tear_params(config: &PostProcessConfig, time: f32) -> [f32; 4] {
     ]
 }
 
-/// The macro [`flint_schema::post_effects!`] calls to make
-/// [`PostProcessConfig`] (#741): one field a built-in effect's key, named
-/// and defaulted as the scene's, then the renderer's own fields (what a
-/// script or the game sets, never a scene), passed through with their
-/// defaults; and the copy from a scene's [`flint_scene::PostProcessDef`].
-macro_rules! post_process_config {
-    (
-        {
-            $(
-                $(#[$xmeta:meta])*
-                pub $xfield:ident : $xtype:ty = $xdefault:expr
-            ),* $(,)?
-        }
-        $(
-            $effect:ident $elabel:literal $ehelp:literal {
-                $(
-                    $key:ident : $kind:ident = $default:expr,
-                    $([$min:literal, $max:literal])? $widget:ident $(($speed:literal))?;
-                    $label:literal, $help:literal
-                )*
-            }
-        )*
-    ) => {
-        /// Post-processing configuration (runtime-adjustable parameters).
-        ///
-        /// Every built-in effect key of a scene's `[post_process]` is a
-        /// field here of the same name and default, made from the effects'
-        /// descriptors ([`flint_schema::post_effects`], #741); the fields
-        /// after them are the renderer's own.
-        #[derive(Debug, Clone)]
-        pub struct PostProcessConfig {
-            $($(
-                #[doc = $help]
-                pub $key: flint_schema::post_type!($kind),
-            )*)*
-            $(
-                $(#[$xmeta])*
-                pub $xfield: $xtype,
-            )*
-        }
-
-        impl Default for PostProcessConfig {
-            fn default() -> Self {
-                Self {
-                    $($( $key: $default, )*)*
-                    $( $xfield: $xdefault, )*
-                }
-            }
-        }
-
-        impl PostProcessConfig {
-            /// The built-in effect key `key`'s field, to read or set by name
-            /// (the F4 panel's widgets, `--sweep post.<key>`). `None` for a
-            /// key that is no effect's.
-            pub fn param_mut(&mut self, key: &str) -> Option<flint_schema::post_effects::PostParamMut<'_>> {
-                match key {
-                    $($( stringify!($key) => Some(flint_schema::post_param_mut!($kind, &mut self.$key)), )*)*
-                    _ => None,
-                }
-            }
-
-            /// The built-in effect key `key`'s value. `None` for a key that
-            /// is no effect's.
-            pub fn param(&self, key: &str) -> Option<flint_schema::post_effects::PostValue> {
-                match key {
-                    $($( stringify!($key) => Some(flint_schema::post_value!($kind, self.$key)), )*)*
-                    _ => None,
-                }
-            }
-
-            /// Every built-in effect key from a scene's block.
-            fn copy_params(&mut self, def: &flint_scene::PostProcessDef) {
-                $($( self.$key = def.$key; )*)*
-            }
-        }
-    };
-}
-
-flint_schema::post_effects!(post_process_config {
-    pub enabled: bool = true,
-    /// Ground fog (ADR 0106): fog on floors of its own, read from the map
-    /// set with `SceneRenderer::set_ground_fog`, so a mist can fill hollows
-    /// at many heights. Its density per metre at a texel's floor where the
-    /// texel's amount is 1; 0 (the default) is off, as is a renderer with
-    /// no map. Unlit and in `ground_fog_color` (linear), it lies under the
-    /// distance fog and the aerial tint, and rides `enabled`, not
-    /// `fog_enabled`.
-    pub ground_fog_density: f32 = 0.0,
-    pub ground_fog_color: [f32; 3] = [0.8, 0.82, 0.86],
-    /// It falls by e every `1 / ground_fog_falloff` metres over the floor.
-    pub ground_fog_falloff: f32 = 0.5,
-    /// Steps each view ray marches through it, 1..=64 (clamped at upload).
-    pub ground_fog_steps: u32 = 24,
-    /// This frame's drawing, from the wooze field. Whoever owns the clock stamps
-    /// it each frame with `SceneRenderer::set_boil`; a scene with no field never
-    /// does, and its amount of 0 turns both boils off.
-    pub boil: flint_core::field_frame::BoilFrame = Default::default(),
-    /// Registered stylize passes' settings by style name (#262), from a
-    /// scene's `[post_process.styles.<name>]` (Kuwahara's included, #298:
-    /// a scene's old `kuwahara_*` keys are folded in on the way).
-    pub styles: crate::stylize::StyleSettings = Default::default(),
-});
-
-impl PostProcessConfig {
-    /// True when any grade component deviates from neutral. The shader
-    /// gates the grade block on this (uploaded as grade_enabled) so the
-    /// neutral path is the original code verbatim — pow(x, 1.0) is not
-    /// trusted to be bit-exact across drivers.
-    pub fn grade_active(&self) -> bool {
-        self.grade_lift != [0.0; 3] || self.grade_gamma != [1.0; 3] || self.grade_gain != [1.0; 3]
-    }
-
-    /// The shading boil's two amounts (#214): Kuwahara's paint and the
-    /// contour's ink, each its style's `boil` parameter (#599).
-    pub fn boil_amounts(&self) -> (f32, f32) {
-        let boil =
-            |style: &str| crate::stylize::builtin(style).map_or(0.0, |d| d.param(self, "boil"));
-        (boil("kuwahara"), boil("contour"))
-    }
-
-    /// Set the shading boil's two amounts ([`boil_amounts`](Self::boil_amounts)).
-    /// Neither style is switched on or off, and an amount already held
-    /// writes nothing, so a style with no table doesn't get one.
-    pub fn set_boil_amounts(&mut self, paint: f32, ink: f32) {
-        let (was_paint, was_ink) = self.boil_amounts();
-        if paint != was_paint {
-            self.styles.set_param("kuwahara", "boil", paint);
-        }
-        if ink != was_ink {
-            self.styles.set_param("contour", "boil", ink);
-        }
-    }
-}
-
-/// Convert a `PostProcessDef` (scene TOML) to a `PostProcessConfig` (renderer).
-///
-/// Every built-in effect key is copied by the code its descriptor makes
-/// (#741), so a new key can't be forgotten here.
-/// Lives here (not in the player) so every front end that renders a scene —
-/// player, CLI render, viewer — applies the authored `[post_process]` block
-/// through one function. The style tables are read against `styles`, the
-/// registry the scene is drawn with (#742): a table naming a style it
-/// doesn't hold is dropped with a warning.
-pub fn post_process_config_from_def(
-    pp_def: &flint_scene::PostProcessDef,
-    styles: &crate::stylize::StyleRegistry,
-) -> PostProcessConfig {
-    let mut config = PostProcessConfig::default();
-    config.copy_params(pp_def);
-    // The old `kuwahara_*` (#298) and `contour_*` (#599) keys arrive folded
-    // into their styles' tables
-    let (styles, warnings) =
-        crate::stylize::StyleSettings::from_tables(&pp_def.style_tables(), styles);
-    for warning in warnings {
-        tracing::warn!("{warning}");
-    }
-    config.styles = styles;
-    config
-}
+pub use crate::post_config::{post_process_config_from_def, PostProcessConfig};
 
 /// Uniform data for the composite fullscreen pass.
 #[repr(C)]
@@ -267,14 +126,18 @@ pub struct PostProcessUniforms {
     // The post time film grain reads (must mirror composite_shader.wgsl;
     // the render modes that shared the row are styles since #746)
     pub post_time: f32,
-    pub _pad_time: [f32; 3],
+    /// HDR output (#1356; the former `_pad_time` row): headroom, knee x,
+    /// knee slope ([`crate::HdrTone`]). Zeros unless the HDR composite runs.
+    pub hdr_tone: [f32; 3],
     // Color grade (ADR 0050) — three appended 16-byte rows; grade_enabled is
     // CPU-computed (see PostProcessConfig::grade_active) so the neutral path
     // never relies on pow(x, 1.0) float identity.
     pub grade_lift: [f32; 3],
     pub grade_enabled: f32,
     pub grade_gamma: [f32; 3],
-    pub _pad3: f32,
+    /// 1 multiplies by the meter's adapted exposure instead of `exposure`
+    /// (#1891; the former `_pad3`)
+    pub auto_exposure: f32,
     pub grade_gain: [f32; 3],
     pub _pad4: f32,
     // Aerial tint and height fog density (ADR 0101) — two appended rows.
@@ -353,6 +216,10 @@ pub struct SsaoUniforms {
     /// Hemisphere sample count (rides the former padding slot — layout
     /// unchanged). The shader treats out-of-range as the full 64.
     pub sample_count: f32,
+    /// View depth past which no occlusion is looked for (#1890,
+    /// `ssao_max_distance`); 0 is none.
+    pub max_distance: f32,
+    pub _pad: [f32; 3],
 }
 
 /// Uniform data for the SSAO blur pass.
@@ -476,7 +343,7 @@ pub struct FxaaPipeline {
     pub pipeline: wgpu::RenderPipeline,
     pub uniform_bgl: wgpu::BindGroupLayout,
     pub texture_bgl: wgpu::BindGroupLayout,
-    pub uniform_buffer: wgpu::Buffer,
+    pub uniform_buffer: CountedBuffer,
 }
 
 impl FxaaPipeline {
@@ -593,9 +460,11 @@ pub struct PostProcessResources {
     pub volumetric_view: wgpu::TextureView,
     pub volumetric_blur_texture: wgpu::Texture,
     pub volumetric_blur_view: wgpu::TextureView,
-    /// The stylize chain's ping-pong targets and the styles' own
-    /// intermediates, made on first use (#262).
-    pub styles: crate::stylize::StyleTargets,
+    /// The chain's hand-offs when a style stage sits between its passes
+    /// (#1912): the HDR stage's ping-pong, which bloom and the composite
+    /// read, and the composite's output and the display stage's ping.
+    /// Made the first frame a stage asks; the style frame borrows them.
+    pub stage: crate::post_targets::StageTargets,
     // FXAA intermediate (full resolution, surface format) — only allocated when enabled
     pub fxaa: Option<FxaaResources>,
     /// The picture behind the translucent draws and their fog veil (#513),
@@ -603,6 +472,10 @@ pub struct PostProcessResources {
     pub fog_veil: Option<FogVeilTargets>,
     /// The chain's bind groups, kept until a resize replaces it (#139).
     pub binds: crate::bind_cache::BindCache,
+    /// The auto exposure meter's buffers (#1891), made the first frame
+    /// that meters, and when it next settles at once.
+    pub(crate) exposure: std::sync::OnceLock<crate::auto_exposure::ExposureTargets>,
+    pub(crate) exposure_settle: crate::auto_exposure::Settle,
 }
 
 /// A single level in the bloom mip chain.
@@ -623,11 +496,17 @@ pub struct PostProcessPipeline {
     /// The composite that reads the fog veil (#513), made the first frame
     /// that draws one.
     composite_veiled: std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>,
+    /// The HDR composites (#1356), plain and veiled, made the first frame
+    /// a window presenting HDR draws one.
+    composite_hdr: [std::sync::OnceLock<std::sync::Arc<wgpu::RenderPipeline>>; 2],
+    /// The curve the HDR composite tonemaps with; `None` (every host but a
+    /// window presenting HDR) draws the SDR composite.
+    hdr_tone: Option<crate::HdrTone>,
     composite_pipeline_layout: wgpu::PipelineLayout,
     pub composite_uniform_bgl: wgpu::BindGroupLayout,
     pub composite_scene_bgl: wgpu::BindGroupLayout,
     pub composite_bloom_bgl: wgpu::BindGroupLayout,
-    pub composite_uniform_buffer: wgpu::Buffer,
+    pub composite_uniform_buffer: CountedBuffer,
     // The sampler shared across composite and bloom passes
     pub linear_sampler: wgpu::Sampler,
     // Bloom pipelines
@@ -636,7 +515,7 @@ pub struct PostProcessPipeline {
     pub bloom_upsample_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub bloom_uniform_bgl: wgpu::BindGroupLayout,
     pub bloom_texture_bgl: wgpu::BindGroupLayout,
-    pub bloom_uniform_buffer: wgpu::Buffer,
+    pub bloom_uniform_buffer: CountedBuffer,
     // A 1x1 black texture used when bloom is disabled
     pub black_texture_view: wgpu::TextureView,
     // SSAO pipelines and resources
@@ -644,14 +523,14 @@ pub struct PostProcessPipeline {
     pub ssao_uniform_bgl: wgpu::BindGroupLayout,
     pub ssao_depth_bgl: wgpu::BindGroupLayout,
     pub ssao_noise_bgl: wgpu::BindGroupLayout,
-    pub ssao_uniform_buffer: wgpu::Buffer,
+    pub ssao_uniform_buffer: CountedBuffer,
     pub ssao_noise_texture_view: wgpu::TextureView,
     pub ssao_noise_sampler: wgpu::Sampler,
     pub depth_sampler: wgpu::Sampler,
     pub ssao_blur_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub ssao_blur_uniform_bgl: wgpu::BindGroupLayout,
     pub ssao_blur_texture_bgl: wgpu::BindGroupLayout,
-    pub ssao_blur_uniform_buffer: wgpu::Buffer,
+    pub ssao_blur_uniform_buffer: CountedBuffer,
     // Composite group 3: SSAO texture + depth texture (for fog) + volumetric texture
     pub composite_ssao_bgl: wgpu::BindGroupLayout,
     // 1x1 white R8Unorm fallback when SSAO disabled
@@ -665,20 +544,23 @@ pub struct PostProcessPipeline {
     pub volumetric_uniform_bgl: wgpu::BindGroupLayout,
     pub volumetric_depth_bgl: wgpu::BindGroupLayout,
     pub volumetric_shadow_bgl: wgpu::BindGroupLayout,
-    pub volumetric_uniform_buffer: wgpu::Buffer,
+    pub volumetric_uniform_buffer: CountedBuffer,
     pub volumetric_blur_pipeline: std::sync::Arc<wgpu::RenderPipeline>,
     pub volumetric_blur_uniform_bgl: wgpu::BindGroupLayout,
     pub volumetric_blur_texture_bgl: wgpu::BindGroupLayout,
-    pub volumetric_blur_uniform_buffer: wgpu::Buffer,
+    pub volumetric_blur_uniform_buffer: CountedBuffer,
     // 1x1 black HDR fallback when volumetric is disabled
     pub volumetric_black_view: wgpu::TextureView,
-    /// Stylize passes whose pipelines exist (#262): built when a style is
-    /// first switched on, via `SceneRenderer::ensure_style_resources`.
-    pub styles: crate::stylize::StyleSet,
     /// The composite's target format, which display-stage styles draw in.
     pub surface_format: wgpu::TextureFormat,
     // FXAA pipeline — only created when enabled (ADR 0050)
     pub fxaa: Option<FxaaPipeline>,
+    /// The auto exposure meter's pipelines (#1891), built the first frame
+    /// that meters.
+    auto_exposure: std::sync::OnceLock<std::sync::Arc<crate::auto_exposure::ExposurePipelines>>,
+    /// What the composite binds as the meter's state when nothing meters:
+    /// never read, since the composite then takes `exposure`.
+    exposure_unit: CountedBuffer,
 }
 
 impl PostProcessPipeline {
@@ -710,17 +592,36 @@ impl PostProcessPipeline {
         let composite_uniform_bgl =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Composite Uniform BGL"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    // The auto exposure meter's state (#1891)
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             });
+        let exposure_unit = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Composite Exposure Stand-in"),
+            size: std::mem::size_of::<crate::auto_exposure::ExposureState>() as u64,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
 
         // Group 1: HDR scene texture + sampler
         let composite_scene_bgl =
@@ -1707,6 +1608,8 @@ impl PostProcessPipeline {
         Self {
             composite_pipeline,
             composite_veiled: std::sync::OnceLock::new(),
+            composite_hdr: Default::default(),
+            hdr_tone: None,
             composite_pipeline_layout,
             composite_uniform_bgl,
             composite_scene_bgl,
@@ -1746,10 +1649,11 @@ impl PostProcessPipeline {
             volumetric_blur_uniform_buffer,
             volumetric_black_view,
             ground_fog_empty_view,
-            styles: Default::default(),
             surface_format,
             // FXAA is created on demand via ensure_fxaa_resources (ADR 0050)
             fxaa: None,
+            auto_exposure: std::sync::OnceLock::new(),
+            exposure_unit,
         }
     }
 
@@ -1845,7 +1749,7 @@ impl PostProcessPipeline {
         device: &wgpu::Device,
         resources: &PostProcessResources,
         config: &PostProcessConfig,
-        source: &crate::stylize::StyleInput<'_>,
+        source: &crate::post_targets::PostInput<'_>,
         mut after_step: Option<BloomStepHook<'_>>,
     ) {
         let mips = resources.bloom_mip_count;
@@ -2004,6 +1908,8 @@ impl PostProcessPipeline {
             near: camera.near,
             far: camera.far,
             sample_count: config.ssao_samples.clamp(1, SSAO_KERNEL_SIZE as u32) as f32,
+            max_distance: config.ssao_max_distance.max(0.0),
+            _pad: [0.0; 3],
         };
         queue.write_buffer_counted(
             &self.ssao_uniform_buffer,
@@ -2304,8 +2210,11 @@ impl PostProcessPipeline {
         camera: &Camera,
         time: f32,
         ground_fog: Option<&crate::ground_fog::GroundFogGpu>,
-        scene: &crate::stylize::StyleInput<'_>,
+        scene: &crate::post_targets::PostInput<'_>,
         fog_veil: Option<&FogVeilTargets>,
+        // The auto exposure meter's state, when this frame metered (#1891):
+        // then it multiplies by the adapted exposure, else by `exposure`
+        exposure: Option<&wgpu::Buffer>,
         timer: Option<&mut crate::gpu_timer::GpuTimer>,
         // Draws in its one scope: 1, 0 skipped, or a pass knob's repeat
         // (#1317)
@@ -2445,7 +2354,7 @@ impl PostProcessPipeline {
             dof_focus_range: config.dof_focus_range.max(0.001),
             dither_style: config.dither_style as f32,
             post_time: time,
-            _pad_time: [0.0; 3],
+            hdr_tone: self.hdr_tone.map_or([0.0; 3], |t| t.uniforms()),
             grade_lift: config.grade_lift,
             grade_enabled: if effects_on && config.grade_active() {
                 1.0
@@ -2453,7 +2362,7 @@ impl PostProcessPipeline {
                 0.0
             },
             grade_gamma: config.grade_gamma,
-            _pad3: 0.0,
+            auto_exposure: if exposure.is_some() { 1.0 } else { 0.0 },
             grade_gain: config.grade_gain,
             _pad4: 0.0,
             fog_tint_color: config.fog_tint_color,
@@ -2484,16 +2393,29 @@ impl PostProcessPipeline {
             bytemuck::cast_slice(&[uniforms]),
         );
 
-        let uniform_bg = resources.binds.get("composite uniform", 0, || {
-            device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                label: Some("Composite Uniform BG"),
-                layout: &self.composite_uniform_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.composite_uniform_buffer.as_entire_binding(),
-                }],
-            })
-        });
+        // The meter's state, or a stand-in the composite never reads
+        let exposure_state = exposure.unwrap_or(&self.exposure_unit);
+        let uniform_bg = resources.binds.get_bound(
+            "composite uniform",
+            u64::from(exposure.is_some()),
+            &[crate::bind_cache::Bound::Buffer(exposure_state)],
+            || {
+                device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+                    label: Some("Composite Uniform BG"),
+                    layout: &self.composite_uniform_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.composite_uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: exposure_state.as_entire_binding(),
+                        },
+                    ],
+                })
+            },
+        );
 
         // The scene: the HDR buffer, or the HDR styles' result (#262)
         let scene_view = scene.view;
@@ -2542,9 +2464,10 @@ impl PostProcessPipeline {
 
         let mut timer = timer;
         let scope = crate::gpu_labels::begin(timer.as_deref_mut(), encoder, "Composite");
-        let pipeline = match fog_veil {
-            Some(_) => self.composite_veiled(device),
-            None => &self.composite_pipeline,
+        let pipeline = match (fog_veil, self.hdr_tone) {
+            (_, Some(_)) => self.composite_hdr(device, fog_veil.is_some()),
+            (Some(_), None) => self.composite_veiled(device),
+            (None, None) => &self.composite_pipeline,
         };
         for _ in 0..times {
             fullscreen_pass(
@@ -2561,6 +2484,44 @@ impl PostProcessPipeline {
 }
 
 impl PostProcessPipeline {
+    /// Record the auto exposure meter for this frame over `scene` (#1891),
+    /// building its pipelines and `resources`' buffers the first time, and
+    /// return the state the composite reads. `dt` is the frame's step;
+    /// `settle` lands on the metered exposure at once.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn meter_exposure<'r>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &'r PostProcessResources,
+        scene: &wgpu::TextureView,
+        config: &PostProcessConfig,
+        dt: f32,
+        settle: bool,
+    ) -> &'r wgpu::Buffer {
+        let pipelines = self
+            .auto_exposure
+            .get_or_init(|| crate::auto_exposure::ExposurePipelines::new(device));
+        let targets = resources
+            .exposure
+            .get_or_init(|| crate::auto_exposure::ExposureTargets::new(device));
+        crate::auto_exposure::encode(
+            device,
+            queue,
+            encoder,
+            pipelines,
+            targets,
+            &resources.binds,
+            scene,
+            (resources.width, resources.height),
+            &crate::auto_exposure::Metering::of(config),
+            dt,
+            settle,
+        );
+        &targets.state
+    }
+
     /// The composite that reads the fog veil (#513), built the first time.
     fn composite_veiled(&self, device: &wgpu::Device) -> &wgpu::RenderPipeline {
         self.composite_veiled.get_or_init(|| {
@@ -2583,6 +2544,53 @@ impl PostProcessPipeline {
                     )
                 },
             )
+        })
+    }
+}
+
+impl PostProcessPipeline {
+    /// The curve the composite tonemaps HDR with (#1356), or `None` for the
+    /// SDR composite. Set by a window presenting HDR, whose stage is
+    /// [`crate::hdr_output::STAGE_FORMAT`].
+    pub fn set_hdr_tone(&mut self, tone: Option<crate::HdrTone>) {
+        self.hdr_tone = tone;
+    }
+
+    /// The curve [`Self::set_hdr_tone`] set.
+    pub fn hdr_tone(&self) -> Option<crate::HdrTone> {
+        self.hdr_tone
+    }
+
+    /// An HDR composite (#1356), plain or veiled, built the first time.
+    fn composite_hdr(&self, device: &wgpu::Device, veiled: bool) -> &wgpu::RenderPipeline {
+        // DXC reads a module's label as its file name: no colon in it
+        let (key, label, source) = if veiled {
+            (
+                "post: composite_hdr_veiled",
+                "Composite Shader (HDR, fog veil)",
+                COMPOSITE_HDR_VEILED_WGSL,
+            )
+        } else {
+            (
+                "post: composite_hdr",
+                "Composite Shader (HDR)",
+                COMPOSITE_HDR_WGSL,
+            )
+        };
+        self.composite_hdr[usize::from(veiled)].get_or_init(|| {
+            crate::pipeline_cache::shared(device, key, self.surface_format, || {
+                let module = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                composite_pipeline(
+                    device,
+                    label,
+                    &module,
+                    &self.composite_pipeline_layout,
+                    self.surface_format,
+                )
+            })
         })
     }
 }
@@ -2669,8 +2677,9 @@ pub(crate) fn fullscreen_pass(
 impl PostProcessResources {
     /// What the frame's own targets here hold, bytes (#1091): the HDR
     /// buffer, bloom's mips, SSAO's and the volumetrics' pairs, FXAA's
-    /// intermediate and the fog veil. The style chain's are counted apart
-    /// ([`StyleTargets::summary`](crate::stylize::StyleTargets::summary)).
+    /// intermediate and the fog veil. The style stages' hand-offs
+    /// ([`stage`](Self::stage)) are counted with the styles' own textures,
+    /// as the style chain's (`SceneRenderer::style_target_summary`).
     pub fn scene_target_bytes(&self) -> u64 {
         use crate::gpu_counts::bytes_of;
         let mut bytes = bytes_of(&self.hdr_texture)
@@ -2855,11 +2864,13 @@ impl PostProcessResources {
             volumetric_view,
             volumetric_blur_texture,
             volumetric_blur_view,
-            styles: Default::default(),
+            stage: Default::default(),
             // FXAA intermediate is allocated on demand (ADR 0050)
             fxaa: None,
             fog_veil: None,
             binds: Default::default(),
+            exposure: std::sync::OnceLock::new(),
+            exposure_settle: Default::default(),
         }
     }
 }
@@ -2934,61 +2945,6 @@ fn generate_ssao_noise() -> [u8; 64] {
 mod tests {
     use super::*;
 
-    /// #741: every built-in effect key is a field of the scene's block and
-    /// of the config, each defaulting to its descriptor's default, and a
-    /// scene's value reaches the config by the generated copy.
-    #[test]
-    fn every_effect_key_is_a_scene_key_and_a_config_field() {
-        use flint_schema::post_effects;
-        let mut def = flint_scene::PostProcessDef::default();
-        let mut config = PostProcessConfig::default();
-        for p in post_effects::params() {
-            assert_eq!(def.param(p.key), Some(p.default), "{} in the scene", p.key);
-            assert_eq!(
-                config.param(p.key),
-                Some(p.default),
-                "{} in the config",
-                p.key
-            );
-            assert!(config.param_mut(p.key).is_some(), "{}", p.key);
-            // A value off the default, set by name, comes through the copy
-            let end = match p.default.numbers().first() {
-                Some(&n) if n == p.max => p.min,
-                _ => p.max,
-            };
-            let changed = match p.default {
-                post_effects::PostValue::Bool(b) => toml::Value::Boolean(!b),
-                post_effects::PostValue::U32(_) => toml::Value::Integer(end as i64),
-                post_effects::PostValue::F32(_) => toml::Value::Float(end as f64),
-                post_effects::PostValue::Rgb(_) => {
-                    toml::Value::Array(vec![toml::Value::Float(end as f64); 3])
-                }
-            };
-            def.param_mut(p.key).unwrap().set(&changed).unwrap();
-        }
-        config = post_process_config_from_def(&def, &crate::stylize::StyleRegistry::new());
-        for p in post_effects::params() {
-            assert_eq!(config.param(p.key), def.param(p.key), "{} copied", p.key);
-            assert_ne!(config.param(p.key), Some(p.default), "{} changed", p.key);
-        }
-        assert!(config.param("styles").is_none() && config.param("boil").is_none());
-    }
-
-    #[test]
-    fn old_kuwahara_keys_make_the_same_config_as_the_table() {
-        let old: flint_scene::PostProcessDef =
-            toml::from_str("kuwahara_enabled = true\nkuwahara_radius = 4").unwrap();
-        let table: flint_scene::PostProcessDef =
-            toml::from_str("[styles.kuwahara]\nradius = 4").unwrap();
-        let old = post_process_config_from_def(&old, &crate::stylize::StyleRegistry::new());
-        assert!(old.styles.is_enabled("kuwahara"));
-        assert_eq!(old.styles.param("kuwahara", "radius"), Some(4.0));
-        assert_eq!(
-            old.styles,
-            post_process_config_from_def(&table, &crate::stylize::StyleRegistry::new()).styles
-        );
-    }
-
     /// The Rust uniform struct must byte-match the WGSL PostProcessUniforms
     /// in composite_shader.wgsl. Layout: 12 scalars + texel_size vec2 +
     /// fog block (through dither_intensity) = 112 bytes, inv_view_proj mat4
@@ -3000,32 +2956,10 @@ mod tests {
     /// at 256..288 (ADR 0101), ground fog rows (color+density / origin+size
     /// / floor base, ceiling, falloff, steps / texel, max lod, enabled, pad)
     /// at 288..352 (ADR 0106).
-    /// Boil is opt-in twice over: a scene asks for it, and has a field.
-    #[test]
-    fn boil_and_contour_default_off() {
-        let config = PostProcessConfig::default();
-        assert!(!config.styles.is_enabled("contour"));
-        assert_eq!(config.styles.param("kuwahara", "boil"), None);
-        assert_eq!(config.styles.param("contour", "boil"), None);
-        assert_eq!(config.boil, Default::default());
-    }
-
     #[test]
     fn composite_uniforms_match_wgsl_layout() {
         assert_eq!(std::mem::size_of::<PostProcessUniforms>(), 352);
         assert_eq!(std::mem::size_of::<PostProcessUniforms>() % 16, 0);
-    }
-
-    /// Grade neutrality is a CPU decision (grade_enabled), never float-math
-    /// identity: defaults must read as inactive.
-    #[test]
-    fn grade_defaults_are_inactive() {
-        let config = PostProcessConfig::default();
-        assert!(!config.grade_active());
-        assert_eq!(config.film_grain, 0.0);
-        let mut warm = config.clone();
-        warm.grade_gain = [1.05, 1.0, 0.95];
-        assert!(warm.grade_active());
     }
 
     /// `height_fog_depth` in composite_shader.wgsl, line for line.

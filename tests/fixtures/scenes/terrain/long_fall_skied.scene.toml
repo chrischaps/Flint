@@ -1,0 +1,50 @@
+# Long Fall, skied (#1861): `long_fall.scene.toml` with its camera run down
+# the fall line at a skier's 25 m/s by `scripts/ski_long_fall.rhai`: the run
+# the terrain's geomorph and switch margin were judged on.
+#
+#   flint render tests/fixtures/scenes/terrain/long_fall_skied.scene.toml \
+#       --scripts --frames 120 --frame-step 1/30 --output ski.png --no-grid
+#
+# Add `--quality lod_scale=1000` for the same run with every chunk whole.
+
+[scene]
+name = "Long Fall, skied"
+version = "1.0"
+description = "Long Fall with its camera skied down the fall line at 25 m/s (#1861)"
+
+[camera]
+position = [0.0, 680.0, 980.0]
+target = [0.0, 260.0, -500.0]
+fov = 60.0
+far = 4000.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.66, 0.75, 0.86]
+fog_density = 0.0004
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.36, 0.70, 1.0]
+horizon_color = [0.62, 0.74, 0.88, 1.0]
+haze_color = [0.80, 0.86, 0.94, 0.3]
+cloud_coverage = 0.2
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "mountain.terrain.toml"
+lod_distance = 160.0
+
+[entities.skier]
+[entities.skier.script]
+source = "ski_long_fall.rhai"

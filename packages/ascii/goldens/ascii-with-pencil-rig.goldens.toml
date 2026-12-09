@@ -1,0 +1,64 @@
+# The ascii package's goldens (#1982, ADR 0143): cases that were the pencil package's list with the rig's,
+# their goldens moved byte for byte. A case draws ASCII by a scene's
+# `[post_process.styles.ascii]`, an `ascii_style` component or a
+# `style_mask` naming ascii (a prefab override's too), its own
+# `--style ascii`, or a look the package ships (`--look ascii_noir`,
+# `--look matrix`: `golden_lists::arg_uses`), so a build without the
+# package skips it.
+#
+# Their scenes mask pencil and ASCII entities apart on the props benches,
+# with the YBot, so the list runs only in a build with all three.
+#
+#   cargo run --bin flint -- goldens packages/ascii/goldens/ascii-with-pencil-rig.goldens.toml
+
+[suite]
+name = "ascii-with-pencil-rig"
+package = "ascii"
+with = ["pencil", "rig"]
+root = "../../.."
+width = 640
+height = 360
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# The entity style mask (#263) the per-entity styles read: one hue a style
+[[case]]
+name = "style-mask"
+scene = "tests/fixtures/scenes/stylize_props.scene.toml"
+args = ["--no-grid", "--debug-mode", "style"]
+
+# Under MSAA 4 the mask is drawn 4x against the scene's samples and
+# resolved, any styled sample winning (#306), so thin edges keep their ids
+[[case]]
+name = "style-mask-msaa4"
+scene = "tests/fixtures/scenes/stylize_props.scene.toml"
+args = ["--no-grid", "--debug-mode", "style", "--msaa", "4"]
+
+# Two styles in one frame, as the mixed bench authors them: the barrel and
+# YBot in glyphs, the cask and crate sketched, the tag on the crate plain.
+# Each style leaves the other's pixels alone. The one props case that moves
+# with both ASCII and pencil, on purpose (#386)
+[[case]]
+name = "styles-mixed"
+scene = "tests/fixtures/scenes/stylize_props.scene.toml"
+args = ["--no-grid"]
+
+# Each pixel one style's (#384): whole-frame ASCII leaves the pencil cask,
+# crate and lid sketched (pencil draws them from the scene, not from the
+# glyphs); the tag, opted out of pencil, is ASCII's
+[[case]]
+name = "ascii-full-yields-to-pencil"
+scene = "tests/fixtures/scenes/stylize_props.scene.toml"
+args = ["--no-grid", "--style", "ascii"]
+
+# The same cut snapped to the glyph cells (#534): under `silhouette = "cell"`
+# each cell along the pencil cask and crate is all glyph, or all pencil and
+# plain scene, never a glyph cut through
+[[case]]
+name = "ascii-cell-yields-to-pencil"
+scene = "tests/fixtures/scenes/stylize_props.scene.toml"
+args = ["--no-grid", "--style", "ascii:silhouette=cell"]

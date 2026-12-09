@@ -2,11 +2,54 @@
 
 > **Package:** `animation`, a standard package: every game has it, with the `animator` component and the `animation` and `tween` script modules, unless its `[packages]` writes `animation = false`. The `rig` package, standard too and requiring it, has `skeleton`, `ik_two_bone` and `bone_probe`: skeletons, node clips, layers, IK and the model previewer (`rig = false` leaves them out, as a 2D game does). Sprite-sheet clips are the `flipbook` package's, which requires it as well ([2D Sprites](sprites-2d.md), [Packages](packages.md)).
 
+Animation moves things over time: a door that swings from a clip written in TOML, a character that walks from a glTF rig, a light a script fades. You want it for anything that should play back the same way every time, rather than be pushed around by physics or by a script each frame.
+
 Flint's animation system provides two tiers of animation: **property tweens** for simple transform animations defined in TOML, through the `animation` package's `flint-animation` crate, and **skeletal animation** for character rigs imported from glTF files with GPU vertex skinning, through the `rig` package's `flint-rig`. Both play on one clock: the rig's skeletal and node clips are clip kinds on the core's seam, run after property clips and sequences each frame.
+
+| On this page | |
+|---|---|
+| [One clock, one frame](#one-clock-one-frame) | What runs in what order each frame |
+| [Tier 1: Property Animation](#tier-1-property-animation) | `.anim.toml` clips, tracks, events, attaching one |
+| [Tier 2: Skeletal Animation](#tier-2-skeletal-animation) | glTF rigs, [crossfades](#crossfade-blending), [layers](#animation-layers), [sequences](#sequences) |
+| [Two-Bone IK](#two-bone-ik) | Pinning a two-segment chain to a target |
+| [Animator Schema](#animator-schema) | Every field of the `animator` component |
+| [Architecture](#architecture) | The types behind it |
+| [Scripting Integration](#scripting-integration) | The script functions and callbacks |
+
+## One clock, one frame
+
+Every clip, whatever it drives, is advanced by the same `animator` rules on the same clock, at fixed places in the frame. The `animation` package listens at three of the player's [stages](../architecture/frame.md#the-stages-of-tick):
+
+```mermaid
+flowchart TB
+    tw{{"Tweens stage"}} --> t1["field tweens move on<br/>(a script's tween calls)"]
+    t1 -. "later in the frame, after the frame's sound" .-> an{{"Animate stage"}}
+    an --> p["property clips<br/>(.anim.toml)"]
+    p --> s["sequences<br/>write animator fields"]
+    s --> k1["skeletal clips<br/>(rig)"]
+    k1 --> k2["cutout clips<br/>(rig-2d)"]
+    k2 --> k3["node clips<br/>(rig)"]
+    k3 --> k4["flipbook clips<br/>(flipbook)"]
+    k4 --> sc["scripts hear on_animation_event,<br/>then on_animation_end,<br/>then on_sequence_cue"]
+    sc --> po{{"Pose stage"}}
+    po --> up["bone matrices go to the GPU"]
+    up --> pr["bone probes, then two-bone IK<br/>(rig)"]
+    class tw,an,po kernel
+    class t1,p,s,k1,k2,k3,k4,sc,pr pkg
+    class up gpu
+```
+
+<p class="diagram-key"><span class="kernel">a stage of the frame</span><span class="pkg">a package's work</span><span class="gpu">GPU work</span></p>
+
+- **Tweens.** A script's `tween(entity, path, target, seconds)` eases one component field. Field tweens move on here, and stop while a game state pauses scripts.
+- **Animate.** Property clips step first, then sequences, so what a sequence writes to an `animator` is seen the same frame by the clip kinds that follow. A clip kind is what another package plays on this clock. Each runs at a fixed slot whatever order the packages were registered in: the rig's skeletal clips, `rig-2d`'s cutout clips, the rig's node clips, then the flipbook's sprite-sheet clips. Scripts then hear the frame's clip events, the one-shots that ended and the sequence cues, in that order. A game state that pauses the `animation` policy skips this stage.
+- **Pose.** The bone matrices the kinds computed go to the GPU, then the rig publishes [bone probes](#two-bone-ik) and solves two-bone IK. That makes IK the last writer of transforms the renderer sees.
+
+A game without `rig` or `flipbook` has no such kind and the rest runs unchanged. A capture such as `flint render` runs neither `Animate` nor `Pose`: it poses the scene at the time `--anim-time` names ([A capture is the same frame](../architecture/frame.md#a-capture-is-the-same-frame)).
 
 ## Tier 1: Property Animation
 
-Property animations are the simplest form --- animate any transform property (position, rotation, scale) or custom float field over time using keyframes. No 3D modeling tool required; clips are defined entirely in TOML.
+Property animations are the simplest form --- animate any transform property (position, rotation, scale) or any component field, in its own type, over time using keyframes. No 3D modeling tool required; clips are defined entirely in TOML.
 
 ### Animation Clips
 
@@ -42,7 +85,7 @@ event_name = "door_creak"
 |------|----------|
 | **Step** | Jumps instantly to the next keyframe value |
 | **Linear** | Linearly interpolates between keyframes |
-| **CubicSpline** | Smooth interpolation with in/out tangents (matches glTF spec) |
+| **CubicSpline** | Smooth interpolation with in/out tangents (matches glTF spec); a key without tangents is flat there, so it eases in and out |
 
 ### Track Targets
 
@@ -53,11 +96,41 @@ Each track animates a specific property:
 | `Position` | Entity position `[x, y, z]` |
 | `Rotation` | Entity rotation in euler degrees `[x, y, z]` |
 | `Scale` | Entity scale `[x, y, z]` |
-| `CustomFloat` | Any numeric component field (specify `component` and `field`) |
+| `CustomFloat` | Any numeric component field (specify `component` and `field`); keys are numbers, or `[v, 0, 0]` as older files wrote them |
+| `Field` | Any component field in its own type (specify `component`, `field` and `kind`) |
+
+A `Field` track writes the field as the type its `kind` names: `float`, `vec2`, `vec3` and `vec4` blend between keys, while `int`, `bool` and `string` step, holding each key until the next whatever the track's interpolation, since none has a value half way between two keys. So a cutout character's draw order and its attachment swaps are clips too:
+
+```toml
+# animations/grab.anim.toml: the hand comes to the front, then closes
+name = "grab"
+duration = 1.5
+
+[[tracks]]
+target = { type = "Field", component = "sprite", field = "layer", kind = "int" }
+keyframes = [{ time = 0.0, value = 1 }, { time = 0.5, value = 4 }]
+
+[[tracks]]
+target = { type = "Field", component = "sprite", field = "texture", kind = "string" }
+keyframes = [{ time = 0.0, value = "hand_open.png" }, { time = 1.0, value = "hand_fist.png" }]
+```
+
+A key whose value isn't its track's type fails the clip's load, naming the key. Property, node and skeletal clips all sample through one keyframe track in the core (`flint_animation::track`), so a quaternion slerps and a cubic key reads its tangents the same way wherever the clip came from.
 
 ### Animation Events
 
-Clips can fire game events at specific times --- useful for triggering sounds (footstep at a specific frame), spawning particles, or notifying scripts. Events fire once per loop cycle.
+A clip's `[[events]]` name moments in it --- a door's creak, a footstep, the frame to spawn a puff of dust. When a playing clip passes one, the entity's script hears `on_animation_event(clip, event)`:
+
+```rust
+// scripts/door.rhai
+fn on_animation_event(clip, event) {
+    if event == "door_creak" {
+        play_sound("creak");
+    }
+}
+```
+
+Each event is heard once a pass, on the frame the clip reaches its time: a looping clip says it once a loop (the one at `0.0` as each loop starts, one just before the seam on the frame that wraps), a one-shot says one at its very end before `on_animation_end`, a clip played backwards (negative `speed`) passes its events in reverse, and a paused clip says nothing. A step long enough to pass several events says them in the order it met them. A [flipbook](sprites-2d.md#frame-events) frame can carry an `event` too, heard through the same callback.
 
 ### Attaching an Animation
 
@@ -87,31 +160,27 @@ For characters and complex articulated meshes, skeletal animation imports bone h
 
 ### Pipeline
 
+```mermaid
+flowchart TB
+    glb["a glTF file (.glb)<br/>skin: joint hierarchy, inverse bind matrices<br/>mesh: positions, normals, UVs, joint indices and weights<br/>animations: translation, rotation and scale channels per joint"]
+    glb --> imp["flint-import<br/>extracts the skeleton, the clips, the skinned vertices"]
+    imp --> ev["flint-rig, each frame<br/>samples the clips into local joint poses"]
+    ev --> mat["walks the bone hierarchy,<br/>multiplies by the inverse bind matrices"]
+    mat --> buf["bone matrices, in a storage buffer<br/>each entity owns"]
+    buf --> vs["the skinned vertex shader<br/>moves each vertex by its weighted bones"]
+    class glb file
+    class imp kernel
+    class ev,mat pkg
+    class buf,vs gpu
 ```
-glTF file (.glb)
-  ├── Skin: joint hierarchy + inverse bind matrices
-  ├── Mesh: positions, normals, UVs, joint_indices, joint_weights
-  └── Animations: per-joint translation/rotation/scale channels
-         │
-         ▼
-  ┌──────────────────────┐
-  │   flint-import        │  Extract skeleton, clips, skinned vertices
-  └──────────┬───────────┘
-             │
-  ┌──────────▼───────────┐
-  │   flint-rig           │  Evaluate keyframes → bone matrices each frame
-  └──────────┬───────────┘
-             │
-  ┌──────────▼───────────┐
-  │   flint-render        │  Upload bone matrices → vertex shader skinning
-  └──────────────────────┘
-```
+
+<p class="diagram-key"><span class="file">a file</span><span class="kernel">the kernel</span><span class="pkg">the rig package</span><span class="gpu">GPU work</span></p>
 
 ### How It Works
 
 1. **Import** --- `flint-import` extracts the skeleton (joint hierarchy, inverse bind matrices) and animation clips (per-joint keyframe channels) from glTF files
 2. **Evaluate** --- each frame, `flint-rig` samples the current clip time to produce local joint poses, walks the bone hierarchy to compute global transforms, and multiplies by inverse bind matrices to get final bone matrices
-3. **Render** --- bone matrices are uploaded to a per-entity GPU storage buffer. The skinned vertex shader transforms each vertex by its weighted bone influences. Because each entity owns its buffer, two entities instancing the same skinned asset animate independently: a crowd of the same model no longer shows whichever skeleton uploaded last.
+3. **Render** --- bone matrices are uploaded to a per-entity GPU storage buffer by the rig's own render half (a game with `rig = false` links no skinned pipeline). The skinned vertex shader transforms each vertex by its weighted bone influences. Because each entity owns its buffer, two entities instancing the same skinned asset animate independently: a crowd of the same model no longer shows whichever skeleton uploaded last.
 
 The importer handles all three glTF interpolation modes. `CUBICSPLINE` samplers store three outputs per timestamp (`in_tangent`, `value`, `out_tangent`) and are consumed as triples; a sampler with fewer than `3 x timestamps` outputs warns and degrades to `LINEAR`. Rotation tracks are also made hemisphere-continuous at clip load: Blender exports adjacent keys as `q` then `-q` on large joint rotations, and the Hermite curve between them would collapse through zero and snap the joint. Such keys (value and both tangents) are negated so the curve stays on one side of the sphere.
 
@@ -196,6 +265,19 @@ layers = [
 | `fade_target` | f32 | --- | Weight to ramp toward (see the fade section below) |
 | `fade_duration` | f32 | 0.0 | Seconds for the ramp; the engine zeroes it when the ramp lands |
 
+A skinned entity's pose is rebuilt in this order every frame:
+
+```mermaid
+flowchart LR
+    rest["the rest pose"] --> base["the base clip<br/>writes the joints it keys"]
+    base --> fade["a crossfade, if one runs,<br/>blends toward blend_target"]
+    fade --> lay["each layer, in array order<br/>keyed joints inside its mask"]
+    lay --> mats["bone matrices"]
+    class rest,base,fade,lay,mats pkg
+```
+
+Starting from rest each frame is what makes a joint the clip doesn't key read as rest, not as whatever the last clip left there.
+
 Layer indices run from `0` to `254`; the script API silently ignores anything at `255` or above (layer IDs travel as a byte in runtime bookkeeping).
 
 **Additive** layers contribute each keyed joint's *delta from rest*, scaled
@@ -262,7 +344,7 @@ seconds, easing)`: `"linear"`, `"smooth"`, `"ease_in"`, `"ease_out"` or
 `"ease_in_out"`, the engine's one set of easings, #734). The engine owns the weight
 while the ramp runs: it writes the ramped value back to `layers[i].weight`
 every frame and zeroes `fade_duration` when it arrives, so the next
-`sync_from_world` doesn't re-arm it — the same contract as `blend_target`. Any
+frame doesn't re-arm it — the same contract as `blend_target`. Any
 plain `set_anim_layer_weight` cancels a ramp in flight. The previewer's Layers
 row shows `→ target (seconds left)` while a fade runs.
 
@@ -460,7 +542,26 @@ The `animator` component controls playback for every kind of clip, and each
 kind follows it by the same rules: a property clip, a node clip and a skinned
 clip all cut to a new `clip`, pause and resume on `playing`, replay a finished
 one-shot and keep an `autoplay` going. (`blend_target` and `layers` are
-composed only on skinned models.)
+composed only on skinned models and cutout rigs; a flipbook cuts to a
+`blend_target`.)
+
+An entity plays one clip at a time, on one clock, and what the entity is
+decides the kind that plays it: a skeletal clip on a skinned model, a cutout
+clip on a `cutout` root, a node clip on a model with named nodes, a flipbook on
+a `sprite`, and a property clip on any entity where none of those knows the
+name. Playing a clip of another kind takes the clock over: a sprite that
+leaves its flipbook for a property clip holds its frame until it comes back,
+and the flipbook then starts again.
+
+Two things an animator can ask for and not get are said once, in the log and
+the read reports:
+
+- `shared-clip`: two kinds know the clip on that entity (a flipbook and a
+  property clip of one name on a sprite). The report names the one that plays;
+  rename the other.
+- `layers-not-composed`: `layers` (or `layer_clip`) is written where the clip
+  playing is a kind that composes none (a property, node or flipbook clip). The
+  clip plays alone.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -479,17 +580,17 @@ composed only on skinned models.)
 
 ## Architecture
 
-- **AnimationPlayer** --- clip registry and per-entity playback state for property tweens
-- **AnimationSync** --- bridges ECS `animator` components to property animation playback, auto-discovers new entities each frame
-- **SkeletalSync** (`flint-rig`) --- bridges ECS to skeletal animation, manages per-entity skeleton state and bone matrix computation
-- **SkeletalKind** and **NodeKind** (`flint-rig`) --- the rig's clip kinds: a package registers a kind on the core's `ClipKinds` point, and each runs at its slot (skeletal, node, then the flipbook's); the skeletal kind's pose publishes bone probes and solves IK
-- **AnimationSystem** --- top-level `RuntimeSystem` implementation that ticks property clips, sequences and every registered kind
+- **AnimationSystem** --- top-level `RuntimeSystem` implementation: it holds one playback state an `animator` entity, runs the animator's rules on it, and ticks property clips, sequences and every registered kind
+- **ClipKind** --- what samples a kind of clip and writes it. A kind says which clips it plays on an entity (`duration_of`) and steps the states the core hands it (`advance`); it holds no clock of its own
+- **PropertyKind** --- the core's own kind, property clips
+- **SkeletalKind** and **NodeKind** (`flint-rig`) --- the rig's clip kinds: a package registers a kind on the core's `ClipKinds` point, and each runs at its slot (skeletal, `rig-2d`'s cutout, node, then the flipbook's); the skeletal kind's pose publishes bone probes and solves IK
+- **SkeletalSync** (`flint-rig`) --- the skeletal clips and each entity's skeleton: sampling, crossfades, layers and bone matrices
 
 Animation runs in `update()` (variable-rate), not at the fixed physics rate, because smooth interpolation benefits from matching the rendering frame rate rather than the physics tick rate.
 
 ## Scripting Integration
 
-Animations can be controlled from [Rhai scripts](scripting.md) by writing directly to the `animator` component. The `AnimationSync` system picks up changes on the next frame:
+Animations can be controlled from [Rhai scripts](scripting.md) by writing directly to the `animator` component. The animation system picks up changes on the next frame:
 
 | Function | Description |
 |----------|-------------|
@@ -506,6 +607,7 @@ Animations can be controlled from [Rhai scripts](scripting.md) by writing direct
 | `clear_anim_layer(entity_id, index)` | Leave an inactive slot |
 | `play_sequence(entity_id, name)` / `stop_sequence(entity_id)` | Drive the animator from a `*.sequence.toml` |
 | `on_sequence_cue(sequence, cue)` | Callback: a sequence passed a `cue` event |
+| `on_animation_event(clip, event)` | Callback: a playing clip passed one of its `events` (or a flipbook frame's `event`) |
 
 ```rust
 // In a Rhai script:

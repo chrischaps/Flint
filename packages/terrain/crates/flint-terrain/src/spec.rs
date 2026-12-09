@@ -1,6 +1,5 @@
 //! Terrain spec format — `.terrain.toml` parsing and serialization
 
-use crate::grass_config::GrassConfig;
 use flint_core::vfs;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -21,8 +20,237 @@ pub struct TerrainSpec {
     pub splat_rules: Vec<SplatRule>,
     #[serde(default)]
     pub splat: SplatConfig,
+    /// `[grass]`: the grass package's table (#1863), carried as written.
+    /// The terrain reads none of it: the grass package's `[with.terrain]`
+    /// part grows the terrain's grass from it, and `flint check` holds its
+    /// keys to the `grass.*` fields that part adds to the terrain's schema.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass: Option<toml::Table>,
+    /// What grows on the ground (#1825): trees and rocks placed by the
+    /// splat rules' height and slope tests and by layer, spawned as the
+    /// terrain's children at its bind ([`crate::scatter`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scatter: Vec<ScatterRule>,
+}
+
+/// One `[[scatter]]` rule (#1825): a model (or a few, weighted) placed over
+/// the terrain where its height, slope and layer allow, no two closer than
+/// `spacing`. Its `name` and the terrain's seed decide every placement, so
+/// a scene places the same trees every load and an edit to one rule moves
+/// no other rule's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScatterRule {
+    /// The rule's name: its seed, and its placements' names
+    /// (`<terrain>__<name>_<column>_<row>`).
+    pub name: String,
+    /// The model each placement draws: a bare name (`pine`) as a
+    /// `model.asset`, or a file from the recipe's folder
+    /// (`../models/pine.glb`; [`crate::scatter::MODEL_LOOKUP`], #1880).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Several models, each a name or `{ asset, weight }`, picked by weight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ScatterModel>,
+    /// Placements a square metre where every test passes in full (a
+    /// fading test thins it); capped by what `spacing` lets fit.
+    #[serde(default = "default_density")]
+    pub density: f32,
+    /// No two placements of the rule closer than this, in metres.
+    #[serde(default = "default_spacing")]
+    pub spacing: f32,
+    /// The height band, normalized as a splat rule's (0 the lowest texel,
+    /// 1 the summit).
     #[serde(default)]
-    pub grass: Option<GrassConfig>,
+    pub height_min: f32,
+    #[serde(default = "default_1f32")]
+    pub height_max: f32,
+    /// How much of the band, from each end that isn't 0 or 1, the density
+    /// fades over: 0.1 (a splat rule's edge) gives a sharp treeline, 0.5 a
+    /// forest that thins all the way up.
+    #[serde(default = "default_height_fade")]
+    pub height_fade: f32,
+    /// Slope limits, rise over run, fading as a splat rule's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_min: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_max: Option<f32>,
+    /// The splat layer (0 to 3) the ground must be painted, at least
+    /// `layer_min` of its weight. Unset: any layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u8>,
+    #[serde(default = "default_layer_min")]
+    pub layer_min: f32,
+    /// Noise over the density (clumps and glades), as a splat rule's.
+    #[serde(default)]
+    pub noise_amount: f32,
+    #[serde(default = "default_4f32")]
+    pub noise_scale: f32,
+    /// The uniform scale, picked between the two.
+    #[serde(default = "default_scale")]
+    pub scale: [f32; 2],
+    /// Turned about Y by up to this many degrees (360: any way).
+    #[serde(default = "default_yaw")]
+    pub yaw: f32,
+    /// Sunk into the ground this many metres, so a trunk on a slope shows
+    /// no gap under its downhill side.
+    #[serde(default)]
+    pub sink: f32,
+    /// A static collider on each placement: `{ radius, height }` (a
+    /// capsule standing on the ground, in the model's metres, scaled with
+    /// it), or `false` (the default) for none.
+    #[serde(default)]
+    pub collider: ScatterCollider,
+    /// At most this many placements: the rest are left out (a terrain
+    /// places at most [`crate::scatter::SCATTER_LIMIT`], warned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+    /// Past a distance each placement draws as its impostor (#1892): a
+    /// card baked from the model, all of a kind in one draw. `None`: a mesh
+    /// at every distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impostor: Option<ScatterImpostor>,
+}
+
+/// A scatter rule's `impostor` (#1892): `{ distance, fade, mesh }`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScatterImpostor {
+    /// Metres from the camera to a tree's origin where its card starts to
+    /// take over from its mesh (times the renderer's draw-distance scale).
+    #[serde(default = "default_impostor_distance")]
+    pub distance: f32,
+    /// Metres over which the two trade pixels (a dither), so neither pops:
+    /// past `distance + fade` the tree is its card alone.
+    #[serde(default = "default_impostor_fade")]
+    pub fade: f32,
+    /// `false`: the trees are only ever cards, with no entity, mesh or
+    /// collider: a forest on far hillsides no one reaches, which a terrain
+    /// places up to [`crate::scatter::IMPOSTOR_LIMIT`] of, past
+    /// [`crate::scatter::SCATTER_LIMIT`]'s count.
+    #[serde(default = "default_true")]
+    pub mesh: bool,
+    /// Past this many metres from the camera the cards thin out (#1892,
+    /// grass's rule): a tree is kept while its rank is under `thin /
+    /// distance`, shrinking away as it goes, and the ones left widen (up to
+    /// 1.5 times) to cover the ground they did. 0, the default: never.
+    #[serde(default)]
+    pub thin: f32,
+}
+
+impl Default for ScatterImpostor {
+    fn default() -> Self {
+        Self {
+            distance: default_impostor_distance(),
+            fade: default_impostor_fade(),
+            mesh: true,
+            thin: 0.0,
+        }
+    }
+}
+
+fn default_impostor_distance() -> f32 {
+    250.0
+}
+
+fn default_impostor_fade() -> f32 {
+    40.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl ScatterRule {
+    /// Whether its placements are spawned as entities: not when they are
+    /// only cards (`impostor.mesh = false`).
+    pub fn spawns(&self) -> bool {
+        self.impostor.is_none_or(|i| i.mesh)
+    }
+}
+
+/// One of a scatter rule's `models`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScatterModel {
+    /// `"pine"`: weight 1.
+    Name(String),
+    /// `{ asset = "pine_tall", weight = 2 }`.
+    Weighted {
+        asset: String,
+        #[serde(default = "default_1f32")]
+        weight: f32,
+    },
+}
+
+impl ScatterModel {
+    pub fn asset(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Weighted { asset, .. } => asset,
+        }
+    }
+    pub fn weight(&self) -> f32 {
+        match self {
+            Self::Name(_) => 1.0,
+            Self::Weighted { weight, .. } => *weight,
+        }
+    }
+}
+
+/// A scatter rule's `collider`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ScatterCollider {
+    /// `false` (or `true`, which needs a size and so is refused).
+    Switch(bool),
+    /// `{ radius = 0.3, height = 6 }`: a capsule from the ground up.
+    Capsule { radius: f32, height: f32 },
+}
+
+impl Default for ScatterCollider {
+    fn default() -> Self {
+        Self::Switch(false)
+    }
+}
+
+impl ScatterCollider {
+    /// The capsule's radius and height, when the rule has one.
+    pub fn capsule(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Capsule { radius, height } => Some((radius, height)),
+            Self::Switch(_) => None,
+        }
+    }
+}
+
+impl ScatterRule {
+    /// Every model the rule draws, with its weight: `model`, then `models`.
+    pub fn choices(&self) -> Vec<(&str, f32)> {
+        self.model
+            .iter()
+            .map(|m| (m.as_str(), 1.0))
+            .chain(self.models.iter().map(|m| (m.asset(), m.weight())))
+            .filter(|(_, w)| *w > 0.0)
+            .collect()
+    }
+}
+
+fn default_density() -> f32 {
+    0.01
+}
+fn default_spacing() -> f32 {
+    2.0
+}
+fn default_height_fade() -> f32 {
+    0.1
+}
+fn default_layer_min() -> f32 {
+    0.5
+}
+fn default_scale() -> [f32; 2] {
+    [1.0, 1.0]
+}
+fn default_yaw() -> f32 {
+    360.0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +308,20 @@ pub struct GeometryConfig {
     pub resolution: u32,
     #[serde(default = "default_64u")]
     pub chunk_resolution: u32,
+    /// A range cut in tiles (#1888): the recipe is baked whole, `width` by
+    /// `depth` at `resolution`, then cut `tiles` x `tiles`, each a terrain
+    /// of its own that names its place (`tile = [column, row]`). Tiles
+    /// share their edge's samples, so `resolution - 1` must divide by it.
+    /// Unset: one terrain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tiles: Option<u32>,
+}
+
+impl GeometryConfig {
+    /// The tiles a side the range is cut in: 1 for a recipe of one terrain.
+    pub fn tiles(&self) -> u32 {
+        self.tiles.unwrap_or(1).max(1)
+    }
 }
 
 impl Default for GeometryConfig {
@@ -90,6 +332,7 @@ impl Default for GeometryConfig {
             height_scale: 50.0,
             resolution: 256,
             chunk_resolution: 64,
+            tiles: None,
         }
     }
 }
@@ -145,11 +388,23 @@ pub struct TextureLayers {
     pub layer3: Option<TextureLayer>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TextureLayer {
     pub path: String,
     #[serde(default)]
     pub label: String,
+    /// The layer's tangent-space normal map (#1823), from the spec's
+    /// folder: green up (OpenGL's, glTF's), sampled linear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal: Option<String>,
+    /// The layer's own roughness (#1823); unset, `[textures] roughness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<f32>,
+    /// Sample the layer from all three world axes (#1823), so it doesn't
+    /// stretch on a cliff; unset or false, from above only. An `Option`
+    /// so a written `false` is read back, not reported unread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triplanar: Option<bool>,
 }
 
 /// A procedural height generation layer
@@ -672,6 +927,7 @@ impl TerrainSpec {
                 }
             }
         }
+        scatter_issues(&spec.scatter, &mut issues);
         Ok((spec, issues))
     }
 
@@ -706,37 +962,202 @@ impl TerrainSpec {
             splat_rules: Vec::new(),
             splat: SplatConfig::default(),
             grass: None,
+            scatter: Vec::new(),
         }
+    }
+
+    /// The four layers' tables, `None` where the spec has none.
+    pub fn layers(&self) -> [Option<&TextureLayer>; 4] {
+        let l = &self.textures.layers;
+        [
+            l.layer0.as_ref(),
+            l.layer1.as_ref(),
+            l.layer2.as_ref(),
+            l.layer3.as_ref(),
+        ]
     }
 
     /// Get layer texture paths as a 4-element array.
     pub fn layer_paths(&self) -> [String; 4] {
-        [
-            self.textures
-                .layers
-                .layer0
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer1
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer2
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-            self.textures
-                .layers
-                .layer3
-                .as_ref()
-                .map(|l| l.path.clone())
-                .unwrap_or_default(),
-        ]
+        self.layers()
+            .map(|l| l.map(|l| l.path.clone()).unwrap_or_default())
+    }
+
+    /// Each layer's surface past its colour (#1823): its normal map's path
+    /// as the spec writes it (from the spec's folder), its roughness and
+    /// whether it is triplanar.
+    pub fn layer_surfaces(&self) -> [crate::terrain::LayerSurface; 4] {
+        self.layers().map(|l| {
+            l.map(|l| crate::terrain::LayerSurface {
+                normal: l.normal.clone().unwrap_or_default(),
+                roughness: l.roughness,
+                triplanar: l.triplanar.unwrap_or(false),
+            })
+            .unwrap_or_default()
+        })
+    }
+}
+
+/// Over 0, and so not NaN.
+fn over_zero(v: f32) -> bool {
+    v > 0.0
+}
+
+/// What in the scatter rules parses but places nothing, or places it
+/// wrong (#1825): a rule with no model, a name two rules share (their
+/// placements' names would clash), a layer past the four, empty bands.
+fn scatter_issues(rules: &[ScatterRule], issues: &mut Vec<SpecIssue>) {
+    let mut push = |i: usize, key: &str, message: String| {
+        issues.push(SpecIssue {
+            path: format!("scatter[{i}].{key}"),
+            message,
+        })
+    };
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.name.is_empty() {
+            push(
+                i,
+                "name",
+                "a scatter rule needs a name: it seeds and names what it places".into(),
+            );
+        } else if rules[..i].iter().any(|r| r.name == rule.name) {
+            push(
+                i,
+                "name",
+                format!(
+                    "another scatter rule is named \"{}\"; their placements would share names",
+                    rule.name
+                ),
+            );
+        }
+        if rule.choices().is_empty() {
+            push(
+                i,
+                "model",
+                "the rule names no model (`model` or `models`); it places nothing".into(),
+            );
+        }
+        if let Some(imp) = rule.impostor {
+            if imp.mesh && !over_zero(imp.distance) {
+                push(
+                    i,
+                    "impostor.distance",
+                    format!(
+                        "impostor distance {} is not over 0; give it the metres where its card takes over, or `mesh = false` for cards alone",
+                        imp.distance
+                    ),
+                );
+            }
+            if imp.mesh && (imp.fade < 0.0 || imp.fade.is_nan()) {
+                push(
+                    i,
+                    "impostor.fade",
+                    format!("impostor fade {} is under 0", imp.fade),
+                );
+            }
+            if imp.thin < 0.0 {
+                push(
+                    i,
+                    "impostor.thin",
+                    format!("impostor thin {} is under 0", imp.thin),
+                );
+            } else if imp.mesh && imp.thin > 0.0 && imp.thin < imp.distance + imp.fade.max(0.0) {
+                push(
+                    i,
+                    "impostor.thin",
+                    format!(
+                        "impostor thin {} starts before the cards have taken over (distance + fade = {}): trees near the handover would thin",
+                        imp.thin,
+                        imp.distance + imp.fade.max(0.0)
+                    ),
+                );
+            }
+            if !imp.mesh && rule.collider.capsule().is_some() {
+                push(
+                    i,
+                    "collider",
+                    "a rule whose trees are only cards (`impostor.mesh = false`) spawns no entity, so no collider".into(),
+                );
+            }
+        }
+        if !over_zero(rule.spacing) {
+            push(
+                i,
+                "spacing",
+                format!(
+                    "spacing {} is not over 0; the rule places nothing",
+                    rule.spacing
+                ),
+            );
+        }
+        if !over_zero(rule.density) {
+            push(
+                i,
+                "density",
+                format!(
+                    "density {} is not over 0; the rule places nothing",
+                    rule.density
+                ),
+            );
+        }
+        if rule.height_min > rule.height_max {
+            push(
+                i,
+                "height_min",
+                format!(
+                    "height_min {} is over height_max {}; the rule places nothing",
+                    rule.height_min, rule.height_max
+                ),
+            );
+        }
+        if let (Some(lo), Some(hi)) = (rule.slope_min, rule.slope_max) {
+            if lo >= hi {
+                push(
+                    i,
+                    "slope_min",
+                    format!("slope_min {lo} is not under slope_max {hi}; the rule places nothing"),
+                );
+            }
+        }
+        if let Some(layer) = rule.layer.filter(|&l| l > 3) {
+            push(
+                i,
+                "layer",
+                format!(
+                    "layer {layer} is past the splat map's four (0 to 3); the rule places nothing"
+                ),
+            );
+        }
+        if rule.scale[0] > rule.scale[1] || !over_zero(rule.scale[0]) {
+            push(
+                i,
+                "scale",
+                format!(
+                    "scale [{}, {}] is no range of sizes over 0 (the smaller first)",
+                    rule.scale[0], rule.scale[1]
+                ),
+            );
+        }
+        match rule.collider {
+            ScatterCollider::Switch(true) => push(
+                i,
+                "collider",
+                "`collider = true` has no size: write `{ radius = .., height = .. }`, or `false`"
+                    .into(),
+            ),
+            ScatterCollider::Capsule { radius, height }
+                if !(over_zero(radius) && over_zero(height)) =>
+            {
+                push(
+                    i,
+                    "collider",
+                    format!(
+                    "a collider of radius {radius} and height {height} is no capsule; none is made"
+                ),
+                )
+            }
+            _ => {}
+        }
     }
 }
 
@@ -949,21 +1370,24 @@ iterations = 5
     #[test]
     #[allow(clippy::disallowed_methods)] // a test walking the checkout's fixtures
     fn the_fixtures_have_nothing_unread() {
-        let dir =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../tests/fixtures/scenes/terrain");
-        let mut seen = 0;
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.to_string_lossy().ends_with(".terrain.toml") {
-                let (_, issues) = TerrainSpec::from_file_checked(&path).unwrap();
-                assert!(issues.is_empty(), "{}: {issues:?}", path.display());
-                seen += 1;
+        // The fixtures, and the package's goldens' (#1825: the forest's
+        // `[[scatter]]`)
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (dir, at_least) in [
+            (root.join("../../../../tests/fixtures/scenes/terrain"), 1),
+            (root.join("../../goldens/scenes"), 1),
+        ] {
+            let mut seen = 0;
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.to_string_lossy().ends_with(".terrain.toml") {
+                    let (_, issues) = TerrainSpec::from_file_checked(&path).unwrap();
+                    assert!(issues.is_empty(), "{}: {issues:?}", path.display());
+                    seen += 1;
+                }
             }
+            assert!(seen >= at_least, "no .terrain.toml in {}", dir.display());
         }
-        assert!(
-            seen > 0,
-            "no .terrain.toml in tests/fixtures/scenes/terrain/"
-        );
     }
 
     #[test]
@@ -1089,15 +1513,22 @@ density_source = "splat"
 density_layer = 0
 density_threshold = 0.15
 "#;
-        let spec: TerrainSpec = toml::from_str(toml_str).unwrap();
-        let grass = spec.grass.expect("grass section should be present");
-        assert!(grass.enabled);
-        assert_eq!(grass.density, 12.0);
-        assert_eq!(grass.max_distance, 100.0);
-        assert_eq!(grass.blade_height, 0.6);
-        assert_eq!(grass.wind_strength, 0.2);
-        assert_eq!(grass.density_layer, 0);
-        assert_eq!(grass.density_threshold, 0.15);
+        let (spec, issues) = TerrainSpec::parse_checked(toml_str).unwrap();
+        // The grass package's table, kept as written and read by nothing
+        // here (#1863): no key of it is the terrain's to call unread
+        assert!(issues.is_empty(), "{issues:?}");
+        let grass = spec.grass.clone().expect("grass section should be present");
+        assert_eq!(grass.len(), 8);
+        assert_eq!(grass["enabled"].as_bool(), Some(true));
+        assert_eq!(
+            flint_core::toml_util::toml_f64(&grass["density"]),
+            Some(12.0)
+        );
+        assert_eq!(grass["density_source"].as_str(), Some("splat"));
+        // And written back as it was, not filled with every default
+        let back = toml::to_string(&spec).unwrap();
+        let again: TerrainSpec = toml::from_str(&back).unwrap();
+        assert_eq!(again.grass.as_ref(), Some(&grass));
     }
 
     #[test]

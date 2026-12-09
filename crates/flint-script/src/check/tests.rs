@@ -182,6 +182,49 @@ fn imports_are_followed_and_their_functions_checked() {
     assert!(!told.iter().any(|t| t.contains("unknown-callback")));
 }
 
+/// #2018: a literal passed where a declared function takes a style or a
+/// look is named, with its function; a variable, a blank look and another
+/// string argument are not.
+#[test]
+fn styles_and_looks_named_by_literals_are_listed() {
+    let dir = std::env::temp_dir().join(format!("flint-check-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("styled.rhai");
+    std::fs::write(
+        &file,
+        "fn on_init() {\n    \
+         let e = self_entity();\n    \
+         set_entity_style(e, \"ascii\");\n    \
+         set_post_style(\" pencil \", true);\n    \
+         set_post_style_param(\"invert\", \"strength\", 0.5);\n    \
+         set_look(\"graphite\");\n    \
+         set_look(\"matrix\", 2.0);\n    \
+         set_look(\"\");\n    \
+         let s = \"kuwahara\";\n    \
+         set_entity_style(e, s);\n    \
+         set_style_param(e, \"cell\", 8);\n}\n",
+    )
+    .unwrap();
+    let checked = checker().check(vec![ScriptFile::found(file)]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let names: Vec<(NameKind, &str, &str)> = checked
+        .names
+        .values()
+        .flatten()
+        .map(|n| (n.kind, n.name.as_str(), n.function.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (NameKind::Style, "ascii", "set_entity_style"),
+            (NameKind::Style, "invert", "set_post_style_param"),
+            (NameKind::Style, "pencil", "set_post_style"),
+            (NameKind::Look, "graphite", "set_look"),
+            (NameKind::Look, "matrix", "set_look"),
+        ]
+    );
+}
+
 #[test]
 fn a_callback_at_the_wrong_arity_and_near_misses() {
     let c = checker();
@@ -273,7 +316,7 @@ fn a_literal_no_declaration_takes_is_an_error() {
     let c = checker();
     let codes = codes_of(
         &c,
-        "fn on_init() { set_position(\"crate\", 0.0, 1.0, 0.0); play_sound(3); \
+        "fn on_init() { set_position(\"crate\", 0.0, 1.0, 0.0); get_entity(3); \
          set_position(get_entity(\"crate\"), 0, 1, 0); }\n",
     );
     assert_eq!(codes, [codes::BAD_ARGUMENT, codes::BAD_ARGUMENT]);
@@ -379,11 +422,11 @@ fn the_renamed_draw_calls_check_as_the_convention_says() {
             &c,
             "fn on_draw_ui() {\n    draw_rect_ex(0.0, 0.0, 9.0, 9.0, 1.0, 1.0, 1.0, 1.0, 4.0, 2);\n    \
              draw_rect(0.0, 0.0, 9.0, 9.0, #{ color: \"#ff8800\", rounding: 4.0, layer: 2 });\n    \
-             sprite_play(self_entity(), \"run\");\n}\n"
+             draw_text_ex(0.0, 0.0, \"hi\", 12.0, 1.0, 1.0, 1.0, 1.0, 2);\n}\n"
         ),
         vec![
             "2:5 deprecated-function `draw_rect_ex` is deprecated",
-            "4:5 deprecated-function `sprite_play` is deprecated",
+            "4:5 deprecated-function `draw_text_ex` is deprecated",
         ]
     );
     let d = c.check_source(
@@ -420,7 +463,9 @@ fn the_builtins_are_rhais_packages() {
         "Flint's own are declared"
     );
     assert!(api.declared.contains_key("draw_rect"));
-    assert!(api.len() > 300);
+    // The kernel's own and Rhai's: 295 at #1520, once the packages took
+    // their script modules out (physics #1617, sprite #1665, audio, ...)
+    assert!(api.len() > 250, "{}", api.len());
 }
 
 #[test]
@@ -439,4 +484,53 @@ fn a_script_dir_is_found_from_a_script() {
         fn_position("let x = 1;\n  private fn on_x(a) {}\n", "on_x"),
         (2, 11)
     );
+}
+
+/// A function of a listed package the binary was built without (#1641):
+/// named as the package's with the build as the fix, where nothing else
+/// answers the call; the file's own fn of that name and `--allow` still
+/// win, and a name no package has stays an unknown function.
+#[test]
+fn a_call_of_an_unbuilt_packages_function_names_the_package_and_the_build() {
+    let mut api = Api::of(&mut crate::ScriptSystem::new());
+    api.unbuilt(
+        "flint",
+        "neon",
+        &["neon_spinners".to_string()],
+        "run `flint build` in the project",
+    );
+    let c = Checker::new(api.clone());
+    let source = "let n = neon_spinners();
+let m = neon_spinnerz();
+";
+    let found = c.check_source(Path::new("t.rhai"), source, false);
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(found[0].code, codes::UNBUILT_PACKAGE);
+    assert_eq!(
+        found[0].message,
+        "`neon_spinners` is a script function of the `neon` package, which this flint was \
+         built without"
+    );
+    assert_eq!(
+        found[0].hint.as_deref(),
+        Some("run `flint build` in the project")
+    );
+    assert_eq!(found[0].line, Some(1));
+    assert_eq!(found[1].code, codes::UNKNOWN_FUNCTION);
+    assert!(
+        found[1].hint.as_deref().unwrap().contains("--allow"),
+        "{found:#?}"
+    );
+
+    let own = "fn neon_spinners() { 1 }
+let n = neon_spinners();
+";
+    assert!(codes_of(&c, own).is_empty());
+    api.allow("neon_spinners");
+    assert!(codes_of(
+        &Checker::new(api),
+        "let n = neon_spinners();
+"
+    )
+    .is_empty());
 }

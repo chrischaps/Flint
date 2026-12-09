@@ -84,15 +84,15 @@ impl SceneRenderer {
     }
 
     pub fn collect_stats(&self) -> crate::render_stats::RenderStats {
-        use crate::grass_pipeline::BLADE_INDEX_COUNT;
-
         // One walk over the list: what each kind counts as
-        let (mut entity_draws, mut skinned_draws, mut echo_draws) = (0u32, 0u32, 0u32);
+        let (mut entity_draws, mut skinned_draws) = (0u32, 0u32);
         let (mut blended_draws, mut billboard_draws, mut culled_draws) = (0u32, 0u32, 0u32);
         let mut triangles: u32 = 0;
         // What casts into the shadow cascades (ADR 0100), as an estimate:
         // the opaque statics and the skinned meshes the shadow pass takes
         let (mut shadow_casters, mut shadow_caster_triangles) = (0u32, 0u32);
+        // Each feature kind's draws and triangles (#1738), in kind order
+        let mut kinds: Vec<crate::render_stats::KindStats> = Vec::new();
         for item in self.draws.iter() {
             let opaque = item.blend == Blend::Opaque;
             match &item.draw {
@@ -109,84 +109,91 @@ impl SceneRenderer {
                         blended_draws += 1;
                     }
                 }
-                Draw::Skinned(d) => {
-                    triangles += d.index_count / 3;
-                    if opaque {
-                        skinned_draws += 1;
-                    } else {
-                        blended_draws += 1;
-                    }
-                    if item.casts_shadow && (opaque || d.soft_edge_only) {
-                        shadow_casters += 1;
-                        shadow_caster_triangles += d.index_count / 3;
-                    }
-                }
-                Draw::Echo(d) => {
-                    triangles += d.index_count / 3;
-                    echo_draws += 1;
-                    blended_draws += 1;
-                }
                 // Each a fixed quad (2 triangles)
                 Draw::Billboard(_) => {
                     billboard_draws += 1;
                     triangles += 2;
                 }
-                // Every chunk, and the visible ones as draw calls below
-                Draw::Terrain(n) => {
-                    let chunk = self.terrain.draws.get(*n as usize);
-                    let t = chunk.map_or(0, |d| d.index_count / 3);
-                    triangles += t;
-                    shadow_caster_triangles += t;
-                }
-                // Counted from the upload below
-                Draw::Particles(_) => {}
                 // A feature's: by its kind's blend, and as it casts (ADR 0141)
                 Draw::Feature(_) if !item.drawn() => culled_draws += 1,
                 Draw::Feature(d) => {
-                    let t = d.mesh.as_ref().map_or(0, |m| m.index_count / 3);
+                    let t = d.mesh.as_ref().map_or(d.triangles, |m| m.index_count / 3);
                     triangles += t;
-                    if opaque {
+                    match kinds.iter_mut().find(|k| k.name == d.answers.name) {
+                        Some(k) => {
+                            k.draws += 1;
+                            k.triangles += t;
+                        }
+                        None => kinds.push(crate::render_stats::KindStats {
+                            name: d.answers.name.to_string(),
+                            draws: 1,
+                            triangles: t,
+                            instances: 0,
+                        }),
+                    }
+                    // An opaque posed mesh is a skinned draw (rig's, #1744)
+                    let posed = d.mesh.as_ref().is_some_and(|m| m.bones.is_some());
+                    if opaque && posed {
+                        skinned_draws += 1;
+                    } else if opaque {
                         entity_draws += 1;
                     } else {
                         blended_draws += 1;
                     }
-                    if item.casts_shadow && d.answers.shadow == crate::feature::Redraw::AsMesh {
+                    use crate::feature::Redraw;
+                    if item.casts_shadow
+                        && matches!(d.answers.shadow, Redraw::AsMesh | Redraw::AsSkinned)
+                    {
                         shadow_casters += 1;
                         shadow_caster_triangles += t;
                     }
                 }
             }
         }
-        let terrain_draws = self.terrain.visible_chunks;
         let transparent_draws = blended_draws;
-        let particle_draws = self.particle_draws.len() as u32;
-        let sprite_batches = self.sprite2d_batches.len() as u32;
-        let grass_draw_calls = if self.grass.drawing { 1u32 } else { 0 };
 
-        let draw_calls = entity_draws
+        // What a feature's band places list (#1665: the sprite package's
+        // batches; #1742: the grass package's blades, with its tufts as
+        // `instances`), a row of `kinds` by what they draw
+        let mut listed_draws = 0u32;
+        for &(_, slot) in self.draws.order() {
+            self.features.listed_at(slot, |l| {
+                listed_draws += 1;
+                triangles += l.triangles;
+                match kinds.iter_mut().find(|k| k.name == l.what) {
+                    Some(k) => {
+                        k.draws += 1;
+                        k.triangles += l.triangles;
+                        k.instances += l.instances;
+                    }
+                    None => kinds.push(crate::render_stats::KindStats {
+                        name: l.what.to_string(),
+                        draws: 1,
+                        triangles: l.triangles,
+                        instances: l.instances,
+                    }),
+                }
+            });
+        }
+
+        // A batch's copies are one draw (#1824)
+        let (instanced_batches, instanced_copies) = self.instancing.scene_drawn;
+        let draw_calls = (entity_draws - instanced_copies.min(entity_draws))
+            + instanced_batches
             + skinned_draws
-            + terrain_draws
             + transparent_draws
             + billboard_draws
-            + particle_draws
-            + sprite_batches
-            + grass_draw_calls;
-
-        // Particles: instanced quads (2 triangles per instance)
-        let particle_instances: u32 = self.particle_draws.iter().map(|d| d.instance_count).sum();
-        triangles += particle_instances * 2;
-        // Sprites: instanced quads (2 triangles per instance)
-        let sprite_instances: u32 = self.sprite2d_batches.iter().map(|b| b.instance_count).sum();
-        triangles += sprite_instances * 2;
-        // Grass: BLADE_INDEX_COUNT indices per instance
-        triangles += self.grass.instance_count * BLADE_INDEX_COUNT / 3;
+            + listed_draws;
 
         // Shadow stats: estimate as main pass × the views drawn (the
         // cascades, a spot's, #504, and a point light's six faces, #1112),
         // counting only the draws that cast (ADR 0100)
         let cascade_count = self.shadow_views_drawn();
-        let shadow_entity_draws = shadow_casters + terrain_draws;
-        let shadow_draw_calls = shadow_entity_draws * cascade_count;
+        let shadow_entity_draws = shadow_casters;
+        // less the batched copies the views drew, plus their batch draws (#1824)
+        let (shadow_batches, shadow_copies) = self.instancing.shadow_drawn;
+        let shadow_draw_calls =
+            (shadow_entity_draws * cascade_count).saturating_sub(shadow_copies) + shadow_batches;
         let shadow_triangles = shadow_caster_triangles * cascade_count;
 
         let style_memory = self.style_target_summary();
@@ -197,20 +204,18 @@ impl SceneRenderer {
         crate::render_stats::RenderStats {
             draw_calls,
             triangles,
-            echo_draws,
+            echo_draws: 0,
             entity_draws,
             culled_draws,
             lod_culled_draws: self.lod_culled,
             skinned_draws,
-            terrain_draws,
-            terrain_total_chunks: self.terrain.total_chunks,
             transparent_draws,
             billboard_draws,
-            particle_draws,
-            particle_instances,
-            sprite_batches,
-            grass_instances: self.grass.instance_count,
-            grass_draw_calls,
+            kinds,
+            instanced_batches,
+            instanced_copies,
+            kept_entities: self.kept_draws.reused,
+            read_entities: self.kept_draws.made,
             shadow_draw_calls,
             shadow_triangles,
             gpu_passes: self
@@ -249,9 +254,11 @@ impl SceneRenderer {
     }
 
     /// The texture memory this renderer knows it holds, by class, and its
-    /// mesh buffers (#1091). A walk of its own fields, no GPU call and no
-    /// allocation: cheap enough to ask every frame F2 shows. What it
-    /// doesn't know (uniform buffers, a style's own small textures, egui's)
+    /// mesh buffers (#1091): a walk of its own fields. Every buffer,
+    /// by class, is the process's live total
+    /// ([`gpu_counts::live_buffers`](crate::gpu_counts::live_buffers), #1403).
+    /// No GPU call and no allocation: cheap enough to ask every frame F2
+    /// shows. What it doesn't know (a style's own small textures, egui's)
     /// is in [`gpu_counts::device_memory`](crate::gpu_counts::device_memory).
     pub fn gpu_memory(&self) -> crate::gpu_counts::GpuMemory {
         use crate::gpu_counts::bytes_of;
@@ -262,14 +269,24 @@ impl SceneRenderer {
                 .scaled_depth
                 .as_ref()
                 .map_or(0, |d| bytes_of(&d.texture))
-            + self.water.grab_bytes();
+            // The render features' own (#1741: the ocean's grab copies)
+            + self
+                .features
+                .list
+                .iter()
+                .flat_map(|f| f.targets())
+                .map(|(_, t)| bytes_of(&t))
+                .sum::<u64>();
         let mesh_buffers = self.mesh_cache.buffer_bytes()
+            // The models a feature holds (#1843: rig's skinned meshes)
+            + self.features.models().map(|m| m.model_bytes()).sum::<u64>()
             + self
                 .box_mesh_cache
                 .values()
                 .map(|b| b.vertex_buffer.size() + b.index_buffer.size())
                 .sum::<u64>();
         crate::gpu_counts::GpuMemory {
+            buffers: crate::gpu_counts::live_buffers(),
             scene_targets,
             style_targets: self.style_target_summary().bytes,
             shadow_maps: self
@@ -277,10 +294,7 @@ impl SceneRenderer {
                 .as_ref()
                 .map_or(0, |s| bytes_of(&s.shadow_texture)),
             model_textures: self.texture_cache.as_ref().map_or(0, |t| t.bytes()),
-            glyph_atlases: self
-                .postprocess_pipeline
-                .as_ref()
-                .map_or(0, |p| p.styles.glyph_atlas_bytes()),
+            glyph_atlases: self.style_frame.set.glyph_atlas_bytes(),
             mesh_buffers,
         }
     }
@@ -466,5 +480,54 @@ impl SceneRenderer {
     /// Enable or disable tone mapping
     pub fn set_tonemapping(&mut self, enabled: bool) {
         self.tonemapping_enabled = enabled;
+    }
+}
+
+/// The editors' overlays and backdrop, and whether the depth is ready for
+/// what a host draws over the frame (here since #1738, from the particle
+/// bridge they shared a file with).
+impl SceneRenderer {
+    /// Editor/gizmo overlay: a line-list mesh drawn on top of the scene
+    /// regardless of debug mode (unlike the skeleton overlay).
+    pub fn set_debug_overlay(&mut self, device: &wgpu::Device, mesh: &crate::primitives::Mesh) {
+        self.debug_overlay_draws.clear();
+        if mesh.indices.is_empty() {
+            return;
+        }
+        let tex_cache = self.texture_cache.as_ref().expect("texture cache");
+        let draw: DrawCall = Self::create_draw_call(
+            device,
+            &self.layouts,
+            mesh,
+            true,
+            TransformUniforms::new(),
+            MaterialUniforms::procedural(),
+            tex_cache,
+        );
+        self.debug_overlay_draws.push(draw);
+    }
+
+    pub fn clear_debug_overlay(&mut self) {
+        self.debug_overlay_draws.clear();
+    }
+
+    /// Whether, once `render` returns, the context's depth view holds the
+    /// frame's scene depth, single sample, for overlays drawn against it
+    /// such as world text (ADR 0104). It doesn't with MSAA and no HDR
+    /// chain, where the multisampled depth is never resolved.
+    pub fn frame_depth_ready(&self) -> bool {
+        let has_postprocess =
+            self.postprocess_pipeline.is_some() && self.postprocess_resources.is_some();
+        !self.device_lost && (has_postprocess || self.pipelines.samples() == 1)
+    }
+
+    /// Background colour of the main pass (linear RGBA). Editors use this
+    /// to review alpha-blended effects against light and dark backdrops.
+    pub fn set_clear_color(&mut self, rgba: [f32; 4]) {
+        self.clear_color = rgba;
+    }
+
+    pub fn clear_color(&self) -> [f32; 4] {
+        self.clear_color
     }
 }

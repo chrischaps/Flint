@@ -88,8 +88,84 @@ impl PlayerApp {
             }
             Err(e) => {
                 tracing::error!("Failed to initialize player: {e:#}");
+                first_frames_done(Err(format!("{e:#}")));
                 event_loop.exit();
             }
         }
+    }
+}
+
+// ---- the first frames on screen (#1349) -------------------------------------
+//
+// The player makes its pipelines as its first frame draws, and the browser
+// compiles them then, in its GPU process. Until the last is built the page
+// gets no new frame and runs no `requestAnimationFrame`: for Sun Prints on an
+// RTX 4070 laptop, 2.3 to 2.8 s in Firefox (whose compositor waits on the
+// WebGPU work: no `DidComposite` comes back) and 1.1 to 2.6 s in Chrome,
+// every run. The page waits for these frames before it offers Begin, so the
+// wait falls behind the gate, where nothing is moving yet, and not on the
+// first seconds of play.
+
+/// The frames the page waits for: their work done on the GPU means the
+/// pipelines the first frames made are built. Firefox draws the third only
+/// once the first two are composited, after the compile.
+pub(super) const SETTLE_FRAMES: u32 = 3;
+
+/// Where the first frames stand, and who is waiting for them.
+enum FirstFrames {
+    Waiting(Vec<Box<dyn FnOnce(Result<(), String>)>>),
+    Done(Result<(), String>),
+}
+
+thread_local! {
+    static FIRST_FRAMES: RefCell<FirstFrames> = const { RefCell::new(FirstFrames::Waiting(Vec::new())) };
+    static PRESENTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Call `then` once the player's first [`SETTLE_FRAMES`] frames are done on
+/// the GPU, or with the reason it never got that far (the device refused,
+/// startup failed). At once if that has happened already.
+pub fn when_first_frames_shown(then: impl FnOnce(Result<(), String>) + 'static) {
+    let done = FIRST_FRAMES.with(|f| match &mut *f.borrow_mut() {
+        FirstFrames::Waiting(waiting) => {
+            waiting.push(Box::new(then));
+            None
+        }
+        FirstFrames::Done(result) => Some((then, result.clone())),
+    });
+    if let Some((then, result)) = done {
+        then(result);
+    }
+}
+
+/// A frame was presented: on the [`SETTLE_FRAMES`]th, ask the queue to say
+/// when everything submitted so far is done.
+pub(super) fn frame_presented(queue: &wgpu::Queue) {
+    let n = PRESENTED.with(|p| {
+        let n = p.get().saturating_add(1);
+        p.set(n);
+        n
+    });
+    if n == SETTLE_FRAMES {
+        // The promise resolves on the page's own thread, where the waiters are
+        queue.on_submitted_work_done(|| first_frames_done(Ok(())));
+    }
+}
+
+/// The first frames are done, or will never be: tell everyone waiting.
+fn first_frames_done(result: Result<(), String>) {
+    let waiting = FIRST_FRAMES.with(|f| {
+        let mut f = f.borrow_mut();
+        match std::mem::replace(&mut *f, FirstFrames::Done(result.clone())) {
+            FirstFrames::Waiting(waiting) => waiting,
+            // The first answer stands
+            done @ FirstFrames::Done(_) => {
+                *f = done;
+                Vec::new()
+            }
+        }
+    });
+    for then in waiting {
+        then(result.clone());
     }
 }

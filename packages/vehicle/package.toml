@@ -33,6 +33,8 @@ player = "flint-vehicle"
 crates = ["flint-vehicle"]
 components = ["vehicle", "vehicle_wheel", "vehicle_input", "vehicle_state", "chase_camera"]
 script_modules = ["vehicle"]
+# Every function those modules declare (#1641)
+script_functions = ["vehicle_ids", "vehicle_place", "vehicle_wheels"]
 
 # What a player built without it still knows (ADR 0137 decision 8): a
 # scene with the components above hears once that they sit undriven (the

@@ -297,8 +297,14 @@ impl StylesEditor {
                         "Runs on the finished picture at output resolution, before FXAA"
                     }
                 });
-                // A game binary's own Rust style (#419)
-                if self.styles.is_game_style(style.name) {
+                // A style package's (ADR 0143, #1915): which one
+                if let Some(package) = self.styles.package_of(style.name) {
+                    ui.weak(package).on_hover_text(format!(
+                        "The `{package}` package's style: a game leaves it out with \
+                         `{package} = false` under [packages]"
+                    ));
+                } else if self.styles.is_game_style(style.name) {
+                    // A game binary's own Rust style (#419)
                     ui.weak("game").on_hover_text(
                         "Written in Rust by this game and registered with \
                          StyleRegistry::register; not part of the engine",
@@ -1235,9 +1241,33 @@ mod tests {
         pp
     }
 
+    /// The kernel's styles and the packages' these tests draw (watercolor
+    /// since #1973, ASCII since #1982, pencil since #1980), registered as
+    /// every host registers them: by place, so the chain reads as before.
+    fn test_styles() -> StyleRegistry {
+        let mut styles = StyleRegistry::new();
+        styles
+            .register_from(flint_watercolor::PACKAGE_NAME, &flint_watercolor::STYLE)
+            .unwrap();
+        styles
+            .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+            .unwrap();
+        styles
+            .register_from(flint_pencil::PACKAGE_NAME, &flint_pencil::STYLE)
+            .unwrap();
+        styles
+    }
+
+    /// An editor listing [`test_styles`], as a host's mirrors its renderer's.
+    fn editor() -> StylesEditor {
+        let mut editor = StylesEditor::default();
+        editor.set_styles(&test_styles());
+        editor
+    }
+
     #[test]
     fn every_registered_setting_gets_a_labelled_row() {
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = all_on();
         let text = drawn_text(&mut editor, &mut pp, None);
         for style in stylize::builtins().iter() {
@@ -1253,7 +1283,7 @@ mod tests {
 
     #[test]
     fn edits_against_the_scene_are_marked() {
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut authored = StyleSettings::default();
         authored.set_enabled("ascii", true);
         let mut pp = PostProcessConfig {
@@ -1330,7 +1360,7 @@ mod tests {
     fn a_setting_the_colour_mode_ignores_is_greyed_out() {
         // #365: in source mode Tint and Palette fade; switching to tint
         // brings Tint back, and a setting without conditions never fades
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled("ascii", true);
         let source = drawn_strength(&mut editor, &mut pp);
@@ -1349,11 +1379,11 @@ mod tests {
     #[test]
     fn a_style_without_conditions_draws_every_row_alike() {
         // pencil has labels but no conditions: every label at one strength
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled("pencil", true);
         let drawn = drawn_strength(&mut editor, &mut pp);
-        let pencil = stylize::builtin("pencil").unwrap();
+        let pencil = &flint_pencil::STYLE;
         let labels: Vec<f32> = pencil
             .controls()
             .into_iter()
@@ -1386,7 +1416,7 @@ mod tests {
         // The field used to be over a fresh copy of the config each
         // frame, so every keystroke was gone by the next one
         let ctx = egui::Context::default();
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled(TEXT_STYLE.name, true);
         let mut frame = |pp: &mut PostProcessConfig, events: Vec<egui::Event>| {
@@ -1428,9 +1458,9 @@ mod tests {
             "[ramps.dots]\nglyphs = \" .:\"\n",
         );
         flint_core::vfs::scoped(std::sync::Arc::new(src), || {
-            let ascii = stylize::builtin("ascii").unwrap();
+            let ascii = &flint_ascii::STYLE;
             let option = |name: &str| ascii.options.iter().find(|o| o.name == name).unwrap();
-            let mut editor = StylesEditor::default();
+            let mut editor = editor();
             let mut pp = all_on();
             // No scene: the built-ins
             let palettes = editor.choices(ascii, option("palette"), &pp);
@@ -1459,31 +1489,35 @@ mod tests {
         let mut pp = PostProcessConfig::default();
         pp.styles.set_enabled("watercolor", true);
         pp.styles.set_enabled("ascii", true);
-        pp.styles.set_enabled("invert", true);
-        let styles = StyleRegistry::new();
+        // Pencil, a display style the kernel keeps (display bloom, which
+        // stood here, is its package's since #1966)
+        pp.styles.set_enabled("pencil", true);
+        // Watercolor is its package's since #1973, registered as every host
+        // registers it
+        let styles = test_styles();
         let names = |pp: &PostProcessConfig| -> Vec<&str> {
             chain_of(StyleStage::Display, pp, &styles)
                 .iter()
                 .map(|(d, _)| d.name)
                 .collect()
         };
-        assert_eq!(names(&pp), ["watercolor", "ascii", "invert"]);
-        let text = drawn_text(&mut StylesEditor::default(), &mut pp, None);
+        assert_eq!(names(&pp), ["watercolor", "ascii", "pencil"]);
+        let text = drawn_text(&mut editor(), &mut pp, None);
         assert!(text.contains(&"Display chain:".to_string()), "{text:?}");
         assert!(!text.iter().any(|t| t == "HDR chain:"), "nothing on in HDR");
 
         // ASCII before watercolor: the two swap orders
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 1);
-        assert_eq!(names(&pp), ["ascii", "watercolor", "invert"]);
+        assert_eq!(names(&pp), ["ascii", "watercolor", "pencil"]);
         assert_eq!(pp.styles.order("ascii"), Some(1.0));
         assert_eq!(pp.styles.order("watercolor"), Some(2.0));
         // A tie still moves
-        pp.styles.set_order("invert", Some(2.0));
-        assert_eq!(names(&pp), ["ascii", "watercolor", "invert"]);
+        pp.styles.set_order("pencil", Some(2.0));
+        assert_eq!(names(&pp), ["ascii", "watercolor", "pencil"]);
         let chain = chain_of(StyleStage::Display, &pp, &styles);
         move_earlier(&mut pp, &chain, 2);
-        assert_eq!(names(&pp), ["ascii", "invert", "watercolor"]);
+        assert_eq!(names(&pp), ["ascii", "pencil", "watercolor"]);
     }
 
     /// A scene's `[post_process.styles]` as a fresh load reads it.
@@ -1501,7 +1535,7 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default();
-        let (settings, warnings) = StyleSettings::from_tables(&tables, &StyleRegistry::new());
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &test_styles());
         assert!(warnings.is_empty(), "{warnings:?}");
         settings
     }
@@ -1524,7 +1558,7 @@ mod tests {
             ..Default::default()
         };
         // Tuned in F4: a new cell and ramp, glow back at its default, a tint
-        let ascii = stylize::builtin("ascii").unwrap();
+        let ascii = &flint_ascii::STYLE;
         pp.styles.set_param("ascii", "cell", 9.0);
         pp.styles.set_option("ascii", "ramp", "blocks");
         let glow = ascii.params.iter().find(|p| p.name == "glow").unwrap();
@@ -1532,7 +1566,7 @@ mod tests {
         pp.styles.set_color("ascii", "tint", [0.35, 1.0, 0.45]);
         let shown = pp.clone();
 
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         editor.set_scene_file(Some(path.clone()));
         editor.commit(ascii, &mut pp).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
@@ -1577,7 +1611,7 @@ mod tests {
     #[test]
     fn no_scene_file_no_commit_button() {
         let mut pp = all_on();
-        let text = drawn_text(&mut StylesEditor::default(), &mut pp, None);
+        let text = drawn_text(&mut editor(), &mut pp, None);
         assert!(!text.contains(&"Commit to scene".to_string()));
         assert!(text.contains(&"Copy TOML".to_string()));
     }
@@ -1600,14 +1634,15 @@ mod tests {
     fn every_style_has_a_reveal_group_with_a_row_per_key() {
         // #875: the reveal is the framework's, so each style gets the group
         let mut pp = pencil_wiped(0.5);
-        for s in stylize::builtins().iter() {
+        let styles = test_styles();
+        for s in styles.iter() {
             pp.styles.set_enabled(s.name, true);
         }
         let shown = pp.clone();
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let text = drawn_text(&mut editor, &mut pp, None);
         let groups = text.iter().filter(|t| *t == "Reveal").count();
-        assert_eq!(groups, stylize::builtins().len(), "{text:?}");
+        assert_eq!(groups, styles.iter().count(), "{text:?}");
         // Pencil's is open, since it has a reveal: every row, and the
         // header's summary
         assert!(text.contains(&"wipe at 0.5".to_string()), "{text:?}");
@@ -1625,7 +1660,7 @@ mod tests {
     #[test]
     fn the_rim_colour_is_greyed_out_until_there_is_a_rim() {
         // #876: with no rim there is no paper to colour
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = pencil_wiped(0.5);
         let none = drawn_strength(&mut editor, &mut pp);
         assert!(strength_of(&none, "Rim colour") < strength_of(&none, "Ink") * 0.9);
@@ -1635,7 +1670,7 @@ mod tests {
         let rim = drawn_strength(&mut editor, &mut pp);
         assert!(strength_of(&rim, "Rim colour") >= strength_of(&rim, "Ink") * 0.9);
         // Its default is the renderer's: pencil's paper, lifted
-        let paper = reveal::style_paper(stylize::builtin("pencil").unwrap(), &pp);
+        let paper = reveal::style_paper(&flint_pencil::STYLE, &pp);
         let shown = pp.styles.reveal("pencil").unwrap().rim_color(paper);
         assert!(shown.iter().zip(paper).all(|(r, p)| *r > p), "{shown:?}");
     }
@@ -1643,7 +1678,7 @@ mod tests {
     #[test]
     fn a_row_the_shape_doesnt_read_is_greyed_out() {
         // A wipe travels toward Angle and has no start point
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = pencil_wiped(0.5);
         let wipe = drawn_strength(&mut editor, &mut pp);
         assert!(strength_of(&wipe, "Start x") < strength_of(&wipe, "Angle") * 0.9);
@@ -1657,14 +1692,14 @@ mod tests {
 
     #[test]
     fn the_toggle_writes_reveal_1_and_keeps_the_tuning_while_off() {
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = pencil_wiped(0.3);
         let tuned = pp.styles.reveal("pencil").unwrap().clone();
         // Off: no reveal in the config, so none in Copy TOML
         let off = editor.toggled_reveal("pencil", &tuned, false);
         pp.styles.replace_reveal("pencil", off);
         assert!(pp.styles.reveal("pencil").is_none());
-        let pencil = stylize::builtin("pencil").unwrap();
+        let pencil = &flint_pencil::STYLE;
         assert!(!stylize::style_toml(pencil, &pp).contains("reveal"));
         // On again: the wipe comes back, at reveal = 1
         let on = editor.toggled_reveal("pencil", &StyleReveal::default(), true);
@@ -1696,7 +1731,7 @@ mod tests {
 
     #[test]
     fn every_style_has_a_blend_row() {
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let mut pp = all_on();
         let text = drawn_text(&mut editor, &mut pp, None);
         let rows = text.iter().filter(|t| *t == "Blend").count();
@@ -1744,10 +1779,12 @@ mod tests {
     #[test]
     fn the_blend_slider_fades_the_style_and_resets_to_1() {
         let ctx = egui::Context::default();
-        let mut editor = StylesEditor::default();
-        let kuwahara = stylize::builtin("kuwahara").unwrap();
+        let mut editor = editor();
+        // Watercolor, the watercolor package's since #1973 (Kuwahara, which
+        // stood here, is its package's since #1957)
+        let style = &flint_watercolor::STYLE;
         let mut authored = StyleSettings::default();
-        authored.set_enabled("kuwahara", true);
+        authored.set_enabled("watercolor", true);
         let mut pp = PostProcessConfig {
             styles: authored.clone(),
             ..Default::default()
@@ -1755,7 +1792,7 @@ mod tests {
         let mut frame = |pp: &mut PostProcessConfig, events| {
             // `ui` zeroes the count each frame; one section alone doesn't
             editor.marked = 0;
-            let (edit, drawn) = blend_frame(&ctx, &mut editor, kuwahara, pp, &authored, events);
+            let (edit, drawn) = blend_frame(&ctx, &mut editor, style, pp, &authored, events);
             (edit, drawn, editor.marked)
         };
         frame(&mut pp, vec![]);
@@ -1781,10 +1818,10 @@ mod tests {
         frame(&mut pp, vec![press(false)]);
         frame(&mut pp, vec![egui::Event::PointerGone]);
         assert!(pressed.changed);
-        let faded = pp.styles.blend("kuwahara");
+        let faded = pp.styles.blend("watercolor");
         assert!(faded > 0.0 && faded < 0.5, "blend {faded}");
-        assert!(pp.styles.is_enabled("kuwahara"), "blend leaves it on");
-        let toml = stylize::style_toml(kuwahara, &pp);
+        assert!(pp.styles.is_enabled("watercolor"), "blend leaves it on");
+        let toml = stylize::style_toml(style, &pp);
         assert!(toml.contains("blend = "), "{toml}");
 
         // Against the scene's 1: the dot, the edited header and a reset
@@ -1804,9 +1841,9 @@ mod tests {
         let (released, _, _) = frame(&mut pp, vec![press(false)]);
         assert!(released.changed);
         // Back at 1 the table says nothing of it, as the scene's
-        assert_eq!(pp.styles.blend("kuwahara"), 1.0);
-        assert!(pp.styles.same_style("kuwahara", &authored));
-        assert!(!stylize::style_toml(kuwahara, &pp).contains("blend"));
+        assert_eq!(pp.styles.blend("watercolor"), 1.0);
+        assert!(pp.styles.same_style("watercolor", &authored));
+        assert!(!stylize::style_toml(style, &pp).contains("blend"));
     }
 
     #[test]
@@ -1816,7 +1853,7 @@ mod tests {
         pp.styles
             .set_reveal("pencil", "reveal_edge", &value, true)
             .unwrap();
-        let text = stylize::style_toml(stylize::builtin("pencil").unwrap(), &pp);
+        let text = stylize::style_toml(&flint_pencil::STYLE, &pp);
         for line in [
             "reveal = 0.42",
             "reveal_shape = \"wipe\"",
@@ -1829,7 +1866,7 @@ mod tests {
 
     #[test]
     fn a_reveal_edited_against_the_scene_is_marked() {
-        let mut editor = StylesEditor::default();
+        let mut editor = editor();
         let authored = pencil_wiped(0.5).styles;
         let mut pp = pencil_wiped(0.5);
         drawn_text(&mut editor, &mut pp, Some(&authored));
@@ -1852,8 +1889,8 @@ mod tests {
              reveal_x = 0.56\nboil = 4.0\n",
         )
         .unwrap();
-        let pencil = stylize::builtin("pencil").unwrap();
-        let mut editor = StylesEditor::default();
+        let pencil = &flint_pencil::STYLE;
+        let mut editor = editor();
         editor.set_scene_file(Some(path.clone()));
 
         // Dragged to 0.6 and turned into a wipe

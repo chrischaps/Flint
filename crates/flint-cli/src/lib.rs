@@ -335,6 +335,9 @@ fn points_of(extensions: &[Box<dyn CliExtension>]) -> flint_package::cli::Points
     // render` and `flint edit` make their renderers' from; an extension
     // may add its own after
     points.insert(flint_player::packages::registry().render_features());
+    // The style packages' styles and looks (ADR 0143, #1915), which every
+    // command's registry starts from (`base_styles`)
+    points.insert(flint_player::packages::registry().styles());
     for extension in extensions {
         extension.register(&mut points);
     }
@@ -345,6 +348,40 @@ fn points_of(extensions: &[Box<dyn CliExtension>]) -> flint_package::cli::Points
 /// command runs), else the stock list's (a unit test).
 pub(crate) fn points() -> &'static flint_package::cli::Points {
     flint_package::cli::points_or(|| points_of(&stock()))
+}
+
+/// The styles a command reads a `--style` word, a scene's
+/// `[post_process.styles]` or a look against before a scene's user styles
+/// go over them (ADR 0143 decision 5, #1915): the kernel's, then each style
+/// package's the run's points carry, with their looks handed to the look
+/// search. No command names a style package.
+pub(crate) fn base_styles() -> flint_render::stylize::StyleRegistry {
+    base_styles_for(None)
+}
+
+/// [`base_styles`] for the scene at `scene`: a style package its project's
+/// `[packages]` leaves out is left out (a list that doesn't read leaves
+/// nothing out; the scene's check says why).
+pub(crate) fn base_styles_for(
+    scene: Option<&std::path::Path>,
+) -> flint_render::stylize::StyleRegistry {
+    let styles = flint_package::styles::PackageStyles::of_points(points());
+    static LOOKS: std::sync::Once = std::sync::Once::new();
+    LOOKS.call_once(|| styles.install_looks());
+    let in_use = scene
+        .and_then(|s| flint_core::project::schema_dirs(Some(s), &[] as &[&std::path::Path]).ok())
+        .and_then(|dirs| dirs.packages);
+    let mut base = styles.base(in_use.as_ref());
+    // A style a package this build lacks brings is named as its (#1915),
+    // and its looks (#2017)
+    flint_player::packages::note_unbuilt_styles(&mut base);
+    // A left-out package's looks leave that project's look search, so
+    // `--look` or a scene's `look` naming one says whose it is (#2017)
+    let project = scene.and_then(|s| flint_core::project::Project::for_path(s).ok());
+    if let (Some(project), Some(in_use)) = (project, in_use.as_ref()) {
+        flint_render::look::leave_out_package_looks(&project, |p| !in_use.is_on(p));
+    }
+    base
 }
 
 /// Whether this run opens procgen's spec editors (a window): a run without

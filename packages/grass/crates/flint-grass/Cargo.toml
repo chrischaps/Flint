@@ -1,0 +1,60 @@
+[package]
+name = "flint-grass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "The grass package (#1742): compute grass scattered for each camera over a ground, drawn indirect, as a render feature"
+publish = false
+
+[features]
+default = []
+# Its render half (ADR 0141, #1742): the grass's compute and draw
+# pipelines, both shaders, the ground it grows on and its input, over
+# flint-render's seam. Without it the crate is its name and its settings,
+# and links no renderer.
+render = [
+    "dep:flint-render", "dep:wgpu", "dep:bytemuck", "dep:serde_json", "dep:tracing",
+    "dep:image",
+]
+# Its player part (`player::PACKAGE`): the render feature for every host,
+# the subsystem (the benders, a terrain's live grass) and the F3 Grass panel
+# at the kernel's `ScenePanels` point. flint-player's generated `grass`
+# feature turns it on.
+player = [
+    "render", "dep:flint-package", "dep:flint-widgets", "dep:flint-scene", "dep:egui",
+]
+# With the terrain package (the manifest's `[with.terrain]`): a terrain's
+# grass, grown on the ground its binder made, and its live `grass.*`.
+terrain = ["player", "dep:flint-terrain"]
+# With the living package (the manifest's `[with.living]`): woozy grass's
+# sway and comb from living's beat at the viewer.
+living = ["render", "dep:flint-wooze"]
+
+# The kernel, and with a `[with.Q]` part Q's crate (#1624's rule)
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+# The grass settings (`config::GrassConfig`, its keys and presets, #1863):
+# plain data, read through serde and the typed view with no feature on
+serde = { workspace = true }
+toml = { workspace = true }
+flint-render = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+bytemuck = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+flint-package = { workspace = true, optional = true }
+flint-widgets = { workspace = true, optional = true }
+flint-scene = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+flint-terrain = { workspace = true, optional = true }
+flint-wooze = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The shaders against their Rust structs
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

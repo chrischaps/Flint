@@ -1,20 +1,20 @@
 //! The flipbook clip kind (ADR 0139 section 6, #1620): sprite-sheet clips
 //! played on animation's clock, writing `sprite.source_rect`.
 //!
-//! - **The cursor owns the rules.** Each sprite's playback is a
-//!   [`ClipPlaybackState`] that follows its `animator` through the one rule
-//!   set every kind follows ([`Animator::start`], [`Animator::apply_to`],
-//!   [`animator::publish`]): a new clip cuts to its start, `playing` is live
-//!   (a pause resumes where it stopped), a finished one-shot replays, and
-//!   `speed`, `loop` and `autoplay` are the animator's.
+//! - **The core owns the rules.** Each sprite's playback is the core's one
+//!   [`ClipPlaybackState`] for the entity, which follows its `animator` as
+//!   every kind's does (`Animator::start`, `Animator::apply_to`,
+//!   `animator::publish`, #1671): a new clip cuts to its start, `playing` is
+//!   live (a pause resumes where it stopped), a finished one-shot replays,
+//!   and `speed`, `loop` and `autoplay` are the animator's.
 //! - **The flipbook owns its frames.** A clip's period is its frames, and for
 //!   ping-pong every frame forward then frames `n-2` down to `1` back (the
-//!   ends aren't shown twice): a fold of the clip, so the cursor learns
+//!   ends aren't shown twice): a fold of the clip, so the core learns
 //!   nothing of flipbooks. The kind steps through the period by each frame's
 //!   `duration_ms`, in `f32` milliseconds as `sprite_sync`'s `advance_frame`
 //!   did, so every frame lands on the step it landed on before (an `f64`
 //!   second at a boundary lands a step apart either way, ADR 0139's risk),
-//!   and keeps the cursor's `time` at the same place in seconds.
+//!   and keeps the state's `time` at the same place in seconds.
 //! - **Looping is the clip's and the animator's together**: `loop_mode =
 //!   "once"` plays once, and `animator.loop = false` makes any flipbook play
 //!   once.
@@ -22,11 +22,23 @@
 //!   a sequence's `blend` step) switches clip when the crossfade would start.
 //! - **It writes only on change**: `sprite.source_rect` when the frame shown
 //!   changes, so a still sprite causes no change-detection churn.
+//! - **A clip draws from its own sheet** (#1657): one that names a
+//!   `texture` puts it on `sprite.texture` when it starts (the sprite's
+//!   first clip, or a switch), unless the sprite has it already, so its
+//!   rectangles are cut from the image they were measured on. One that
+//!   names none leaves the sprite's own, and a script's swap of it (a
+//!   palette) holds until a clip with a sheet starts. The sheets are the
+//!   kind's [`textures`](ClipKind::textures), which the animation package
+//!   loads with the scene's.
+//! - **A frame's `event` is said when the frame is shown while playing**
+//!   (#1656): each time the period reaches it (twice a period for a
+//!   ping-pong's middle frame), once however long it shows, and for a sprite
+//!   that starts paused, when it starts playing. A step that passes several
+//!   frames says each one's.
 
 use crate::clip::{LoopMode, SpriteAnimClip};
-use flint_animation::animator::{self, Animator};
-use flint_animation::{ClipEnd, ClipKind, ClipPlaybackState};
-use flint_core::components as comp;
+use flint_animation::animator;
+use flint_animation::{ClipKind, ClipNews, ClipPlaybackState, Playing};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use std::collections::{BTreeSet, HashMap};
@@ -65,7 +77,7 @@ impl Book {
         }
     }
 
-    /// One period, in seconds: the cursor's clip length.
+    /// One period, in seconds: the clock's clip length.
     fn period(&self) -> f64 {
         *self.starts.last().unwrap_or(&0) as f64 / 1000.0
     }
@@ -78,6 +90,11 @@ impl Book {
         self.clip.frames[self.order[step]].duration_ms as f32
     }
 
+    /// The event the frame at `step` says when shown, if any.
+    fn event(&self, step: usize) -> Option<&str> {
+        self.clip.frames[self.order[step]].event.as_deref()
+    }
+
     /// The step a time into the period falls in, and the ms into it.
     fn step_at(&self, time: f64) -> (usize, f32) {
         let ms = time * 1000.0;
@@ -88,7 +105,7 @@ impl Book {
         (step, (ms - self.starts[step] as f64) as f32)
     }
 
-    /// The step's place on the cursor, in seconds.
+    /// The step's place on the clock, in seconds.
     fn time_of(&self, step: usize, elapsed_ms: f32) -> f64 {
         (self.starts[step] as f64 + elapsed_ms as f64) / 1000.0
     }
@@ -106,15 +123,14 @@ impl Book {
     }
 }
 
-/// One sprite's flipbook: the cursor and where in its clip's frames it is.
+/// Where in its clip's frames a sprite is, beside its playback.
 #[derive(Debug, Clone)]
-struct Playing {
-    state: ClipPlaybackState,
+struct Cursor {
     /// The step of the period shown and the ms into it, as `advance_frame`
     /// stepped them
     step: usize,
     elapsed_ms: f32,
-    /// The cursor's time as the kind last set it: another time is the
+    /// The playback's time as the kind last set it: another time is the
     /// rules' (a new clip, a replay), which the frames follow
     time_set: f64,
     /// The clip and step whose rectangle the sprite shows
@@ -122,6 +138,33 @@ struct Playing {
     /// A crossfade was cut this frame: the animator's `blend_target` is
     /// retired, or it would ask again
     cut: bool,
+    /// The step's event has been said (or the step has none to say): it is
+    /// said once, the first frame the step is shown while playing
+    heard: bool,
+}
+
+impl Cursor {
+    /// At `time` into `book`, nothing shown or said yet.
+    fn at(book: &Book, time: f64) -> Self {
+        let (step, elapsed_ms) = book.step_at(time);
+        Self {
+            step,
+            elapsed_ms,
+            time_set: time,
+            shown: None,
+            cut: false,
+            heard: false,
+        }
+    }
+
+    /// Say the event of the step it stands on, unless it was said already.
+    fn hear(&mut self, entity: EntityId, book: &Book, news: &mut ClipNews) {
+        if !std::mem::replace(&mut self.heard, true) {
+            if let Some(event) = book.event(self.step) {
+                news.passed(entity, &book.clip.name, event);
+            }
+        }
+    }
 }
 
 /// The flipbook clip kind: every `.sprite.toml` clip the scene can see, and
@@ -129,7 +172,7 @@ struct Playing {
 #[derive(Default)]
 pub struct FlipbookKind {
     books: HashMap<String, Book>,
-    playing: HashMap<EntityId, Playing>,
+    cursors: HashMap<EntityId, Cursor>,
 }
 
 impl FlipbookKind {
@@ -140,22 +183,6 @@ impl FlipbookKind {
     /// Register a clip; one of the same name replaces it.
     pub fn add_clip(&mut self, clip: SpriteAnimClip) {
         self.books.insert(clip.name.clone(), Book::of(clip));
-    }
-
-    /// The animator as this clip plays it: `loop` is the animator's and the
-    /// clip's together.
-    fn as_played<'a>(&self, animator: &Animator<'a>, current: Option<&str>) -> Animator<'a> {
-        let mut played = animator.clone();
-        let clip = match current {
-            Some(current)
-                if animator.clip.is_empty() || !self.books.contains_key(animator.clip) =>
-            {
-                current
-            }
-            _ => animator.clip,
-        };
-        played.looping = animator.looping && self.books.get(clip).is_none_or(Book::loops);
-        played
     }
 }
 
@@ -173,164 +200,152 @@ impl ClipKind for FlipbookKind {
         self.books.len()
     }
 
-    fn active_count(&self) -> usize {
-        self.playing.len()
-    }
-
     fn has_clip(&self, clip: &str) -> bool {
         self.books.contains_key(clip)
     }
 
-    /// Every sprite with an animator (or, for one release, the retired
-    /// `sprite_animator`, which `Animator::of` reads as one) whose clip is a
-    /// flipbook.
-    fn sync_from_world(&mut self, world: &FlintWorld) {
-        let entities: BTreeSet<EntityId> = world
-            .entities_with_component(comp::ANIMATOR)
-            .iter()
-            .chain(world.entities_with_component(comp::SPRITE_ANIMATOR))
-            .copied()
+    /// The sheets the clips name, each once.
+    fn textures(&self) -> Vec<String> {
+        let sheets: BTreeSet<&str> = self
+            .books
+            .values()
+            .filter_map(|b| b.clip.texture.as_deref())
             .collect();
-        for entity in entities {
-            if !world
-                .get_components(entity)
-                .is_some_and(|c| c.has(comp::SPRITE))
-            {
-                continue;
-            }
-            let animator = Animator::of(world, entity);
-            let books = &self.books;
-            let duration_of = |name: &str| books.get(name).map(Book::period);
-            match self.playing.get(&entity).map(|p| p.state.clip_name.clone()) {
-                Some(current) => {
-                    let played = self.as_played(&animator, Some(&current));
-                    let books = &self.books;
-                    let duration_of = |name: &str| books.get(name).map(Book::period);
-                    let p = self.playing.get_mut(&entity).expect("just found");
-                    played.apply_to(&mut p.state, duration_of);
-                    // A crossfade is a cut: the target plays from its start
-                    if let Some(period) = duration_of(&p.state.blend_target) {
-                        let target = p.state.blend_target.clone();
-                        p.state.cut_to(&target, period);
-                        p.cut = true;
-                    }
-                }
-                None => {
-                    let played = self.as_played(&animator, None);
-                    if let Some(mut state) = played.start(duration_of) {
-                        let mut cut = false;
-                        if let Some(period) = duration_of(&state.blend_target) {
-                            let target = state.blend_target.clone();
-                            state.cut_to(&target, period);
-                            cut = true;
-                        }
-                        let time = state.time;
-                        let (step, elapsed_ms) = self
-                            .books
-                            .get(&state.clip_name)
-                            .map_or((0, 0.0), |b| b.step_at(time));
-                        self.playing.insert(
-                            entity,
-                            Playing {
-                                state,
-                                step,
-                                elapsed_ms,
-                                time_set: time,
-                                shown: None,
-                                cut,
-                            },
-                        );
-                    }
-                }
-            }
-        }
+        sheets.into_iter().map(str::to_string).collect()
     }
 
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, ends: &mut Vec<ClipEnd>) {
+    /// On a sprite with an animator.
+    fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64> {
+        let book = self.books.get(clip)?;
+        world
+            .get_components(entity)?
+            .has(crate::SPRITE)
+            .then(|| book.period())
+    }
+
+    fn loops(&self, clip: &str) -> bool {
+        self.books.get(clip).is_none_or(Book::loops)
+    }
+
+    /// A crossfade is a cut: the target plays from its start.
+    fn follow(
+        &mut self,
+        _world: &FlintWorld,
+        entity: EntityId,
+        state: &mut ClipPlaybackState,
+        _started: bool,
+    ) {
+        let target = self.books.get(&state.blend_target).map(|b| b.period());
+        if let Some(period) = target {
+            let clip = std::mem::take(&mut state.blend_target);
+            state.cut_to(&clip, period);
+        }
+        let Some(book) = self.books.get(&state.clip_name) else {
+            return;
+        };
+        let cursor = self
+            .cursors
+            .entry(entity)
+            .or_insert_with(|| Cursor::at(book, state.time));
+        cursor.cut |= target.is_some();
+    }
+
+    fn advance(
+        &mut self,
+        world: &mut FlintWorld,
+        mut playing: Playing<'_>,
+        dt: f64,
+        news: &mut ClipNews,
+    ) {
         let dt_ms = (dt * 1000.0) as f32;
-        for (&entity, p) in &mut self.playing {
-            let Some(book) = self.books.get(&p.state.clip_name) else {
+        for (entity, state) in playing.iter_mut() {
+            let (Some(book), Some(p)) = (
+                self.books.get(&state.clip_name),
+                self.cursors.get_mut(&entity),
+            ) else {
                 continue;
             };
             if book.order.is_empty() {
                 continue;
             }
-            // The rules moved the cursor (a new clip, a replay): the frames
+            // The rules moved the clock (a new clip, a replay): the frames
             // follow it
-            let clip_moved = p
-                .shown
-                .as_ref()
-                .is_some_and(|(c, _)| *c != p.state.clip_name);
-            if p.state.time != p.time_set || clip_moved {
-                (p.step, p.elapsed_ms) = book.step_at(p.state.time);
+            let clip_moved = p.shown.as_ref().is_some_and(|(c, _)| *c != state.clip_name);
+            if state.time != p.time_set || clip_moved {
+                (p.step, p.elapsed_ms) = book.step_at(state.time);
+                p.heard = false;
             }
-            if p.state.playing {
+            if state.playing {
+                // The frame it stands on, first shown playing now
+                p.hear(entity, book, news);
                 let end = book.order.len() - 1;
-                p.elapsed_ms += dt_ms * p.state.speed as f32;
+                p.elapsed_ms += dt_ms * state.speed as f32;
                 // Forward, as `advance_frame` stepped
-                while p.state.playing && p.elapsed_ms >= book.duration_ms(p.step) {
-                    if p.step == end && !p.state.looping {
+                while state.playing && p.elapsed_ms >= book.duration_ms(p.step) {
+                    if p.step == end && !state.looping {
                         p.elapsed_ms = book.duration_ms(p.step);
-                        p.state.finish_at(book.period());
-                        ends.push(ClipEnd {
-                            entity_id: entity,
-                            clip_name: p.state.clip_name.clone(),
-                        });
+                        state.finish_at(book.period());
+                        news.ended(entity, &state.clip_name);
                         break;
                     }
                     p.elapsed_ms -= book.duration_ms(p.step);
                     p.step = if p.step == end { 0 } else { p.step + 1 };
+                    p.heard = false;
+                    p.hear(entity, book, news);
                 }
                 // Backward, for a negative speed
-                while p.state.playing && p.elapsed_ms < 0.0 {
-                    if p.step == 0 && !p.state.looping {
+                while state.playing && p.elapsed_ms < 0.0 {
+                    if p.step == 0 && !state.looping {
                         p.elapsed_ms = 0.0;
-                        p.state.finish_at(0.0);
-                        ends.push(ClipEnd {
-                            entity_id: entity,
-                            clip_name: p.state.clip_name.clone(),
-                        });
+                        state.finish_at(0.0);
+                        news.ended(entity, &state.clip_name);
                         break;
                     }
                     p.step = if p.step == 0 { end } else { p.step - 1 };
                     p.elapsed_ms += book.duration_ms(p.step);
+                    p.heard = false;
+                    p.hear(entity, book, news);
                 }
-                if p.state.playing {
-                    p.state.time = book.time_of(p.step, p.elapsed_ms);
+                if state.playing {
+                    state.time = book.time_of(p.step, p.elapsed_ms);
                 }
             }
-            p.time_set = p.state.time;
+            p.time_set = state.time;
 
-            let shown = (p.state.clip_name.clone(), p.step);
+            let shown = (state.clip_name.clone(), p.step);
             let changed = p.shown.as_ref() != Some(&shown);
-            if !changed && !p.state.is_unpublished() && !p.cut {
+            if !changed && !p.cut {
                 continue;
             }
             let Some(mut comps) = world.get_components_mut(entity) else {
                 continue;
             };
             if changed {
-                comps.set_field(comp::SPRITE, "source_rect", book.rect(p.step));
+                // A clip that starts puts its sheet on the sprite (#1657)
+                let started = p.shown.as_ref().is_none_or(|(c, _)| *c != shown.0);
+                if let Some(sheet) = book.clip.texture.as_deref().filter(|_| started) {
+                    let worn = comps
+                        .get_field(crate::SPRITE, "texture")
+                        .and_then(|t| t.as_str());
+                    if worn != Some(sheet) {
+                        comps.set_field(crate::SPRITE, "texture", toml::Value::from(sheet));
+                    }
+                }
+                comps.set_field(crate::SPRITE, "source_rect", book.rect(p.step));
                 p.shown = Some(shown);
             }
             if std::mem::take(&mut p.cut) {
                 animator::write(&mut comps).no_blend();
             }
-            // A one-shot's end, an autoplay's start: the animator says so
-            animator::publish(&mut p.state, &mut comps);
         }
     }
 
-    fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState> {
-        self.playing.get(&entity).map(|p| &p.state)
-    }
-
-    fn reset(&mut self, entity: EntityId) {
-        self.playing.remove(&entity);
+    fn forget(&mut self, entity: EntityId) {
+        self.cursors.remove(&entity);
     }
 
     fn clear(&mut self) {
-        self.playing.clear();
+        self.cursors.clear();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

@@ -64,8 +64,40 @@ impl Gpu {
         }
     }
 
-    /// A scene renderer for this target, the same for a window and a still.
+    /// A scene renderer for this target, the same for a window and a still,
+    /// with the render features of the run's packages (ADR 0141 section 11,
+    /// #1785): `config`'s own (an editor's package's, which it names), then
+    /// each of the run's it hasn't, as the player and `flint render` have
+    /// them. Every editor builds its renderer here, so none asks for them
+    /// and none goes without.
     pub fn scene_renderer(&self, config: RendererConfig) -> SceneRenderer {
+        self.scene_renderer_in(config, None)
+    }
+
+    /// [`Gpu::scene_renderer`] for a scene's project: of the run's
+    /// features, only those of a package its `[packages]` lets in
+    /// (`packages`, `None`: every one; #1801). The scene viewer's.
+    pub fn scene_renderer_in(
+        &self,
+        config: RendererConfig,
+        packages: Option<&flint_core::package::InUse>,
+    ) -> SceneRenderer {
+        self.scene_renderer_with(config, crate::app::run_points(), packages)
+    }
+
+    /// [`Gpu::scene_renderer_in`] with the features `points` carry.
+    pub(crate) fn scene_renderer_with(
+        &self,
+        mut config: RendererConfig,
+        points: &flint_package::cli::Points,
+        packages: Option<&flint_core::package::InUse>,
+    ) -> SceneRenderer {
+        config.features = flint_package::render::RenderFeatures::with_own(
+            points,
+            "edit",
+            std::mem::take(&mut config.features),
+            packages,
+        );
         SceneRenderer::new_headless(
             &self.device,
             &self.queue,

@@ -539,6 +539,7 @@ mod tests {
             splat_rules: Vec::new(),
             splat: Default::default(),
             grass: None,
+            scatter: Vec::new(),
         }
     }
 

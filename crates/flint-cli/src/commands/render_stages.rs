@@ -291,19 +291,17 @@ pub(super) fn run_stages(
                         written_by: "flint render",
                         notes: Vec::new(),
                     },
-                    stage.replay_inputs.take().map(|inputs| {
-                        crate::commands::render_frame_dump::ReplayFacts {
-                            inputs,
-                            particles: stage.game.particles(),
-                        }
-                    }),
+                    stage
+                        .replay_inputs
+                        .take()
+                        .map(|inputs| crate::commands::render_frame_dump::ReplayFacts { inputs }),
                 )?;
                 for line in said {
                     say!("{line}");
                 }
             }
             if wants_text || wants_flips || report_file.is_some() || reads_glyphs {
-                texts.push(stage.renderer.style_text(&ctx.device, "ascii"));
+                texts.push(stage.renderer.drawn_text(&ctx.device));
             }
             if report_json {
                 let (column, row) = cells[i];

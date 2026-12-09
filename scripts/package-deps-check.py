@@ -58,15 +58,12 @@ REPO = Path(__file__).resolve().parent.parent
 LAUNCHERS = ("flint-player", "flint-cli")
 REPO_SLUG = "chrischaps/Flint"
 
-# (crate, dependency): (issue that ends it, why it is still there).
-EXCEPTIONS = {
-    ("flint-procgen", "flint-wooze"): (
-        1659,
-        "procgen's `living` feature (on by default, and asked for by flint-living) "
-        "checks a scene's `[wooze]` and `[living.species]` against the wooze field: "
-        "living's part, which #1659 moves into living (ADR 0138 decision 6's one exception)",
-    ),
-}
+# (crate, dependency): (issue that ends it, why it is still there). Empty
+# since #1659 moved the wooze field's checks out of flint-procgen into the
+# living package, which ended ADR 0138 decision 6's one exception
+# (flint-procgen -> flint-wooze). The self-test plants one to hold the rules
+# for an exception.
+EXCEPTIONS = {}
 
 
 # --- the owners ------------------------------------------------------------
@@ -204,7 +201,9 @@ def issue_open(number):
         return None
 
 
-def check(meta, packages, issue_state=issue_open):
+def check(meta, packages, issue_state=issue_open, exceptions=None):
+    if exceptions is None:
+        exceptions = EXCEPTIONS
     """(failures, notes, edges): edges is [(crate, owner, dep, dep owner, how)].
     `issue_state(n)` says whether an exception's issue is open (None: unknown)."""
     owner, failures = owners(packages)
@@ -317,7 +316,7 @@ def check(meta, packages, issue_state=issue_open):
                     stray = sorted(turned_on_by(pkg, key) - named)
                     if named and not stray:
                         ok, how = True, f"{mine}'s [with.{theirs}]"
-                    elif (krate, dep["name"]) not in EXCEPTIONS:
+                    elif (krate, dep["name"]) not in exceptions:
                         failures.append(
                             f"{krate} (the `{mine}` package) has {dep['name']} (the `{theirs}` "
                             f"package) as an optional {what}{where} for its [with.{theirs}] part, "
@@ -330,9 +329,9 @@ def check(meta, packages, issue_state=issue_open):
             if ok:
                 edges.append((krate, mine, dep["name"], theirs, how))
                 continue
-            if (krate, dep["name"]) in EXCEPTIONS:
+            if (krate, dep["name"]) in exceptions:
                 seen_exceptions.add((krate, dep["name"]))
-                edges.append((krate, mine, dep["name"], theirs, f"excepted until #{EXCEPTIONS[(krate, dep['name'])][0]}"))
+                edges.append((krate, mine, dep["name"], theirs, f"excepted until #{exceptions[(krate, dep['name'])][0]}"))
                 continue
             if mine == kernel:
                 fix = (
@@ -353,7 +352,7 @@ def check(meta, packages, issue_state=issue_open):
                     f"optional under `[with.{theirs}]`"
                 )
 
-    for (krate, dep), (issue, why) in sorted(EXCEPTIONS.items()):
+    for (krate, dep), (issue, why) in sorted(exceptions.items()):
         if (krate, dep) not in seen_exceptions:
             failures.append(
                 f"the exception for {krate} -> {dep} (#{issue}) excuses nothing now (the edge "
@@ -391,12 +390,8 @@ def self_test(meta, packages):
              "features": [], "uses_default_features": True, "req": "*"}
         )
 
-    def drop(m, krate, dep):
-        c = crate(m, krate)
-        c["dependencies"] = [d for d in c["dependencies"] if d["name"] != dep]
-
     open_ = lambda n: True  # noqa: E731
-    cases = []  # (label, mutate meta, mutate packages, issue_state, expected text or None)
+    cases = []  # (label, mutate meta, mutate packages, issue_state, expected text or None[, exceptions])
     cases.append(("main as it is", None, None, open_, None))
     cases.append(("flint-render gains flint-physics (#1624's done-when)",
                   lambda m: plant(m, "flint-render", "flint-physics"), None, open_,
@@ -428,7 +423,7 @@ def self_test(meta, packages):
                   None, lambda p: p["rhythm"]["requires"].remove("audio"), open_,
                   "flint-rhythm-game (the `rhythm` package) has a dependency on flint-audio"))
     cases.append(("a [with] part's dependency turned on by default",
-                  lambda m: crate(m, "flint-procgen")["features"]["default"].append("terrain"), None,
+                  lambda m: crate(m, "flint-procgen")["features"].setdefault("default", []).append("terrain"), None,
                   open_, "doesn't name turn it on: `default`"))
     cases.append(("a [with] part's dependency that isn't optional",
                   lambda m: [d.update(optional=False) for d in crate(m, "flint-procgen")["dependencies"]
@@ -446,6 +441,9 @@ def self_test(meta, packages):
                   lambda m: crate(m, "flint-living")["features"]["player"].append("flint-procgen/terrain"),
                   None, open_, "(from its feature `player`)"))
     def by_default(m):
+        # procgen's `default` is empty since #1659 (it was `living`): give
+        # it a [with] part to bring in
+        crate(m, "flint-procgen")["features"]["default"] = ["terrain"]
         for d in crate(m, "flint-asset-gen")["dependencies"]:
             if d["name"] == "flint-procgen":
                 d["uses_default_features"] = True
@@ -460,23 +458,31 @@ def self_test(meta, packages):
     cases.append(("a crate in a package's folder its manifest doesn't list",
                   None, lambda p: p["vehicle"]["crates"].remove("flint-vehicle"), open_,
                   "flint-vehicle is in packages/vehicle/ but"))
-    cases.append(("an exception whose edge is gone",
-                  lambda m: drop(m, "flint-procgen", "flint-wooze"), None, open_,
-                  "excuses nothing now"))
-    cases.append(("an exception whose issue is closed", None, None, lambda n: False,
-                  "which is closed, but the edge is still there"))
+    # The list is empty since #1659: each exception case plants one, and the
+    # edge it excuses (procgen's old flint-wooze, ADR 0138's one exception)
+    planted = {("flint-procgen", "flint-wooze"): (1659, "planted by the self-test")}
+    reverse = lambda m: plant(m, "flint-procgen", "flint-wooze", optional=True)  # noqa: E731
+    cases.append(("procgen naming living's crate (#1659's edge) fails",
+                  reverse, None, open_,
+                  "flint-procgen (the `procgen` package) has a dependency on flint-wooze"))
+    cases.append(("... and passes under an open exception",
+                  reverse, None, open_, None, planted))
+    cases.append(("an exception whose edge is gone", None, None, open_,
+                  "excuses nothing now", planted))
+    cases.append(("an exception whose issue is closed", reverse, None, lambda n: False,
+                  "which is closed, but the edge is still there", planted))
     cases.append(("a crate two manifests claim",
                   None, lambda p: p["physics"]["crates"].append("flint-render"), open_,
                   "flint-render is in two manifests"))
 
     bad = 0
-    for label, mutate_meta, mutate_packages, state, expected in cases:
+    for label, mutate_meta, mutate_packages, state, expected, *exceptions in cases:
         m, p = copy.deepcopy(meta), copy.deepcopy(packages)
         if mutate_meta:
             mutate_meta(m)
         if mutate_packages:
             mutate_packages(p)
-        failures, _, _ = check(m, p, issue_state=state)
+        failures, _, _ = check(m, p, issue_state=state, exceptions=(exceptions or [{}])[0])
         text = "\n".join(failures)
         if expected is None:
             ok = not failures

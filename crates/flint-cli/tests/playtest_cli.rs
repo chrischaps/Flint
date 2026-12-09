@@ -525,6 +525,82 @@ fn two_test_scripts_run_side_by_side_and_say_which_failed() {
     assert_eq!(entities, ["playtest", "playtest_2"], "{d:#}");
 }
 
+/// #1663: a test script that calls `test_pass()` decides the run, so with
+/// neither `--exit-after` nor `--timeout` the default end is a timeout, not
+/// a pass, and the report names the script it waited for. A script that only
+/// watches (asserts, `test_fail`) still passes there, and `--exit-after`
+/// still ends a run passing.
+#[test]
+fn a_test_script_that_passes_the_run_makes_the_default_end_a_timeout() {
+    // The checks pass only once all three coins are taken and 12 s have
+    // gone, past the default 10 s
+    let slow = COIN_CHECKS.replace("if taken == 3", "if taken == 3 && total_time() > 12.0");
+    let dir = coin_project(
+        "default-end",
+        &[
+            ("slow.rhai", slow.as_str()),
+            ("coins.rhai", COIN_CHECKS),
+            (
+                "watch.rhai",
+                "fn on_update() {\n\
+                 \x20   test_assert(get_position(get_entity(\"crate\")).y > 0.5, \"the crate stays up\");\n\
+                 \x20   if get_position(get_entity(\"crate\")).x < -1.0 { test_fail(\"walked back\"); }\n\
+                 }\n",
+            ),
+        ],
+    );
+
+    // The test track's case: the verdict comes after the default end
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/slow.rhai"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "timeout");
+    assert_eq!(kinds(&d), ["timeout"]);
+    assert!(
+        (d["game_time"].as_f64().unwrap() - 10.0).abs() < 1e-6,
+        "{d:#}"
+    );
+    let awaited = d["awaits_verdict"].as_array().unwrap();
+    assert_eq!(awaited.len(), 1, "{d:#}");
+    assert!(awaited[0]
+        .as_str()
+        .unwrap()
+        .ends_with("playtests/slow.rhai"));
+    let why = d["failures"][0]["message"].as_str().unwrap();
+    assert!(
+        why.contains("slow.rhai") && why.contains("test_pass()") && why.contains("--timeout"),
+        "{why}"
+    );
+
+    // Given time, it passes; given an end, the end passes as before
+    let (out, d) = playtest(
+        &dir,
+        &["--test-script", "playtests/slow.rhai", "--timeout", "15"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+    let (out, d) = playtest(
+        &dir,
+        &["--test-script", "playtests/slow.rhai", "--exit-after", "10"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "exit_after");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+
+    // A verdict before the default end passes, the script still named
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/coins.rhai"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass");
+    assert_eq!(d["awaits_verdict"].as_array().unwrap().len(), 1, "{d:#}");
+
+    // A script that only watches never passes the run, so the default end
+    // still does
+    let (out, d) = playtest(&dir, &["--test-script", "playtests/watch.rhai"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "exit_after");
+    assert!(d.get("awaits_verdict").is_none(), "{d:#}");
+}
+
 /// A test script that isn't there stops the run before it starts; one that
 /// doesn't compile, or finds its entity's name taken, is a script error
 #[test]
@@ -842,6 +918,69 @@ fn a_missing_save_fails_the_start() {
     assert!(!dir.join("nope.toml").exists());
 }
 
+/// #1776: `--expression-timeline` steers a playtest as it steers
+/// `flint-player`. Each state reaches `on_expression` on the frame its time
+/// falls in, on the playtest's stepped clock: station 2 from the first
+/// frame, station 6 at 1.5 s, and the input script's checks see each.
+#[test]
+fn an_expression_timeline_steers_the_run_at_its_game_times() {
+    let dir = project(
+        "expression-timeline",
+        "fn on_expression(state) {\n\
+         \x20   let c = get_entity(\"crate\");\n\
+         \x20   set_field(c, \"counter\", \"value\", state.station);\n\
+         \x20   test_log(\"station\", state.station);\n\
+         \x20   test_log(\"at\", total_time());\n\
+         \x20   if state.cut == true { test_log(\"cut\", true); }\n\
+         }\n",
+        "0.5 expect crate counter.value == 2\n\
+         1.4 expect log station == 2\n\
+         1.6 expect crate counter.value == 6\n\
+         1.6 expect log cut == true\n",
+    );
+    std::fs::write(
+        dir.join("stations.timeline.json"),
+        r#"{"events": [
+            {"t": 0, "station": 2},
+            {"t": 1.5, "station": 6, "cut": true}
+        ]}"#,
+    )
+    .unwrap();
+    let args = [
+        "--exit-after",
+        "2",
+        "--expression-timeline",
+        "stations.timeline.json",
+        "--dump",
+        "crate",
+    ];
+    let (out, d) = playtest(&dir, &args);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 4, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // A timeline's numbers are JSON's, so the field holds 6.0
+    assert_eq!(
+        d["entities"]["crate"]["counter"]["value"].as_f64(),
+        Some(6.0)
+    );
+    // The last state arrived on the frame 1.5 s falls in: 90 steps of 1/60
+    // sum to a hair under 1.5, which the timeline takes as 1.5
+    let at = d["log"]["at"].as_f64().unwrap();
+    assert!((1.5 - 1e-9..1.5 + 1.0 / 60.0).contains(&at), "{at}");
+    // And the same bytes twice, as every playtest
+    let (_, again) = playtest(&dir, &args);
+    assert_eq!(d, again);
+
+    // A timeline that isn't there fails the start, naming it, before the scene loads
+    let (out, d) = playtest(&dir, &["--expression-timeline", "nope.timeline.json"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "start_failed");
+    assert_eq!(kinds(&d), ["start"]);
+    let message = d["failures"][0]["message"].as_str().unwrap();
+    assert!(message.contains("nope.timeline.json"), "{message}");
+}
+
 /// #1343: a terrain is ground in a playtest too. A player dropped from
 /// 12 m over a hill comes to rest on it, where `flint-player` stands it
 /// (y = 6.11 on this hill), and `terrain_height` answers in the scripts as
@@ -903,6 +1042,204 @@ fn a_player_dropped_on_a_terrain_comes_to_rest_on_it() {
     assert_eq!(checks.len(), 7, "{d:#}");
     assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
     assert_eq!(d["warnings"]["while_running"], 0, "{d:#}");
+}
+
+/// #1733: a script's `set_position` on the player holds. The director
+/// moves the standing player 8 m across and 2 m up at 1 s; it is there the
+/// frames after, falls onto the floor and stands there two seconds on.
+/// Before, the first-person controller's next step swept from the body's
+/// old pose and wrote it back over the script's, so the move lasted one
+/// frame (Relief's walk from the tour's camera).
+#[test]
+fn a_player_moved_by_set_position_stays_where_it_was_put() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("teleport");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Teleport\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.player]\n[entities.player.transform]\nposition = [0.0, 1.0, 0.0]\n\
+         [entities.player.rigidbody]\nbody_type = \"kinematic\"\n\
+         [entities.player.collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+         [entities.player.character_controller]\nmove_speed = 5.0\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/game.rhai"),
+        "fn on_update() {\n\
+         \x20   let p = get_entity(\"player\");\n\
+         \x20   if persist_get(\"moved\") != true && total_time() >= 1.0 {\n\
+         \x20       test_log(\"before_x\", get_position(p).x);\n\
+         \x20       set_position(p, 8.0, 3.0, -6.0);\n\
+         \x20       persist_set(\"moved\", true);\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "1.1 expect player transform.position.x > 7.99\n\
+         1.1 expect player transform.position.z < -5.99\n\
+         1.1 expect player transform.position.y > 2.5\n\
+         3.0 expect player transform.position.x > 7.99\n\
+         3.0 expect player transform.position.z < -5.99\n\
+         3.0 expect player transform.position.y < 1.5\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.2"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    assert!(d["log"]["before_x"].as_f64().unwrap().abs() < 0.01, "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 6, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}
+
+/// #1769: a `mesh` collider whose triangles come from a procgen spec has
+/// them in a playtest too. Two slabs, each the mock generator's unit cube
+/// drawn 8 m wide: `drawn`'s collider is the spec it draws, `hull`'s a spec
+/// only `collider.model` names. A playtest opens no renderer, so the
+/// procgen package makes the triangles alone, as the terrain's ground
+/// reader does its ground (#1343). Without them each slab is a box of its
+/// 0.2 m `size` (1.6 m wide here), and a ball dropped 3 m out falls past it.
+#[test]
+fn a_ball_dropped_on_a_procgen_mesh_collider_comes_to_rest_on_it() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("procgen-collider");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("specs")).unwrap();
+    for name in ["slab", "slab_hull"] {
+        std::fs::write(
+            dir.join(format!("specs/{name}.procgen.toml")),
+            format!(
+                "generator = \"mock\"\n[meta]\nname = \"{name}\"\nversion = \"1.0.0\"\n\
+                 [seed]\nmode = \"fixed\"\nvalue = 7\n"
+            ),
+        )
+        .unwrap();
+    }
+    let slab = |name: &str, z: f32, collider_model: &str| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [0.0, 0.0, {z}]\n\
+             scale = [8.0, 1.0, 8.0]\n\
+             [entities.{name}.model]\nasset = \"slab\"\n\
+             [entities.{name}.rigidbody]\nbody_type = \"static\"\n\
+             [entities.{name}.collider]\nshape = \"mesh\"\nsize = [0.2, 0.2, 0.2]\n{collider_model}\n"
+        )
+    };
+    let ball = |name: &str, z: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [3.0, 6.0, {z}]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.{name}.collider]\nshape = \"sphere\"\nsize = [1.0, 1.0, 1.0]\n\n"
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Slabs\"\n\n{}{}{}{}",
+            slab("drawn", 0.0, ""),
+            ball("on_drawn", 0.0),
+            slab("hull", 20.0, "model = \"slab_hull\"\n"),
+            ball("on_hull", 20.0),
+        ),
+    )
+    .unwrap();
+    // The cube's top is y = 0.5 and the ball's radius 0.5: each rests at 1
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect on_drawn transform.position.y > 5\n\
+         3.0 expect on_drawn transform.position.y > 0.95\n\
+         3.0 expect on_drawn transform.position.y < 1.05\n\
+         3.0 expect on_hull transform.position.y > 0.95\n\
+         3.0 expect on_hull transform.position.y < 1.05\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // No collider fell back to its box, and physics looked for no file
+    // (the load summary's `missing-asset` for a spec only `collider.model`
+    // names is the schema's, #1768)
+    let said = d["warnings"]["messages"].to_string();
+    assert!(!said.contains("no triangles"), "{said}");
+    assert!(!said.contains("collider: model"), "{said}");
+}
+
+/// #1651: a `spline_mesh` got its collider only from the renderer's sweep,
+/// so in a playtest with no renderer FlintKart's karts fell through the
+/// road. Three rings of road, each with a ball dropped on a control point
+/// (which the path passes through): one swept whole, one in chunks, and
+/// one that says `collider = false`. The first two hold their ball on the
+/// road's top (y = 0.2, the ball's radius 0.5: it rests at 0.7); the third
+/// lets it fall. The paths' `spline_data`, which the script spline
+/// functions read, is there headless too.
+#[test]
+fn a_ball_dropped_on_a_swept_road_rests_on_it_with_no_renderer() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spline-road");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("splines")).unwrap();
+    let ring = |z: f32| {
+        format!(
+            "[spline]\nclosed = true\n\n[sampling]\nspacing = 0.5\n\n\
+             [[control_points]]\nposition = [0, 0, {}]\n\n\
+             [[control_points]]\nposition = [6, 0, {z}]\n\n\
+             [[control_points]]\nposition = [0, 0, {}]\n\n\
+             [[control_points]]\nposition = [-6, 0, {z}]\n",
+            z + 6.0,
+            z - 6.0,
+        )
+    };
+    let road = |name: &str, z: f32, extra: &str| {
+        std::fs::write(dir.join(format!("splines/{name}.spline.toml")), ring(z)).unwrap();
+        format!(
+            "[entities.{name}.spline]\nfile = \"splines/{name}.spline.toml\"\n\
+             [entities.{name}_road.spline_mesh]\nspline = \"{name}\"\n\
+             width = 3.0\nheight = 0.4\n{extra}\n\
+             [entities.on_{name}]\n[entities.on_{name}.transform]\n\
+             position = [0.0, 4.0, {}]\n\
+             [entities.on_{name}.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.on_{name}.collider]\nshape = \"sphere\"\nsize = [1.0, 1.0, 1.0]\n\n",
+            z + 6.0
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Rings\"\n\n{}{}{}",
+            road("whole", 0.0, ""),
+            road("chunked", 40.0, "chunk_size = 8\n"),
+            road("ghost", 80.0, "collider = false\n"),
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect whole spline_data.sample_count > 10\n\
+         0.0 expect 1 entities where spline_chunk.chunk_index == 0\n\
+         3.0 expect on_whole transform.position.y > 0.65\n\
+         3.0 expect on_whole transform.position.y < 0.75\n\
+         3.0 expect on_chunked transform.position.y > 0.65\n\
+         3.0 expect on_chunked transform.position.y < 0.75\n\
+         3.0 expect on_ghost transform.position.y < -5\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 7, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
 }
 
 /// #1764: physics writes a dynamic body's pose as `rotation_quat`, and
@@ -1039,6 +1376,106 @@ fn thrown_ball_run(name: &str, frame_step: &str) -> Value {
     d
 }
 
+/// #1774: a ball dropped from rest, the fall and the world's gravity read
+/// at 1 s; then `set_gravity(0, 0, 0)` and its velocity read twice, which
+/// no pull changes between.
+const MOON_DROP: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    if persist_get("timed") != true && total_time() >= 1.0 {
+        test_log("t", total_time());
+        test_log("fell", 100.0 - get_position(ball).y);
+        test_log("g", get_gravity().y);
+        set_gravity(0.0, 0.0, 0.0);
+        persist_set("timed", true);
+    }
+    if persist_get("v1") != true && total_time() >= 1.5 {
+        test_log("vy_at_1_5", get_velocity(ball).y);
+        persist_set("v1", true);
+    }
+    if persist_get("v2") != true && total_time() >= 2.0 {
+        test_log("vy_at_2", get_velocity(ball).y);
+        test_log("g_after", get_gravity().y);
+        persist_set("v2", true);
+    }
+}
+"#;
+
+/// A drop scene with `table` as its own lines and `manifest` as the
+/// project's `flint.toml`, played for 2.2 s: its log.
+fn moon_drop_run(name: &str, table: &str, manifest: &str) -> Value {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("flint.toml"), manifest).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Drop\"\n\n{table}\n\
+             [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 100.0, 0.0]\n\
+             [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+             [entities.dropper]\n[entities.dropper.script]\nsource = \"game.rhai\"\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), MOON_DROP).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "2.1 expect persist v2 == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "2.2", "--strict"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    d["log"].clone()
+}
+
+/// The issue's done-when, through the player: a scene with
+/// `[physics] gravity = [0, -1.62, 0]` drops a body 1.62/2 m in its first
+/// second (0.8235 by Rapier's semi-implicit steps, within a step of the
+/// read's time); the project's `[project.physics] gravity` is the fall
+/// where the scene says none, and the scene's wins over it; and a script's
+/// `set_gravity` holds from the next step.
+#[test]
+fn a_scene_on_the_moon_drops_a_body_0_81_m_in_its_first_second() {
+    let moon_table = "[physics]\ngravity = [0, -1.62, 0]\n";
+    let mars = "[project.physics]\ngravity = [0.0, -3.71, 0.0]\n";
+    for (name, table, manifest, g) in [
+        ("moon_scene", moon_table, "", -1.62),
+        ("mars_project", "", mars, -3.71),
+        ("moon_over_mars", moon_table, mars, -1.62),
+        ("earth", "", "", -9.81),
+    ] {
+        let log = moon_drop_run(name, table, manifest);
+        let t = log["t"].as_f64().unwrap();
+        let fell = log["fell"].as_f64().unwrap();
+        let read = log["g"].as_f64().unwrap();
+        eprintln!("{name}: fell {fell:.4} m by t = {t:.4} s under {read}");
+        assert!((read - g).abs() < 1e-5, "{name}: get_gravity {read}");
+        // n steps of 1/60 fall g dt² n(n+1)/2; on_update reads after the
+        // last frame's steps, about t * 60 of them
+        let fits = [59.0, 60.0, 61.0]
+            .iter()
+            .any(|n: &f64| (fell + g * n * (n + 1.0) / 7200.0).abs() < 2e-3);
+        assert!(fits, "{name}: fell {fell} m by {t} s under {g}");
+        if name == "moon_scene" {
+            assert!((fell - 0.81).abs() < 0.03, "about 1.62/2: {fell}");
+        }
+        let (v1, v2) = (
+            log["vy_at_1_5"].as_f64().unwrap(),
+            log["vy_at_2"].as_f64().unwrap(),
+        );
+        assert!(
+            (v1 - v2).abs() < 1e-5,
+            "{name}: no pull after set_gravity: {v1} then {v2}"
+        );
+        assert_eq!(log["g_after"].as_f64().unwrap(), 0.0, "{name}");
+    }
+}
+
 #[test]
 fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps() {
     const G: f64 = 9.81;
@@ -1071,5 +1508,526 @@ fn a_ball_launched_by_set_velocity_lands_where_ballistics_says_at_30_and_144_fps
     assert!(
         (ranges[0] - ranges[1]).abs() < 0.01,
         "30 and 144 fps land apart: {ranges:?}"
+    );
+}
+
+/// #1773: a resting crate frozen (`kinematic`), lifted by its script and
+/// let go (`dynamic`) falls from where it was left; and a falling ball
+/// whose `gravity_scale` is written 0 stops gaining speed from the next
+/// step. Both through `set_field` on the `rigidbody` table.
+const FREEZER: &str = r#"
+fn on_update() {
+    let c = get_entity("crate");
+    let b = get_entity("ball");
+    let t = total_time();
+    if persist_get("frozen") != true && t >= 1.0 {
+        test_log("rest_y", get_position(c).y);
+        set_field(c, "rigidbody", "body_type", "kinematic");
+        persist_set("frozen", true);
+    }
+    if persist_get("lifted") != true && t >= 1.2 {
+        set_position(c, 3.0, 4.0, 1.0);
+        persist_set("lifted", true);
+    }
+    if persist_get("let_go") != true && t >= 2.0 {
+        test_log("held_y", get_position(c).y);
+        set_field(c, "rigidbody", "body_type", "dynamic");
+        persist_set("let_go", true);
+    }
+    if persist_get("mid_fall") != true && t >= 2.25 {
+        test_log("falling_y", get_position(c).y);
+        persist_set("mid_fall", true);
+    }
+    if persist_get("landed") != true && t >= 3.5 {
+        let p = get_position(c);
+        test_log("landed_x", p.x);
+        test_log("landed_y", p.y);
+        test_log("landed_z", p.z);
+        persist_set("landed", true);
+    }
+    if persist_get("weightless") != true && t >= 0.5 {
+        test_log("vy_at_switch", get_velocity(b).y);
+        set_field(b, "rigidbody", "gravity_scale", 0.0);
+        persist_set("weightless", true);
+    }
+    if persist_get("drifted") != true && t >= 1.5 {
+        test_log("vy_later", get_velocity(b).y);
+        persist_set("drifted", true);
+    }
+}
+"#;
+
+#[test]
+fn a_crate_frozen_lifted_and_let_go_falls_from_where_it_was_left() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("freeze");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Freeze\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.crate]\n[entities.crate.transform]\nposition = [0.0, 0.5, 0.0]\n\
+         [entities.crate.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.crate.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [-10.0, 100.0, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), FREEZER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "3.8 expect persist landed == true\n3.8 expect persist drifted == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = |k: &str| {
+        d["log"][k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {d:#}"))
+    };
+    eprintln!("{:#}", d["log"]);
+    assert!((log("rest_y") - 0.5).abs() < 0.02, "resting: {d:#}");
+    assert!((log("held_y") - 4.0).abs() < 1e-3, "held in the air: {d:#}");
+    let falling = log("falling_y");
+    assert!(falling < 3.9 && falling > 3.0, "falling from 4 m: {d:#}");
+    assert!((log("landed_x") - 3.0).abs() < 0.02, "{d:#}");
+    assert!((log("landed_z") - 1.0).abs() < 0.02, "{d:#}");
+    assert!((log("landed_y") - 0.5).abs() < 0.02, "on the floor: {d:#}");
+    // Weightless from the next step: the speed it had, a second later
+    let (v0, v1) = (log("vy_at_switch"), log("vy_later"));
+    assert!(v0 < -4.0, "falling when switched: {d:#}");
+    assert!((v1 - v0).abs() < 0.2, "{v0} m/s then {v1} m/s: {d:#}");
+}
+
+/// #1650: a script moves dynamic bodies. A ball dropped onto the floor is
+/// respawned at 1 s, 6 m up and 4 m over, at rest (`set_position` and
+/// `set_velocity`); a crate is pinned 5 m up every frame for 2 s (FlintKart's
+/// respawn hold), then let go. Each falls from where it was put.
+const RESPAWNER: &str = r#"
+fn on_update() {
+    let ball = get_entity("ball");
+    let pinned = get_entity("pinned");
+    let t = total_time();
+    // Where the steps left it, before this frame's pin
+    if persist_get("held") != true && t >= 1.9 {
+        test_log("held_y", get_position(pinned).y);
+        persist_set("held", true);
+    }
+    if t < 2.0 {
+        set_position(pinned, -3.0, 5.0, 0.0);
+        set_velocity(pinned, 0.0, 0.0, 0.0);
+    }
+    if persist_get("placed") != true {
+        if t >= 1.0 {
+            test_log("rest_y", get_position(ball).y);
+            set_position(ball, 4.0, 6.0, 0.0);
+            set_velocity(ball, 0.0, 0.0, 0.0);
+            set_angular_velocity(ball, 0.0, 0.0, 0.0);
+            persist_set("placed", true);
+        }
+    } else if persist_get("after") != true {
+        let p = get_position(ball);
+        test_log("after_x", p.x);
+        test_log("after_y", p.y);
+        test_log("after_vy", get_velocity(ball).y);
+        persist_set("after", true);
+    }
+    if persist_get("ended") != true && t >= 3.8 {
+        let b = get_position(ball);
+        let c = get_position(pinned);
+        test_log("ball_x", b.x);
+        test_log("ball_y", b.y);
+        test_log("pinned_x", c.x);
+        test_log("pinned_y", c.y);
+        persist_set("ended", true);
+    }
+}
+"#;
+
+#[test]
+fn a_script_respawns_a_ball_and_pins_a_crate_in_the_air() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("respawn");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Respawn\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.ball]\n[entities.ball.transform]\nposition = [0.0, 2.0, 0.0]\n\
+         [entities.ball.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.ball.collider]\nshape = \"sphere\"\nsize = [0.5, 0.5, 0.5]\n\n\
+         [entities.pinned]\n[entities.pinned.transform]\nposition = [-3.0, 0.5, 0.0]\n\
+         [entities.pinned.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.pinned.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), RESPAWNER).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "3.9 expect persist after == true\n3.9 expect persist ended == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = |k: &str| {
+        d["log"][k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {d:#}"))
+    };
+    assert!((log("rest_y") - 0.25).abs() < 0.02, "on the floor: {d:#}");
+    // The frame after: where it was put, a step or two's fall from rest
+    assert!((log("after_x") - 4.0).abs() < 1e-3, "{d:#}");
+    let y = log("after_y");
+    assert!(y < 6.0 && y > 5.98, "6 m up, just let go: {d:#}");
+    assert!(
+        log("after_vy") > -0.5,
+        "from rest, not the fall's speed: {d:#}"
+    );
+    // Pinned against gravity for two seconds
+    assert!((log("held_y") - 5.0).abs() < 0.01, "held at 5 m: {d:#}");
+    // Then each falls from where it was put, to the floor below
+    assert!((log("ball_x") - 4.0).abs() < 0.02, "{d:#}");
+    assert!((log("ball_y") - 0.25).abs() < 0.02, "{d:#}");
+    assert!((log("pinned_x") + 3.0).abs() < 0.02, "{d:#}");
+    assert!((log("pinned_y") - 0.5).abs() < 0.02, "{d:#}");
+}
+
+/// #1772: a pad's `on_collision(other, contact)` reads how hard a ball hit
+/// it. Two 1 kg balls fall onto two pads, one from 0.5 m and one from 2 m;
+/// each pad logs the first hit's impulse and where and which way it was
+/// pushed. The bell's old one-argument `on_collision(other)` still rings.
+const PAD: &str = r#"
+fn on_collision(other, contact) {
+    let me = entity_name(self_entity());
+    if persist_get(me) != true {
+        persist_set(me, true);
+        test_log(me + "_impulse", contact.impulse);
+        test_log(me + "_ny", contact.ny);
+        test_log(me + "_x", contact.x);
+        test_log(me + "_y", contact.y);
+        test_log(me + "_by", entity_name(other));
+    }
+}
+"#;
+
+const BELL: &str = r#"
+fn on_collision(other) {
+    persist_set("bell", true);
+}
+"#;
+
+#[test]
+fn a_pad_reads_a_harder_hit_from_a_higher_drop() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("contact_impulse");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let pad = |name: &str, x: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x}, -0.5, 0.0]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"static\"\n\
+             [entities.{name}.collider]\nshape = \"box\"\nsize = [2.0, 1.0, 2.0]\n\
+             [entities.{name}.script]\nsource = \"pad.rhai\"\n\n"
+        )
+    };
+    // A ball's bottom `h` over its pad: its centre is h + 0.1
+    let ball = |name: &str, x: f32, h: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x}, {}, 0.0]\n\
+             [entities.{name}.rigidbody]\nbody_type = \"dynamic\"\nmass = 1.0\n\
+             [entities.{name}.collider]\nshape = \"sphere\"\nsize = [0.2, 0.2, 0.2]\n\n",
+            h + 0.1
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Pads\"\n\n{}{}{}{}{}\
+         [entities.bell]\n[entities.bell.transform]\nposition = [8.0, -0.5, 0.0]\n\
+         [entities.bell.rigidbody]\nbody_type = \"static\"\n\
+         [entities.bell.collider]\nshape = \"box\"\nsize = [2.0, 1.0, 2.0]\n\
+         [entities.bell.script]\nsource = \"bell.rhai\"\n",
+        pad("low_pad", 0.0),
+        pad("high_pad", 4.0),
+        ball("low_ball", 0.0, 0.5),
+        ball("high_ball", 4.0, 2.0),
+        ball("bell_ball", 8.0, 0.3),
+    );
+    std::fs::write(dir.join("game.scene.toml"), scene).unwrap();
+    std::fs::write(dir.join("scripts/pad.rhai"), PAD).unwrap();
+    std::fs::write(dir.join("scripts/bell.rhai"), BELL).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "1.5 expect persist high_pad == true\n\
+         1.5 expect persist low_pad == true\n\
+         1.5 expect persist bell == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "1.6", "--frame-step", "0.0166667"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    let log = &d["log"];
+    let f = |k: &str| log[k].as_f64().unwrap_or_else(|| panic!("no {k}: {d:#}"));
+    let (low, high) = (f("low_pad_impulse"), f("high_pad_impulse"));
+    eprintln!("low pad {low:.3} N s, high pad {high:.3} N s");
+    // Twice the speed from four times the height: about m v, 3.1 and 6.3
+    assert!(high > 1.7 * low, "high {high}, low {low}");
+    assert!(
+        (low - 3.13).abs() < 0.4 && (high - 6.26).abs() < 0.7,
+        "{low} {high}"
+    );
+    // Each pad is pushed down, away from the ball, where the ball landed
+    for pad in ["low_pad", "high_pad"] {
+        assert!((f(&format!("{pad}_ny")) + 1.0).abs() < 1e-3, "{d:#}");
+        assert!(f(&format!("{pad}_y")).abs() < 0.05, "{d:#}");
+    }
+    assert!((f("high_pad_x") - 4.0).abs() < 1e-3, "{d:#}");
+    assert_eq!(log["high_pad_by"], "high_ball", "{d:#}");
+}
+
+/// #1820's third box: a playtest that sweeps a stick through an `axis2d`
+/// action, and pulls a curved trigger, writes the same bytes twice. Every
+/// frame's push is kept in the store, so the two reports differ if any
+/// frame read the stick differently.
+#[test]
+fn a_stick_sweep_replays_byte_identical() {
+    let dir = project(
+        "stick-sweep",
+        "fn on_update() {\n\
+         \x20   let v = action_vec2(\"lean\");\n\
+         \x20   let sweep = persist_get(\"sweep\");\n\
+         \x20   if sweep == () { sweep = []; }\n\
+         \x20   if v.x != 0.0 || v.y != 0.0 { sweep.push([v.x, v.y]); }\n\
+         \x20   persist_set(\"sweep\", sweep);\n\
+         \x20   test_log(\"edge\", action_value(\"edge\"));\n\
+         }\n",
+        "0.5 stick LeftStick 0.95 0\n\
+         0.5 stick LeftStick 0 0.95 1\n\
+         1.5 stick LeftStick -0.95 0 1\n\
+         2.5 pull RightTrigger2 0.5\n\
+         2.6 expect log edge == 0.25\n",
+    );
+    std::fs::write(
+        dir.join("stick.input.toml"),
+        "version = 1\n\
+         [actions.lean]\nkind = \"axis2d\"\n\
+         bindings = [{ type = \"gamepad_stick\", stick = \"LeftStick\" }]\n\
+         [actions.edge]\nkind = \"axis1d\"\n\
+         bindings = [{ type = \"gamepad_button\", button = \"RightTrigger2\", curve = 2.0 }]\n",
+    )
+    .unwrap();
+    let scene = std::fs::read_to_string(dir.join("game.scene.toml")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        scene.replace(
+            "name = \"Game\"\n",
+            "name = \"Game\"\ninput_config = \"stick.input.toml\"\n",
+        ),
+    )
+    .unwrap();
+
+    let mut reports = Vec::new();
+    for n in 0..2 {
+        let report = dir.join(format!("run{n}.json"));
+        let report_arg = report.to_string_lossy().into_owned();
+        let (out, d) = playtest(&dir, &["--exit-after", "3", "--report", &report_arg]);
+        assert!(out.status.success(), "{d:#}");
+        if n == 0 {
+            let sweep = d["persist"]["sweep"]
+                .as_array()
+                .unwrap_or_else(|| panic!("the sweep is kept: {d:#}"));
+            // From 0.5 s to 2.5 s at 60 frames a second, every frame pushed
+            assert!(sweep.len() >= 115, "{} frames pushed", sweep.len());
+            let at = |i: usize| {
+                let p = sweep[i].as_array().unwrap();
+                (p[0].as_f64().unwrap(), p[1].as_f64().unwrap())
+            };
+            // The sweep starts along +x (its first frame already a step
+            // into the glide) and ends past the outer edge along -x, full
+            let (x, y) = at(0);
+            assert!(x > 0.95 && (0.0..0.05).contains(&y), "({x}, {y})");
+            let (x, y) = at(sweep.len() - 1);
+            assert!((x + 1.0).abs() < 1e-5 && y.abs() < 1e-5, "({x}, {y})");
+            // And the angle only ever turns one way through the sweep
+            let angles: Vec<f64> = (0..sweep.len()).map(|i| at(i).1.atan2(at(i).0)).collect();
+            assert!(angles.windows(2).all(|w| w[1] >= w[0] - 1e-9), "{angles:?}");
+        }
+        reports.push(std::fs::read(&report).unwrap());
+    }
+    assert!(
+        reports[0] == reports[1],
+        "two runs differ:\n{}\n---\n{}",
+        String::from_utf8_lossy(&reports[0]),
+        String::from_utf8_lossy(&reports[1])
+    );
+}
+
+/// #1777: a barrel a script spawns mid-run with `model.asset` and a dynamic
+/// `convex` collider rests on its hull, as the scene's own barrel does. The
+/// scene's read (`scene_read`) asks only about the entities the scene file
+/// has, so before this the spawned one was a box of its `size`: 1 m here,
+/// scaled by 0.2, which rests 0.10 m above the slab against the hull's
+/// 0.19 (the fixture barrel is 1.93 m tall at scale 1).
+const BARREL_DROPPER: &str = r#"
+let dropped = false;
+fn on_update() {
+    if dropped || total_time() < 0.5 { return; }
+    dropped = true;
+    let id = spawn_entity("thrown");
+    set_field(id, "transform", "position", [0.0, 3.0, 0.0]);
+    set_field(id, "transform", "scale", [0.2, 0.2, 0.2]);
+    set_field(id, "model", "asset", "barrel");
+    set_field(id, "rigidbody", "body_type", "dynamic");
+    set_field(id, "collider", "shape", "convex");
+    set_field(id, "collider", "size", [1.0, 1.0, 1.0]);
+}
+"#;
+
+#[test]
+fn a_barrel_a_script_spawns_rests_on_its_convex_hull() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spawned-barrel");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::copy(
+        repo().join("tests/fixtures/scenes/models/barrel.glb"),
+        dir.join("models/barrel.glb"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/dropper.rhai"), BARREL_DROPPER).unwrap();
+    // A slab with its top at y = 0.5, the scene's own barrel at x = 4 (the
+    // one the scene's read hands over), and the script that drops another
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Barrels\"\n\n\
+         [entities.slab]\n[entities.slab.transform]\nscale = [12.0, 1.0, 6.0]\n\
+         [entities.slab.rigidbody]\nbody_type = \"static\"\n\
+         [entities.slab.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.placed]\n[entities.placed.transform]\nposition = [4.0, 3.0, 0.0]\n\
+         scale = [0.2, 0.2, 0.2]\n\
+         [entities.placed.model]\nasset = \"barrel\"\n\
+         [entities.placed.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.placed.collider]\nshape = \"convex\"\nsize = [1.0, 1.0, 1.0]\n\n\
+         [entities.dropper]\n[entities.dropper.script]\nsource = \"dropper.rhai\"\n",
+    )
+    .unwrap();
+    // On its hull each rests near 0.5 + 0.193 = 0.69; as a box, 0.60
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.4 expect no entities where transform.position.y < -100\n\
+         3.5 expect placed transform.position.y > 0.66\n\
+         3.5 expect placed transform.position.y < 0.72\n\
+         3.5 expect thrown transform.position.y > 0.66\n\
+         3.5 expect thrown transform.position.y < 0.72\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "4.0"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 5, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    // Neither barrel fell back to its box
+    let said = d["warnings"]["messages"].to_string();
+    assert!(!said.contains("no triangles"), "{said}");
+}
+
+/// #1667: no `character_controller` anywhere. The rider a script drives is
+/// the player because it says so in `on_init`; a door 1 m ahead of it and a
+/// decoy at the origin both answer `on_interact`, and only the door is near.
+const RIDER: &str = r#"
+fn on_init() {
+    set_player(self_entity());
+    let near = find_nearest_interactable();
+    test_log("near_at_init", if near == () { "nothing" } else { near.prompt_text });
+    test_assert(player() == self_entity(), "player() reads it back");
+}
+fn on_update() {
+    if is_action_pressed("move_right") {
+        let p = get_position(self_entity());
+        set_position(self_entity(), p.x + 4.0 * delta_time(), p.y, p.z);
+    }
+    let near = find_nearest_interactable();
+    test_log("near", if near == () { "nothing" } else { near.prompt_text });
+    if total_time() > 4.0 { set_player(()); }
+}
+"#;
+
+const ANSWERS: &str = r#"
+fn on_interact() {
+    let n = persist_get("answered_" + entity_name(self_entity()));
+    persist_set("answered_" + entity_name(self_entity()), if n == () { 1 } else { n + 1 });
+}
+"#;
+
+#[test]
+fn a_scripts_own_player_is_who_the_interactables_measure_from() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("set-player");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(dir.join("scripts/rider.rhai"), RIDER).unwrap();
+    std::fs::write(dir.join("scripts/answers.rhai"), ANSWERS).unwrap();
+    let door = |name: &str, x: f32| {
+        format!(
+            "[entities.{name}]\n[entities.{name}.transform]\nposition = [{x:.1}, 0.0, 0.0]\n\
+             [entities.{name}.interactable]\nrange = 2.0\nprompt_text = \"{name}\"\n\
+             [entities.{name}.script]\nsource = \"answers.rhai\"\n\n"
+        )
+    };
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        format!(
+            "[scene]\nname = \"Ride\"\n\n\
+             [entities.rider]\n[entities.rider.transform]\nposition = [10.0, 0.0, 0.0]\n\
+             [entities.rider.script]\nsource = \"rider.rhai\"\n\n{}{}{}",
+            door("decoy", 0.0),
+            door("door", 11.0),
+            door("gate", 18.0),
+        ),
+    )
+    .unwrap();
+    // The door from where it starts; the gate after a ride of 8 m; nothing
+    // once the script says there is no player
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.0 expect log near_at_init == 'door'\n\
+         0.2 tap KeyE\n\
+         0.5 expect persist answered_door == 1\n\
+         0.5 expect log near == 'door'\n\
+         1.0 down KeyD\n\
+         3.0 up KeyD\n\
+         3.2 expect log near == 'gate'\n\
+         3.2 tap KeyE\n\
+         3.5 expect persist answered_gate == 1\n\
+         4.2 expect log near == 'nothing'\n\
+         4.2 tap KeyE\n\
+         4.5 expect persist answered_gate == 1\n\
+         4.5 expect persist answered_door == 1\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 8, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert!(
+        d["persist"]["answered_decoy"].is_null(),
+        "the decoy at the origin is near nobody: {d:#}"
     );
 }

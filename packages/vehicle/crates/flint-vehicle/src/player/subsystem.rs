@@ -2,12 +2,14 @@
 //! handed to scripts and the screen at the frame's stages.
 
 use super::chase::{self, Chase, ChaseModifiers, ChaseTuning, Followed};
-use super::model::{wheel_pose, Input, Tuning, Vehicle, WheelSpec};
+use super::model::{rotation_of_yaw, wheel_pose_between, Input, Tuning, Vehicle, WheelSpec};
 use super::module::Place;
 use crate::{CHASE_CAMERA, VEHICLE, VEHICLE_INPUT, VEHICLE_STATE, VEHICLE_WHEEL};
+use flint_core::components::TRANSFORM;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_package::{FixedCtx, Resources, SceneCtx, Stage, StageCtx, Subsystem};
+use flint_physics::Push;
 use flint_runtime::{InputState, PlayerView};
 use flint_script::context::ScriptCommand;
 use toml::Value;
@@ -26,6 +28,9 @@ pub struct Vehicles {
     steps: u64,
     /// The chase camera, on the vehicle the game is played as (#1631)
     chase: Option<Chase>,
+    /// The chased vehicle the view was last told is the player: told once,
+    /// so a script's `set_player` after it stands (#1667)
+    said: Option<EntityId>,
     /// The fixed steps since the last `Stage::View`
     frame_steps: u32,
 }
@@ -39,7 +44,7 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     if ctx.world.entities_with_component(VEHICLE).is_empty() {
         return None;
     }
-    let vehicles = Vehicles::new(ctx.world);
+    let mut vehicles = Vehicles::new(ctx.world);
     // The chased vehicle is who the game is played as, before the scripts'
     // `on_init` and the first frame (the cursor and the controls line read
     // it at the entry), as physics' builder says its walker (#1617)
@@ -74,7 +79,7 @@ fn id_value(id: Option<EntityId>) -> Value {
 /// its scale, or a kart's 1.2 x 0.5 x 2 m with no collider.
 fn chassis_size(world: &FlintWorld, entity: EntityId) -> [f32; 3] {
     let size = world
-        .view(entity, flint_core::components::COLLIDER)
+        .view(entity, flint_physics::components::COLLIDER)
         .vec3("size", [1.2, 0.5, 2.0]);
     let scale = world.get_transform(entity).map_or([1.0; 3], |t| {
         [t.scale.x.abs(), t.scale.y.abs(), t.scale.z.abs()]
@@ -90,6 +95,7 @@ impl Vehicles {
             looked_at: EntityId::from_raw(0),
             steps: 0,
             chase: None,
+            said: None,
             frame_steps: 0,
         };
         vehicles.find(world);
@@ -144,7 +150,7 @@ impl Vehicles {
     /// vehicle, which doesn't look with the mouse and reads the vehicle's
     /// actions. Nothing without a chase camera, so a scene's other
     /// controller keeps the view.
-    fn enter_view(&self, resources: &mut Resources) {
+    fn enter_view(&mut self, resources: &mut Resources) {
         let Some(chase) = &self.chase else {
             return;
         };
@@ -152,6 +158,7 @@ impl Vehicles {
             view.player = Some(chase.entity);
             view.mouse_look = false;
             view.controls = &ACTIONS;
+            self.said = Some(chase.entity);
         }
     }
 
@@ -181,6 +188,7 @@ impl Vehicles {
     ) {
         let steps = std::mem::take(&mut self.frame_steps);
         let Some(entity) = self.chase.as_ref().map(|c| c.entity) else {
+            self.said = None;
             return;
         };
         if !world.contains(entity) {
@@ -190,8 +198,13 @@ impl Vehicles {
             self.step_chase(world, input, fixed_dt);
         }
         let mods = ChaseModifiers::read(world, entity);
+        // The share of a step physics drew the bodies at (#1683)
+        let alpha = flint_physics::of(resources).map_or(1.0, |p| p.drawn_alpha()) as f32;
         if let (Some(view), false) = (resources.get_mut::<PlayerView>(), mods.release) {
-            view.player = Some(entity);
+            if self.said != Some(entity) {
+                view.player = Some(entity);
+                self.said = Some(entity);
+            }
             view.eye = match self.chase.as_ref() {
                 // Before its first step (a frame with none, a capture,
                 // which steps nothing): where it would be placed, kept for
@@ -205,7 +218,9 @@ impl Vehicles {
                         first.eye(&mods)
                     })
                 }
-                Some(c) => c.eye(&mods),
+                // Between its last two steps by the share physics drew
+                // the bodies at (#1683), so the vehicle holds still in it
+                Some(c) => c.eye_at(&mods, alpha),
                 None => None,
             };
         }
@@ -228,16 +243,40 @@ impl Vehicles {
         self.steps
     }
 
-    /// A `vehicle_place` for the next step: `false` when `entity` isn't one
-    /// of the vehicles.
-    pub fn place(&mut self, entity: EntityId, position: [f32; 3], yaw: f32) -> bool {
-        match self.vehicles.iter_mut().find(|v| v.entity == entity) {
-            Some(v) => {
-                v.place = Some((position, yaw));
-                true
-            }
-            None => false,
+    /// A `vehicle_place`, for the next step: the vehicle's transform set
+    /// to `position` (its parent's space) facing `yaw`, and its velocity
+    /// and spin zeroed, which physics carries out at the step's sync-in
+    /// as for any dynamic body a script moves (#1650); the controller
+    /// starts afresh at that step. `false`, and nothing written, when
+    /// `entity` isn't one of the vehicles.
+    pub fn place(
+        &mut self,
+        world: &mut FlintWorld,
+        resources: &mut Resources,
+        entity: EntityId,
+        position: [f32; 3],
+        yaw: f32,
+    ) -> bool {
+        let Some(v) = self.vehicles.iter_mut().find(|v| v.entity == entity) else {
+            return false;
+        };
+        if let Some(mut c) = world.get_components_mut(entity) {
+            let quat = rotation_of_yaw(yaw);
+            let q = [quat.i, quat.j, quat.k, quat.w];
+            c.set_field(TRANSFORM, "position", vec3(position));
+            c.set_field(
+                TRANSFORM,
+                "rotation_quat",
+                Value::Array(q.iter().map(|x| float(*x)).collect()),
+            );
+            c.set_field(TRANSFORM, "rotation", vec3([0.0; 3]));
         }
+        if let Some(physics) = flint_physics::of_mut(resources) {
+            physics.push(entity, Push::Velocity([0.0; 3]));
+            physics.push(entity, Push::AngularVelocity([0.0; 3]));
+        }
+        v.placed = true;
+        true
     }
 
     /// `vehicle_state` and each wheel's state, from the last step.
@@ -314,21 +353,19 @@ impl Vehicles {
 
     /// The wheel children's poses (`pose = true`), and the modifiers back
     /// to neutral for the next frame.
-    pub fn after_steps(&self, world: &mut FlintWorld) {
+    pub fn after_steps(&self, world: &mut FlintWorld, alpha: f32) {
         for v in &self.vehicles {
-            for (spec, seen) in v.wheels.iter().zip(&v.wheel_seen) {
+            for (i, (spec, seen)) in v.wheels.iter().zip(&v.wheel_seen).enumerate() {
                 if !spec.pose || !v.has_controller() {
                     continue;
                 }
-                let (position, quat) = wheel_pose(spec, seen);
+                // Between the last two steps, by the share physics drew the
+                // chassis at (#1683)
+                let (position, quat) = wheel_pose_between(spec, v.wheel_was.get(i), seen, alpha);
                 if let Some(mut c) = world.get_components_mut(spec.entity) {
+                    c.set_field(TRANSFORM, "position", vec3(position));
                     c.set_field(
-                        flint_core::components::TRANSFORM,
-                        "position",
-                        vec3(position),
-                    );
-                    c.set_field(
-                        flint_core::components::TRANSFORM,
+                        TRANSFORM,
                         "rotation_quat",
                         Value::Array(quat.iter().map(|q| float(*q)).collect()),
                     );
@@ -367,20 +404,30 @@ impl Subsystem for Vehicles {
                 ctx.clock.fixed_timestep as f32,
                 ctx.resources,
             ),
-            Stage::Physics => self.after_steps(ctx.world),
+            Stage::Physics => {
+                let alpha = flint_physics::of(ctx.resources).map_or(1.0, |p| p.drawn_alpha());
+                self.after_steps(ctx.world, alpha as f32)
+            }
             _ => {}
         }
     }
 
-    /// `vehicle_place`, carried out at the next step.
-    fn script_command(&mut self, command: &ScriptCommand, _ctx: &mut StageCtx) -> bool {
+    /// `vehicle_place`, taken before the frame's steps (#1648) and carried
+    /// out by the first of them.
+    fn script_command(&mut self, command: &ScriptCommand, ctx: &mut StageCtx) -> bool {
         let ScriptCommand::Module(command) = command else {
             return false;
         };
         let Some(place) = command.payload::<Place>() else {
             return false;
         };
-        if !self.place(place.entity, place.position, place.yaw) {
+        if !self.place(
+            ctx.world,
+            ctx.resources,
+            place.entity,
+            place.position,
+            place.yaw,
+        ) {
             tracing::warn!(target: "vehicle", "vehicle_place: entity {} is not a vehicle", place.entity.raw());
         }
         true

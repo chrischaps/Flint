@@ -1,6 +1,7 @@
 //! Scene renderer - converts FlintWorld entities to GPU meshes
 
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
+mod answers;
 mod assets;
 mod binding;
 mod capture;
@@ -12,44 +13,44 @@ mod extract;
 mod features;
 mod fog_veil;
 mod frame;
-mod grass;
-mod grass_ground;
 mod helpers;
+mod instancing;
+mod kept_draws;
 mod lights;
 mod msaa;
 mod overdraw;
-mod panels;
-mod particles;
 mod pipelines;
 mod post;
+mod post_chain;
 mod render_passes;
 mod selection;
-mod skinning;
 mod sky;
 mod splines;
 mod stats;
 mod style_mask;
-mod terrain;
-mod water;
+mod style_stages;
+mod views;
 
-pub use binding::{BoundGrass, BoundScene, SceneBinding};
+pub use binding::{BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
 pub use describe::FrameHost;
 pub use draw_list::Blend;
 use draw_list::{Draw, DrawItem, DrawList, Layer, Slot, Stage, VertexStage};
+pub(crate) use draw_times::DrawTimes;
 pub use draw_times::DrawTimesRead;
-pub(crate) use features::ItemSink;
+pub(crate) use features::{CoreCx, EntitySink, ItemSink};
 pub(crate) use fog_veil::{FOG_VEIL_BLEND, FOG_VEIL_FORMAT};
 pub use frame::{DrawControls, DrawLimit, FrameInputs, SteppedPass, View2d};
-pub use grass_ground::{load_grass_ground_in, load_scene_grass_ground, LoadedGrassGround};
-pub use particles::load_scene_particle_textures;
+pub(crate) use helpers::mat4_inv_transpose;
+pub(crate) use overdraw::TwinPick;
 use post::next_post_config_generation;
 use render_passes::RenderPhase;
-pub use splines::{load_scene_splines, LoadedSplines, SplineCollider};
-pub use terrain::TerrainSplat;
+pub use splines::{
+    load_scene_splines, load_scene_splines_holding, sweep_held_spline, HeldSpline, LoadedSplines,
+    SplineCollider,
+};
 
 pub use lights::LightingLevers;
-use skinning::{CachedBoneBind, SHADOW_BONE_KEY};
 
 use crate::bind_cache::{ArenaSlot, TransformArena};
 use crate::bitmap_font::BitmapFont;
@@ -57,17 +58,12 @@ use crate::camera::Camera;
 use crate::context::RenderContext;
 use crate::debug::{DebugMode, DebugState};
 use crate::gpu_mesh::MeshCache;
-use crate::grass_pipeline::{
-    GrassEntityPosition, GrassGround, GrassHeight, GrassInstanceGpu, MAX_GRASS_ENTITIES,
-};
-use crate::particle_pipeline::{ParticleBuffers, ParticleDrawCall};
 use crate::pipeline::{MaterialUniforms, SceneLayouts, TransformUniforms};
 use crate::postprocess::{
     PostProcessConfig, PostProcessPipeline, PostProcessResources, HDR_FORMAT,
 };
 use crate::primitives::create_grid_mesh;
 use crate::shadow::{ShadowPass, DEFAULT_SHADOW_RESOLUTION};
-use crate::sprite2d_pipeline::Sprite2dInstanceGpu;
 use crate::texture_cache::TextureCache;
 use crate::wooze_pipeline::{grow_bounds, DriftUniforms, ShallowWoozeDraw, ShallowWoozeUniforms};
 use flint_core::components as comp;
@@ -98,8 +94,10 @@ pub(super) const MODEL_FALLBACK_COLOR: [f32; 4] = [0.27, 1.0, 0.53, 1.0];
 /// `character` yellow.
 pub(super) const SKINNED_MODEL_FALLBACK_COLOR: [f32; 4] = [1.0, 1.0, 0.27, 1.0];
 
-/// A single draw call with its own GPU resources
+/// A single draw call with its own GPU resources. `Clone` copies the
+/// handles: what a kept entity's items are pushed again from (#1831).
 #[allow(dead_code)]
+#[derive(Clone)]
 pub(super) struct DrawCall {
     // GPU handles are `Arc`s so the per-entity caches below can hand the
     // same buffers and bind groups to every frame's draw list. Since wgpu
@@ -108,8 +106,8 @@ pub(super) struct DrawCall {
     // reference counts (the handle's and its map context's) where an `Arc`
     // is one, while a `BindGroup` clone is one either way. They aren't keys
     // (`BindCache` keys on the handles themselves), so nothing is gained.
-    vertex_buffer: Arc<wgpu::Buffer>,
-    index_buffer: Arc<wgpu::Buffer>,
+    vertex_buffer: Arc<CountedBuffer>,
+    index_buffer: Arc<CountedBuffer>,
     index_count: u32,
     is_wireframe: bool,
     transform: TransformTarget,
@@ -131,6 +129,12 @@ pub(super) struct DrawCall {
     /// Drawn with no face culled, in the scene and shadow passes: its
     /// material is glTF `doubleSided` (#623).
     double_sided: bool,
+    /// The camera distances, in metres before the draw-distance scale, over
+    /// which it dithers away (#1892): the entity's `lod.fade` up to its
+    /// `lod.draw_distance`, measured from its origin. Only a batched copy
+    /// fades (a draw alone is cut at the draw distance, as before); a
+    /// faded copy batches even alone. `None`: no fade.
+    fade: Option<[f32; 2]>,
 }
 
 /// A draw's level of detail in world space: the band of camera distances it
@@ -222,6 +226,9 @@ pub(super) struct CachedDrawBinds {
     /// `extract_frame` of the last frame that used this entry; stale entries
     /// (despawned entities, swapped models) are evicted after extraction.
     pub touched: u64,
+    /// A kept entity's items hold it (#1831, `kept_draws.rs`): kept past
+    /// frames that don't touch it, until the kept record lets it go.
+    pub kept: bool,
 }
 
 /// One material's uniform buffer and bind group, shared by every draw whose
@@ -247,6 +254,9 @@ pub(super) struct DrawBindCache {
     pub materials: HashMap<u64, SharedMaterial>,
     /// The draws' transform uniforms, a slot each (#139).
     pub arena: TransformArena,
+    /// Moves when the cache is emptied, which a kept entity's items
+    /// outlive (#1831): they are read afresh after it.
+    pub stamp: u64,
 }
 
 impl DrawBindCache {
@@ -255,13 +265,14 @@ impl DrawBindCache {
             entry.transform.free_in(&mut self.arena);
         }
         self.materials.clear();
+        self.stamp = crate::cache_stamp::next();
     }
 
     /// Drop the entries and materials no draw used in `frame`.
     pub fn retain_frame(&mut self, frame: u64) {
         let arena = &mut self.arena;
         self.draws.retain(|_, c| {
-            let keep = c.touched == frame;
+            let keep = c.touched == frame || c.kept;
             if !keep {
                 c.transform.free_in(arena);
             }
@@ -277,10 +288,10 @@ impl DrawBindCache {
 
 /// Where a draw's transform uniforms are written each frame.
 #[derive(Clone)]
-pub(super) enum TransformTarget {
+pub(crate) enum TransformTarget {
     /// A buffer of the draw's own: draws made fresh each frame (the grid,
     /// debug overlays).
-    Own(Arc<wgpu::Buffer>),
+    Own(Arc<CountedBuffer>),
     /// A slot in the draw bind cache's arena, uploaded a page at a time
     /// instead of a write per draw (#139).
     Slot(ArenaSlot),
@@ -321,15 +332,15 @@ impl TransformTarget {
 /// tonemapping) last written into it. They change only when a debug view
 /// or the HDR chain does, so they're written then and not every frame
 /// (#139).
-pub(super) struct MaterialBuffer {
-    buffer: wgpu::Buffer,
+pub(crate) struct MaterialBuffer {
+    buffer: CountedBuffer,
     /// `debug_mode << 32 | enable_tonemapping` as last written; `u64::MAX`
     /// before the first frame.
     flags: std::sync::atomic::AtomicU64,
 }
 
 impl MaterialBuffer {
-    fn new(buffer: wgpu::Buffer) -> Self {
+    fn new(buffer: CountedBuffer) -> Self {
         Self {
             buffer,
             flags: std::sync::atomic::AtomicU64::new(u64::MAX),
@@ -362,8 +373,8 @@ impl std::ops::Deref for MaterialBuffer {
 /// One uploaded procedural box, shared by every `bounds` entity with the
 /// same size/colour/wireframe (a tiled park is mostly identical boxes).
 pub(super) struct CachedBoxMesh {
-    pub vertex_buffer: Arc<wgpu::Buffer>,
-    pub index_buffer: Arc<wgpu::Buffer>,
+    pub vertex_buffer: Arc<CountedBuffer>,
+    pub index_buffer: Arc<CountedBuffer>,
     pub index_count: u32,
 }
 
@@ -373,37 +384,9 @@ pub(super) fn draw_visible(draw: &DrawCall, frustum: &crate::frustum::Frustum) -
         .map_or(true, |(min, max)| frustum.aabb_visible(min, max))
 }
 
-/// The bounds of a skinned mesh whose bind-pose box is `min..max` once
-/// posed by `bones` (#385). A skinned vertex is a weighted blend of its
-/// position under up to four bone matrices; with weights summing to one
-/// the blend lies in the box around every bone's image of the bind-pose
-/// box. The bind-pose box itself (identity bones) and the origin (a bone
-/// slot never written reads as zero) are in too, so the bound holds
-/// whichever slots a vertex names.
-pub(super) fn posed_aabb(
-    bones: &[[[f32; 4]; 4]],
-    min: [f32; 3],
-    max: [f32; 3],
-) -> ([f32; 3], [f32; 3]) {
-    let mut lo = [0.0f32; 3];
-    let mut hi = [0.0f32; 3];
-    for i in 0..3 {
-        lo[i] = min[i].min(0.0);
-        hi[i] = max[i].max(0.0);
-    }
-    for bone in bones {
-        let (a, b) = transform_aabb(bone, min, max);
-        for i in 0..3 {
-            lo[i] = lo[i].min(a[i]);
-            hi[i] = hi[i].max(b[i]);
-        }
-    }
-    (lo, hi)
-}
-
 /// The world-space AABB enclosing a local AABB under `model` (column-major),
 /// by Arvo's method: exact for the transformed box, never too small.
-pub(super) fn transform_aabb(
+pub(crate) fn transform_aabb(
     model: &[[f32; 4]; 4],
     min: [f32; 3],
     max: [f32; 3],
@@ -422,7 +405,7 @@ pub(super) fn transform_aabb(
 }
 
 /// FNV-1a over a few byte slices: a cheap, stable key for the draw caches.
-pub(super) fn hash_parts(parts: &[&[u8]]) -> u64 {
+pub(crate) fn hash_parts(parts: &[&[u8]]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
         for b in part.iter() {
@@ -438,63 +421,6 @@ pub(super) fn hash_parts(parts: &[&[u8]]) -> u64 {
 /// How long a material nothing draws with stays in the cache: about 2 s.
 const MATERIAL_GRACE_FRAMES: u64 = 120;
 
-/// The `draw_bind_cache` key bit that keeps a skinned draw's binds apart
-/// from a static draw's of the same entity and sub-mesh index.
-pub(super) const SKINNED_DRAW_KEY: u32 = 1 << 31;
-
-/// A draw call for a skinned mesh (has bone bind group). Everything in it
-/// is shared or cached: until #121 each frame made each skinned sub-mesh
-/// four buffers (two of them copies of the mesh) and three bind groups,
-/// which Firefox's WebGPU paid for in garbage collection.
-#[allow(dead_code)]
-struct SkinnedDrawCall {
-    vertex_buffer: Arc<wgpu::Buffer>,
-    index_buffer: Arc<wgpu::Buffer>,
-    index_count: u32,
-    transform: TransformTarget,
-    transform_bind_group: Arc<wgpu::BindGroup>,
-    material_buffer: Arc<MaterialBuffer>,
-    material_bind_group: Arc<wgpu::BindGroup>,
-    bone_bind_group: Arc<wgpu::BindGroup>,
-    /// What the shadow pass binds: `bone_bind_group`, unless the entity has
-    /// shadow bones of its own (`write_entity_shadow_bones`).
-    shadow_bone_bind_group: Arc<wgpu::BindGroup>,
-    /// Unique-edge index buffer for wireframe debug modes (shares the
-    /// skinned vertex buffer, so the lines follow the animated pose).
-    wire_index_buffer: Option<wgpu::Buffer>,
-    wire_index_count: u32,
-    model: [[f32; 4]; 4],
-    model_inv_transpose: [[f32; 4]; 4],
-    sort_depth: f32,
-    /// World-space bounds of the posed mesh (#385): its bind-pose box
-    /// under every bone matrix, which holds any blend of them. `None`
-    /// when the bones aren't known on the CPU.
-    world_aabb: Option<([f32; 3], [f32; 3])>,
-    /// As [`DrawCall::double_sided`].
-    double_sided: bool,
-    /// Translucent only for its soft edge (#582): it still casts a whole
-    /// shadow, since softness is how the outline looks to the eye, not how
-    /// much light the body stops.
-    soft_edge_only: bool,
-}
-
-/// A draw of one part of one echo. It reads the entity's transform slot rather
-/// than having one of its own, and a material shared by content.
-struct EchoDrawCall {
-    vertex_buffer: Arc<wgpu::Buffer>,
-    index_buffer: Arc<wgpu::Buffer>,
-    index_count: u32,
-    transform_bind_group: Arc<wgpu::BindGroup>,
-    material_buffer: Arc<MaterialBuffer>,
-    material_bind_group: Arc<wgpu::BindGroup>,
-    bone_bind_group: Arc<wgpu::BindGroup>,
-    /// Where the entity stands, since all its echoes sort as one.
-    origin: [f32; 3],
-    /// Which echo: they draw in this order, so farthest from now first.
-    echo: usize,
-    sort_depth: f32,
-}
-
 /// Configuration for creating a SceneRenderer
 pub struct RendererConfig {
     /// Show the ground-plane grid (useful for debug/inspection modes)
@@ -508,6 +434,16 @@ pub struct RendererConfig {
     /// package order: what the packages' makers made for this renderer
     /// (`flint_package::render::RenderFeatures`). None: the kernel's frame.
     pub features: Vec<Box<dyn crate::feature::RenderFeature>>,
+    /// What draws the frame as several views laid on one page (ADR 0141
+    /// section 13, #1739): the package's that registered one
+    /// (`flint_package::render::RenderFeatures::composer`). None: the
+    /// frame is one view.
+    pub composer: Option<Box<dyn crate::view_composer::ViewComposer>>,
+    /// The styles it draws with until a scene's binding brings its own
+    /// (`bind_scene`, `set_styles`): a host's base registry, the kernel's
+    /// styles and the style packages' it lists (ADR 0143 decision 5,
+    /// #1915). None: the kernel's styles alone.
+    pub styles: Option<crate::stylize::StyleRegistry>,
 }
 
 impl Default for RendererConfig {
@@ -516,6 +452,8 @@ impl Default for RendererConfig {
             show_grid: false,
             sample_count: 1,
             features: Vec::new(),
+            composer: None,
+            styles: None,
         }
     }
 }
@@ -541,6 +479,10 @@ pub struct SceneRenderer {
     /// Per-(entity, sub-mesh) transform/material resources reused across
     /// frames; see `CachedDrawBinds`.
     draw_bind_cache: DrawBindCache,
+    /// The frame's instanced batches of opaque statics (#1824).
+    instancing: instancing::Instancing,
+    /// Each still model entity's items from the frame before (#1831).
+    kept_draws: kept_draws::KeptDraws,
     /// Uploaded procedural boxes keyed by size/colour/wireframe.
     box_mesh_cache: HashMap<u64, CachedBoxMesh>,
     /// Bumped once per `update_from_world`; stamps cache entries.
@@ -576,14 +518,9 @@ pub struct SceneRenderer {
     selection_outline: Option<crate::selection_outline::SelectionOutline>,
     /// The procedural sky and the texture skybox (ADR 0118, #736).
     sky: sky::SkyRenderer,
-    /// The loaded terrain's chunk draws and material (ADR 0118, #736).
-    terrain: terrain::TerrainRenderer,
     camera_frustum: Option<crate::frustum::Frustum>,
     /// Draws the last `render_to` set aside by level of detail
     lod_culled: u32,
-    /// Grass (ADR 0089, 0092): the compute scatter's and the draw's
-    /// resources and the ground it grows on (ADR 0118, #736).
-    grass: grass::GrassRenderer,
     /// Times the frame's phases on the GPU, while timing is on (ADR 0108)
     gpu_timer: Option<crate::gpu_timer::GpuTimer>,
     /// The process's GPU calls as `frame_submitted` last read them, and
@@ -607,24 +544,32 @@ pub struct SceneRenderer {
     draw_times: draw_times::DrawTimes,
     /// A replay's overdraw view of the scene pass (#1203).
     overdraw: overdraw::Overdraw,
-    /// Comic panels (#880, ADR 0120): the layout and each panel's view
-    panel_state: panels::PanelState,
+    /// The view composer and each of its views (ADR 0120, ADR 0141
+    /// section 13): comic panels' page
+    views: views::ViewState,
     /// Per-entity styles (#263): who is styled, how far, the mask and
     /// albedo passes (ADR 0118, #736).
     style_mask: style_mask::StyleMaskState,
+    /// The style frame's two places in the post chain (ADR 0143, #1912):
+    /// the styles' built passes and this view's styles' own textures. The
+    /// chain holds neither.
+    style_frame: style_stages::StyleFrameState,
     /// What the composite fogs translucent draws at their own depth with
     /// (#513): the veil's pipelines and whether this frame drew it.
     fog_veil: fog_veil::FogVeilState,
     /// The `style` debug view switched `mask_view` on, so it switches it off.
     mask_view_forced: bool,
-    /// Whether the `edges` view switched ASCII on itself (#349).
-    ascii_forced: bool,
-    /// The sea, water bodies and their refraction grab (ADR 0118, #736).
-    water: water::WaterRenderer,
-    /// Time in seconds driving wave phases. Set by the player each frame from
-    /// the game clock — the same clock scripts see via total_time(), which is
-    /// what keeps script-side ocean_height() queries in sync with the GPU.
-    ocean_time: f64,
+    /// The style the `edges` view (#349) switched on itself: the one that
+    /// draws it (`StyleRegistry::debug_view`, #1982).
+    debug_view_forced: Option<&'static str>,
+    /// Whether the `edges` view has said that no style draws it (once).
+    debug_view_missing_said: bool,
+    /// The frame's look clock in seconds (`FrameInputs::look_time`, else
+    /// `time`): the sky's, the post time's and the features' (#1741: the
+    /// ocean's waves, `PrepareCx::time`). The player hands the game clock
+    /// scripts see as `total_time()`, which keeps a script's `ocean_height()`
+    /// on the drawn sea.
+    look_clock: f64,
     /// Motion on twos (#405): who is drawn on ticks, what they last showed,
     /// and the clock hosts stamp with [`Self::set_motion_time`].
     motion_hold: crate::motion_hold::MotionHold,
@@ -640,14 +585,6 @@ pub struct SceneRenderer {
     /// A split view's other side's boil (`prepare_again`), drawn by the
     /// next `encode_again_to` only.
     again_boil: Option<flint_core::field_frame::BoilFrame>,
-    // Particles (ADR 0068): their pipeline is in `pipelines`, and what it
-    // draws from here, so instances uploaded before an MSAA change still draw.
-    particle_buffers: Option<ParticleBuffers>,
-    particle_draws: Vec<ParticleDrawCall>,
-    /// Texture bind groups keyed by texture-cache name ("" = white).
-    particle_texture_bind_groups: HashMap<String, std::sync::Arc<wgpu::BindGroup>>,
-    /// Reused CPU staging for the per-frame instance upload.
-    particle_upload_scratch: Vec<crate::particles::ParticleInstance>,
     /// Editor/gizmo line overlay, drawn on top regardless of debug mode.
     debug_overlay_draws: Vec<DrawCall>,
     /// Depth-tested script lines for the next frame (ADR 0083), and the
@@ -658,8 +595,6 @@ pub struct SceneRenderer {
     world_line_pipeline: Option<crate::world_line_pipeline::WorldLinePipeline>,
     /// Main-pass clear colour (linear RGBA).
     clear_color: [f32; 4],
-    // 2D sprites
-    sprite2d_batches: Vec<crate::sprite2d_pipeline::Sprite2dBatch>,
     /// MSAA's targets and depth resolve (ADR 0058), made the first frame
     /// that draws at the sample count `pipelines` was built with.
     msaa: msaa::MsaaTargets,
@@ -718,21 +653,11 @@ pub struct SceneRenderer {
     /// OS scale factor. Styles sized in points (ASCII cells, #265) scale by
     /// it. Hosts with a window set it; 1 headless.
     pixels_per_point: f32,
-    /// Frames drawn through the post chain, handed to styles as
-    /// [`StyleFrame::frame`](crate::stylize::StyleFrame::frame) (#277).
-    style_frame_serial: std::sync::atomic::AtomicU64,
-    /// Bumped by [`reset_style_history`](Self::reset_style_history).
-    style_history_epoch: u64,
-    /// Time in seconds, used for grass wind animation. Set by the player before render().
-    grass_time: f32,
-    /// The comb of woozy grass this frame (#252), from the clock the player set
-    /// `grass_time` on. `None`, the default, combs nothing.
-    grass_wooze: Option<ShallowWoozeDraw>,
+    /// The clock what sways in the wind reads this frame
+    /// (`FrameInputs::sway_time`, else `time`), lent to the features (#1742).
+    sway_time: f32,
     /// Set when GPU device is lost (e.g. driver crash); skips all rendering
     device_lost: bool,
-    /// Per-entity bones, shadow bones, echoes, part tints and softness,
-    /// and the skinned draws' bone binds (ADR 0118, #736).
-    skinning: skinning::SkinningState,
 }
 
 impl SceneRenderer {
@@ -813,23 +738,14 @@ impl SceneRenderer {
 
         let lights = lights::LightState::new(device, &layouts, &shadow_pass);
 
-        let water = water::WaterRenderer::new(
-            device,
-            pipelines.ocean.as_deref(),
-            &layouts.transform_bind_group_layout,
-        );
         let sky = sky::SkyRenderer::new(device, pipelines.sky.as_deref());
-        let particle_buffers = pipelines
-            .particle
-            .as_ref()
-            .map(|p| ParticleBuffers::new(device, p));
 
         // Create post-processing pipeline and resources
         let postprocess_config = PostProcessConfig::default();
         let postprocess_pipeline = PostProcessPipeline::new(device, queue, surface_format);
         let postprocess_resources = PostProcessResources::new(device, size.0, size.1);
 
-        Self {
+        let mut renderer = Self {
             layouts,
             pipelines,
             features,
@@ -837,12 +753,13 @@ impl SceneRenderer {
             archetype_visuals,
             mesh_cache: MeshCache::new(),
             draw_bind_cache: DrawBindCache::default(),
+            instancing: instancing::Instancing::default(),
+            kept_draws: kept_draws::KeptDraws::default(),
             box_mesh_cache: HashMap::new(),
             extract_frame: 0,
             ray_meshes: HashMap::new(),
             runtime_mesh_generation: 0,
             ray_scene: Arc::default(),
-            skinning: Default::default(),
             grid_draw,
             draws,
             debug_state: DebugState::default(),
@@ -857,7 +774,6 @@ impl SceneRenderer {
             entity_children: HashMap::new(),
             selection_outline: None,
             sky,
-            terrain: Default::default(),
             camera_frustum: None,
             lod_culled: 0,
             gpu_timer: None,
@@ -869,29 +785,23 @@ impl SceneRenderer {
             pass_knobs: None,
             draw_times: Default::default(),
             overdraw: Default::default(),
-            panel_state: Default::default(),
+            views: views::ViewState::new(config.composer),
             style_mask: style_mask::StyleMaskState::new(),
+            style_frame: Default::default(),
             fog_veil: fog_veil::FogVeilState::default(),
             mask_view_forced: false,
-            ascii_forced: false,
-            water,
-            ocean_time: 0.0,
+            debug_view_forced: None,
+            debug_view_missing_said: false,
+            look_clock: 0.0,
             motion_hold: Default::default(),
             style_dt: 1.0 / 60.0,
             frame_boil: None,
             again_boil: None,
-            // Particles (ADR 0068): no instances until a caller steps a
-            // ParticleSystem, so a scene without one draws none.
-            particle_buffers,
-            particle_draws: Vec::new(),
-            particle_texture_bind_groups: HashMap::new(),
-            particle_upload_scratch: Vec::new(),
             debug_overlay_draws: Vec::new(),
             world_lines: Vec::new(),
             world_line_px_per_point: 1.0,
             world_line_pipeline: None,
             clear_color: DEFAULT_CLEAR_COLOR,
-            sprite2d_batches: Vec::new(),
             msaa: Default::default(),
             postprocess_pipeline: Some(postprocess_pipeline),
             postprocess_resources: Some(postprocess_resources),
@@ -921,281 +831,15 @@ impl SceneRenderer {
             bitmap_font_scope: None,
             scene_dir: None,
             asset_scope: std::sync::Mutex::new(None),
-            styles: crate::stylize::StyleRegistry::new(),
+            styles: config.styles.unwrap_or_default(),
             pixels_per_point: 1.0,
-            style_frame_serial: std::sync::atomic::AtomicU64::new(0),
-            style_history_epoch: 0,
-            grass: Default::default(),
-            grass_time: 0.0,
-            grass_wooze: None,
+            sway_time: 0.0,
             device_lost: false,
-        }
-    }
-
-    /// Load terrain chunks and create GPU resources for terrain rendering.
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_terrain(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-        splat: terrain::TerrainSplat<'_>,
-        layer_paths: &[String; 4],
-        scene_dir: &Path,
-    ) {
-        let scope = self.asset_scope();
-        self.terrain.load_terrain(
-            device,
-            queue,
-            self.pipelines.terrain.as_deref(),
-            &mut self.texture_cache,
-            &self.layouts.transform_bind_group_layout,
-            &scope,
-            chunks,
-            transform,
-            texture_tile,
-            metallic,
-            roughness,
-            splat,
-            layer_paths,
-            scene_dir,
-        );
-    }
-
-    /// Reload only the terrain geometry (vertex/index buffers) without rebuilding
-    /// the material bind group. Used for brush sculpting where only the mesh changes.
-    pub fn reload_terrain_geometry(
-        &mut self,
-        device: &wgpu::Device,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-    ) {
-        self.terrain.reload_terrain_geometry(
-            device,
-            &self.layouts.transform_bind_group_layout,
-            chunks,
-            transform,
-        );
-    }
-
-    /// Load terrain from raw data (heightmap-generated chunks + raw splat RGBA).
-    /// Like `load_terrain()` but accepts raw splat data instead of a file path.
-    #[allow(clippy::too_many_arguments)]
-    pub fn load_terrain_from_data(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        chunks: &[flint_geometry::terrain_chunk::TerrainChunk],
-        transform: &Transform,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-        splat_data: &[u8],
-        splat_res: u32,
-        layer_paths: &[String; 4],
-        spec_dir: &Path,
-    ) {
-        self.terrain.load_terrain_from_data(
-            device,
-            queue,
-            self.pipelines.terrain.as_deref(),
-            &mut self.texture_cache,
-            &self.layouts.transform_bind_group_layout,
-            chunks,
-            transform,
-            texture_tile,
-            metallic,
-            roughness,
-            splat_data,
-            splat_res,
-            layer_paths,
-            spec_dir,
-        );
-    }
-
-    /// Name the entity the loaded terrain belongs to (#310): a
-    /// `style_mask` (or a style's own component) on it, or on an ancestor,
-    /// then masks the terrain's chunks like any styled mesh. Hosts call it
-    /// beside [`load_terrain`](Self::load_terrain); `None` leaves the
-    /// terrain unmasked, as it was before. Public since #1615: the terrain
-    /// package builds the terrain (its scene binder, #1623).
-    pub fn set_terrain_entity(&mut self, entity: Option<flint_core::EntityId>) {
-        self.terrain.entity = entity;
-    }
-
-    /// Change the loaded terrain's material at run time (#1698): its
-    /// `texture_tile`, `metallic` and `roughness`, written into the
-    /// uniform every chunk shares, so the next frame draws them. One
-    /// 12-byte write, no new buffer or bind group; nothing with no terrain.
-    pub fn set_terrain_material(
-        &mut self,
-        queue: &wgpu::Queue,
-        texture_tile: f32,
-        metallic: f32,
-        roughness: f32,
-    ) {
-        if let Some(buf) = &self.terrain.material_buffer {
-            // texture_tile, metallic, roughness lead TerrainUniforms;
-            // the per-frame tonemapping flag at byte 12 is left as it is
-            queue.write_buffer_counted(
-                buf,
-                0,
-                bytemuck::cast_slice(&[texture_tile, metallic, roughness]),
-            );
-        }
-    }
-
-    /// Clear terrain draw calls (for scene transitions)
-    pub fn clear_terrain(&mut self) {
-        self.terrain.clear();
-    }
-
-    /// Upload an entity's bone matrices to the GPU.
-    ///
-    /// Each skinned entity gets its own storage buffer (created on first use),
-    /// so several entities instancing the same asset can play different clips.
-    /// The asset's shared buffer is also written so code paths that draw the
-    /// asset without an entity (previews) keep animating.
-    pub fn update_bone_matrices(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
-        asset_name: &str,
-        matrices: &[[[f32; 4]; 4]],
-    ) {
-        if self.device_lost {
-            return;
-        }
-        self.skinning.update_bone_matrices(
-            device,
-            queue,
-            &mut self.motion_hold,
-            &self.mesh_cache,
-            entity_id,
-            asset_name,
-            matrices,
-        );
-    }
-
-    /// Write part of an entity's own bones, from bone `first`, and nothing else.
-    ///
-    /// This is [`update_bone_matrices`](Self::update_bone_matrices) for a palette
-    /// that changes every frame on many entities (#212): that one writes the
-    /// asset's shared buffer too, which forty trees would do forty times to no
-    /// effect, since each draws from its own.
-    pub fn write_entity_bones(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
-        first: usize,
-        matrices: &[[[f32; 4]; 4]],
-    ) {
-        if self.device_lost {
-            return;
-        }
-        self.skinning
-            .write_entity_bones(device, queue, entity_id, first, matrices);
-    }
-
-    /// Give an entity's shadow its own bones, from the shadow pass's next frame,
-    /// or write them again.
-    pub fn write_entity_shadow_bones(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
-        matrices: &[[[f32; 4]; 4]],
-    ) {
-        if self.device_lost {
-            return;
-        }
-        self.skinning
-            .write_entity_shadow_bones(device, queue, entity_id, matrices);
-    }
-
-    /// Write part of the bones of echo `echo` of a skinned entity, from bone
-    /// `first`, and say how opaque it draws. Writing an echo is what makes it
-    /// exist. It then draws from the next extraction, after everything opaque,
-    /// in the entity's own colours and with no depth write, in `echo` order. An
-    /// entity that's never written one pays nothing.
-    ///
-    /// Write the whole palette first: until then its bones are zero, which puts
-    /// it nowhere.
-    #[allow(clippy::too_many_arguments)]
-    pub fn write_entity_echo_bones(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        entity_id: flint_core::EntityId,
-        echo: usize,
-        opacity: f32,
-        first: usize,
-        matrices: &[[[f32; 4]; 4]],
-    ) {
-        if self.device_lost {
-            return;
-        }
-        self.skinning.write_entity_echo_bones(
-            self.pipelines
-                .skinned
-                .as_deref()
-                .map(|p| &p.bone_bind_group_layout),
-            device,
-            queue,
-            entity_id,
-            echo,
-            opacity,
-            first,
-            matrices,
-        );
-    }
-
-    /// Stop drawing an entity's echoes from `count` on. Their buffers stay, ready
-    /// for the next write, so a slider sweeping a count allocates nothing on its
-    /// way back up: an opacity of 0 is what leaves one out at extraction.
-    pub fn set_entity_echo_count(&mut self, entity_id: flint_core::EntityId, count: usize) {
-        self.skinning.set_entity_echo_count(entity_id, count);
-    }
-
-    /// How an entity's echoes meet what's behind them: over it at their
-    /// opacity (`false`, the default), or `lighten`, the brighter of the two,
-    /// so an echo can only add light and never darken the form it's behind.
-    pub fn set_entity_echo_lighten(&mut self, entity_id: flint_core::EntityId, lighten: bool) {
-        self.skinning.set_entity_echo_lighten(entity_id, lighten);
-    }
-
-    /// Multiply the vertex colour of one part of an entity's skinned mesh by
-    /// `tint`. Materials are shared by content, so a few distinct tints cost a
-    /// few materials, however many entities use them: keep them few.
-    pub fn set_entity_part_tint(
-        &mut self,
-        entity_id: flint_core::EntityId,
-        part: usize,
-        tint: [f32; 3],
-    ) {
-        self.skinning.set_entity_part_tint(entity_id, part, tint);
-    }
-
-    /// How soft one part of an entity's skinned mesh is at its silhouette
-    /// (#582), 0 to 1: above 0 its alpha falls where the surface turns away
-    /// from the eye, so the outline feathers, and the part draws translucent,
-    /// after everything opaque; its echoes feather with it. 0 is a hard edge,
-    /// drawn exactly as with no softness at all. Shared by content like a
-    /// tint, so a few distinct values cost a few materials.
-    pub fn set_entity_part_softness(
-        &mut self,
-        entity_id: flint_core::EntityId,
-        part: usize,
-        softness: f32,
-    ) {
-        self.skinning
-            .set_entity_part_softness(entity_id, part, softness);
+        };
+        // Its features' quality keys at their starting values (ADR 0141
+        // section 10, #1783): what `quality()` hands a host to set
+        renderer.quality.features = renderer.feature_quality();
+        renderer
     }
 
     /// This frame's game time, for motion held on twos (#405): call it each
@@ -1220,10 +864,19 @@ impl SceneRenderer {
         self.motion_hold.release(entity);
     }
 
-    /// Drop per-entity bone buffers (call when a scene is unloaded).
-    pub fn clear_entity_bone_buffers(&mut self) {
+    /// Whether `entity`'s bones should be written this frame (#405): always
+    /// when it isn't held, once a tick when it is. What a render feature's
+    /// bone writer asks before it writes an entity's own bones (rig's,
+    /// #1744), as the core asked before it moved.
+    pub fn bones_due(&mut self, entity: flint_core::EntityId) -> bool {
+        self.motion_hold.bones_due(entity)
+    }
+
+    /// Forget every pose a motion hold keeps (a scene is unloaded: its
+    /// entities' ids never come back). The render features forget their
+    /// own at the next scene's `bind_scene`.
+    pub fn clear_motion_holds(&mut self) {
         self.motion_hold.clear();
-        self.skinning.clear();
     }
 
     /// Enable or disable shadow mapping
@@ -1355,9 +1008,6 @@ impl SceneRenderer {
             return;
         }
         self.draws.clear_extracted();
-        self.draws
-            .sync_terrain(self.terrain.draws.len(), self.terrain.entity);
-        self.sprite2d_batches.clear();
         self.wireframe_overlay_draws.clear();
         self.normal_arrow_draws.clear();
         self.extract_frame = self.extract_frame.wrapping_add(1);
@@ -1366,12 +1016,9 @@ impl SceneRenderer {
         self.entity_children.clear();
         {
             flint_core::scope!("extract::hierarchy");
-            for entity in world.all_entities() {
-                if let Some(parent) = world.get_parent(entity.id) {
-                    self.entity_children
-                        .entry(parent)
-                        .or_default()
-                        .push(entity.id);
+            for id in world.ids_by_name() {
+                if let Some(parent) = world.get_parent(id) {
+                    self.entity_children.entry(parent).or_default().push(id);
                 }
             }
         }
@@ -1399,16 +1046,11 @@ impl SceneRenderer {
                 self.postprocess_config.motion_hold,
             ));
             if self.motion_hold.any() {
-                // Bones went up before the rates were known: a hold that starts
-                // this frame keeps what they show
-                for id in self.skinning.bone_buffers.keys() {
-                    self.motion_hold.bones_shown(*id);
-                }
-                // A prop's own strokes (#544, pencil's `grid = "local"`)
+                // (A render feature's bones, rig's, are said shown at its
+                // `prepare`, #1744.) A prop's own strokes (#544, pencil's `grid = "local"`)
                 // ride the matrix it is drawn with, the held one
                 let hold = &mut self.motion_hold;
                 self.style_mask
-                    .ids
                     .hold_local_frames(|root, live| hold.matrix(root, live));
             }
         }
@@ -1417,22 +1059,6 @@ impl SceneRenderer {
         {
             flint_core::scope!("extract::lights");
             self.lights.extract(world, &mut self.motion_hold);
-        }
-
-        // Extract ocean params (regenerates the wave spectrum only on change)
-        {
-            flint_core::scope!("extract::water");
-            self.water
-                .extract_ocean(world, self.pipelines.ocean.is_some());
-            self.water.extract_contact(world, self.ocean_time);
-            self.water
-                .extract_bodies(world, device, self.pipelines.ocean.as_deref());
-            if self.water_active() {
-                // Ocean always binds group 3; make sure the placeholder exists
-                // even on paths where the grab pass never runs.
-                self.water
-                    .ensure_grab_dummy(device, self.pipelines.ocean.as_deref());
-            }
         }
 
         // Extract procedural sky params (+ optional ambient override)
@@ -1450,9 +1076,6 @@ impl SceneRenderer {
         let need_normals = self.debug_state.show_normals;
         let arrow_length = self.debug_state.normal_arrow_length;
 
-        // Collect sprite2d instances for batching (texture_name, layer, instance data)
-        let mut sprite2d_collected: Vec<(String, i32, Sprite2dInstanceGpu)> = Vec::new();
-
         // Temporarily take texture_cache to avoid borrow conflicts
         let tex_cache = self.texture_cache.take();
         let tex_cache_ref = tex_cache.as_ref().unwrap();
@@ -1464,95 +1087,100 @@ impl SceneRenderer {
         // (#628): empty and unwalked in a scene that never hides anything.
         let hidden = world.hidden_entities();
 
+        // A still model entity pushes its items of the frame before (#1831),
+        // unless the frame reads more than the entity: debug views made per
+        // draw, or motion holds (the drawn matrix is the held one)
+        let keeps = !need_overlay && !need_normals && !self.motion_hold.any();
+        if !keeps {
+            self.kept_draws.clear(&mut self.draw_bind_cache);
+        }
+        self.kept_draws.begin();
+        let mesh_stamp = self.mesh_cache.stamp();
+        let texture_stamp = tex_cache_ref.stamp();
+
         {
             // One scope for the walk, never one an entity (#1096)
             flint_core::scope!("extract::entities", world.entity_count());
-            for entity in world.all_entities() {
-                if hidden.contains(&entity.id) {
+            for id in world.ids_by_name() {
+                if hidden.contains(&id) {
                     continue;
                 }
-                let visual = entity
-                    .archetype
-                    .as_deref()
-                    .and_then(|archetype| self.archetype_visuals.get(archetype))
-                    .copied()
-                    .unwrap_or_default();
+                if keeps {
+                    if let Some(kept) = self.kept_draws.reuse(
+                        id,
+                        world,
+                        mesh_stamp,
+                        texture_stamp,
+                        self.extract_frame,
+                        &mut self.draw_bind_cache,
+                        &mut self.draws,
+                    ) {
+                        if let Some(mesh) = self.ray_meshes.get(&kept.asset) {
+                            ray_scene.add(id, mesh.clone(), kept.matrix);
+                        }
+                        continue;
+                    }
+                }
 
+                // Where the frame draws it: a body physics moves is blended
+                // between its last two steps (#1683)
                 let model_matrix = world
-                    .get_world_matrix(entity.id)
+                    .drawn_matrix(id)
                     .unwrap_or_else(|| Transform::default().to_matrix());
                 // Held on twos (#405): where it was drawn when its tick began
-                let model_matrix = self.motion_hold.matrix(entity.id, model_matrix);
-                let world_pos = [model_matrix[3][0], model_matrix[3][1], model_matrix[3][2]];
+                let model_matrix = self.motion_hold.matrix(id, model_matrix);
 
                 // Check if entity has a model component
-                let model_asset = world
-                    .view(entity.id, comp::MODEL)
-                    .opt_str("asset")
-                    .map(String::from);
+                let model_asset = world.view(id, comp::MODEL).opt_str("asset");
 
-                if let Some(asset_name) = &model_asset {
+                if let Some(asset_name) = model_asset {
                     if let Some(mesh) = self.ray_meshes.get(asset_name) {
-                        ray_scene.add(entity.id, mesh.clone(), model_matrix);
+                        ray_scene.add(id, mesh.clone(), model_matrix);
                     }
 
-                    // Check for skinned meshes first
-                    if self.extract_skinned_entity(
-                        device,
-                        tex_cache_ref,
-                        world,
-                        entity.id,
-                        asset_name,
-                        model_matrix,
-                        need_overlay,
-                    ) {
+                    // A model a render feature holds is its to draw (a
+                    // skinned one, rig's, #1744, #1843): the core draws none
+                    if self.features.holds_model(asset_name) {
                         continue;
                     }
 
-                    // Check for standard (non-skinned) model
+                    // Check for standard (non-skinned) model, kept for the
+                    // next frame when the frame keeps
+                    let made = keeps
+                        .then(|| kept_draws::Made::of(world, id, mesh_stamp, texture_stamp))
+                        .flatten();
                     if self.extract_model_entity(
                         device,
                         tex_cache_ref,
                         world,
-                        entity.id,
+                        id,
                         asset_name,
                         model_matrix,
                         need_overlay,
                         need_normals,
                         arrow_length,
+                        made,
                     ) {
                         continue;
                     }
                 }
 
-                // Check for sprite component — render as billboard or 2D sprite
-                let sprite = world.view(entity.id, comp::SPRITE);
-                if sprite.exists() {
-                    self.extract_sprite_entity(
-                        device,
-                        tex_cache_ref,
-                        world,
-                        entity.id,
-                        &sprite,
-                        world_pos,
-                        &mut sprite2d_collected,
-                    );
+                // An entity a render feature draws itself (#1665: the
+                // sprite package's sprites, billboards and 2D text), with
+                // the matrix it is drawn with
+                if self.feature_entity(device, tex_cache_ref, world, id, model_matrix) {
                     continue;
                 }
 
-                // Standalone ui_text: entities with ui_text but no sprite
-                if self.extract_ui_text_entity(
-                    tex_cache_ref,
-                    world,
-                    entity.id,
-                    world_pos,
-                    &mut sprite2d_collected,
-                ) {
-                    continue;
-                }
+                let visual = world
+                    .get_components(id)
+                    .and_then(|c| c.archetype.as_deref())
+                    .and_then(|archetype| self.archetype_visuals.get(archetype))
+                    .copied()
+                    .unwrap_or_default();
 
                 // Only draw fallback geometry for entities that explicitly have bounds
-                if let Some(components) = world.get_components(entity.id) {
+                if let Some(components) = world.get_components(id) {
                     let has_bounds = components.get(comp::BOUNDS).is_some();
                     if !has_bounds {
                         continue;
@@ -1564,7 +1192,7 @@ impl SceneRenderer {
                     device,
                     tex_cache_ref,
                     world,
-                    entity.id,
+                    id,
                     &visual,
                     model_matrix,
                     need_overlay,
@@ -1574,23 +1202,26 @@ impl SceneRenderer {
             }
         }
 
-        // Sort & batch sprite2d instances
-        {
-            flint_core::scope!("extract::sprite2d", sprite2d_collected.len());
-            self.batch_sprite2d_instances(device, tex_cache_ref, sprite2d_collected);
-        }
-
         {
             flint_core::scope!("extract::shallow_wooze");
             self.apply_shallow_wooze(device);
         }
 
-        // A debug view of a terrain (#1692): its pipelines and, for the two
-        // wireframes, each chunk shape's edges, made the first frame one draws
-        if !self.terrain.draws.is_empty() && (need_overlay || self.debug_state.mode.as_u32() != 0) {
-            self.pipelines.ensure_terrain_debug(device);
-            if need_overlay {
-                self.terrain.ensure_wires(device);
+        // The opaque statics that share a mesh and a material, as batches
+        // (#1824), after shallow wooze has marked its own; their pipelines
+        // the first frame a scene has one
+        let selected = self.selection_set();
+        let styled = &self.style_mask.by_entity;
+        let draw_scale = self.lod_settings().draw_distance_scale;
+        self.instancing.group(
+            &mut self.draws,
+            |id| styled.contains_key(&id) || selected.contains(&id),
+            draw_scale,
+        );
+        if self.instancing.any() {
+            self.pipelines.ensure_instanced(device, &self.layouts);
+            if let Some(sp) = &mut self.shadow_pass {
+                sp.ensure_instanced(device);
             }
         }
 
@@ -1598,8 +1229,12 @@ impl SceneRenderer {
         // entities that changed shape/model).
         flint_core::scope!("extract::retire_caches");
         let frame = self.extract_frame;
+        // What the features' items of the frame before carry (#1744): their
+        // `prepare` comes after, and touches this frame's
+        self.touch_feature_binds();
+        self.kept_draws
+            .retain_frame(frame, &mut self.draw_bind_cache);
         self.draw_bind_cache.retain_frame(frame);
-        self.skinning.bone_binds.retain(|_, b| b.touched == frame);
         self.ray_scene = Arc::new(ray_scene);
 
         // Who each draw is, for a GPU debugger's draw markers (#1083)
@@ -1609,48 +1244,6 @@ impl SceneRenderer {
 
         // Put texture cache back
         self.texture_cache = tex_cache;
-    }
-
-    // ── Water (WaterRenderer, ADR 0118) ──
-
-    /// Whether any water draws this frame: the sea, or a body.
-    pub(crate) fn water_active(&self) -> bool {
-        self.water.any_active(self.pipelines.ocean.is_some())
-    }
-
-    /// Draw water on a game's own mesh (ADR 0094): a lake at its level, a
-    /// river down a valley. It shades as the sea does, with the body's own
-    /// tint, wave scale and flow, and the sea's (or the default ocean's)
-    /// foam, refraction and reflection. Replaces any body set with this
-    /// `id`. Errs when the mesh's indices are bad or it has no triangles.
-    pub fn set_water_body(
-        &mut self,
-        device: &wgpu::Device,
-        id: &str,
-        mesh: &crate::water_body::WaterBodyMesh,
-        look: crate::water_body::WaterBodyLook,
-    ) -> Result<(), String> {
-        self.water
-            .set_body(device, self.pipelines.ocean.as_deref(), id, mesh, look)
-    }
-
-    /// Change a body's look and keep its mesh. Returns whether it existed.
-    pub fn set_water_body_look(
-        &mut self,
-        id: &str,
-        look: crate::water_body::WaterBodyLook,
-    ) -> bool {
-        self.water.set_body_look(id, look)
-    }
-
-    /// Remove the body set with `id`. Returns whether it existed.
-    pub fn remove_water_body(&mut self, id: &str) -> bool {
-        self.water.remove_body(id)
-    }
-
-    /// Remove every body a game set (the scene's own stay).
-    pub fn clear_water_bodies(&mut self) {
-        self.water.clear_bodies();
     }
 
     /// Lay a ground fog on the floors of `fog`'s map (ADR 0106), replacing

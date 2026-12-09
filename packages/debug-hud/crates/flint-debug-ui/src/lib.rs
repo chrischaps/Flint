@@ -1,7 +1,5 @@
 mod camera_panel;
 mod component_panel;
-mod grass_panel;
-mod ocean_panel;
 #[cfg(feature = "player")]
 pub mod player;
 mod script_errors;
@@ -9,8 +7,6 @@ mod styles_panel;
 
 pub use camera_panel::{CameraDebugPanel, CameraPanelConfig};
 pub use component_panel::ComponentPanel;
-pub use grass_panel::GrassDebugPanel;
-pub use ocean_panel::{OceanDebugPanel, OceanPanelConfig};
 pub use script_errors::{grouped, paint_script_errors, ScriptErrorRow};
 pub use styles_panel::{styled_entity_rows, StyledEntityRow, StylesDebugPanel, STYLES_DEBUG_PANEL};
 
@@ -27,7 +23,8 @@ pub use flint_widgets::{
 // The panel vocabulary is the kernel's (#1559), so a package or the player
 // adds a panel without naming this crate; it is here at its old paths.
 pub use flint_package::panels::{
-    DebugPanel, DebugPanels, PanelCtx, PanelHost, PanelLayout, ScenePanel, ScenePanels,
+    DebugPanel, DebugPanels, PanelCtx, PanelHost, PanelLayout, PanelScene, ScenePanel, ScenePanels,
+    WorldView,
 };
 
 /// Distribute panels (by [`DebugPanel::weight`], in stable creation order)
@@ -79,14 +76,15 @@ mod column_tests {
     fn full_roster_balances_three_columns() {
         // A representative full roster in creation order, mixing engine
         // panels with game-supplied ones (which take the default weight).
-        // Rendering & Effects, Ocean, then a game's component panels
-        // (Day / Time, Weather, Lantern, Fog Bank, Tide) and Camera.
+        // Rendering & Effects, a package's heavy panel, then a game's
+        // component panels (Day / Time, Weather, Lantern, Fog Bank, Tide)
+        // and Camera.
         let weights = [60, 46, 10, 15, 20, 5, 6, 6];
         let cols = assign_columns(&weights, 3);
         assert_eq!(cols.len(), 3);
         assert!(cols.iter().all(|c| !c.is_empty()));
         // Rendering & Effects (60 rows) is heavy enough to hold a column
-        // alone; Ocean (46 rows) anchors the second column.
+        // alone; the 46-row panel anchors the second column.
         assert_eq!(cols[0], vec![0]);
         assert_eq!(cols[1].first(), Some(&1));
         // Every panel lands in exactly one column.

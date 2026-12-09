@@ -30,11 +30,23 @@ cli = "flint-living"
 [with.debug-hud]
 features = ["flint-living/debug-hud"]
 
+# With the rig package listed too (#1744): the props are skinned meshes, and
+# their bones, echoes, tints and soft edges go to the rig's render half.
+# Without it the props stand still and draw nothing.
+[with.rig]
+features = ["flint-living/rig"]
+
 [provides]
 crates = ["flint-living", "flint-wooze"]
 components = ["living_prop", "shallow_wooze"]
 scene_tables = ["living", "wooze"]
 script_modules = ["living", "wooze", "debug"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "clear_living", "commit_living", "compare_living", "flip_living", "freeze_living",
+    "load_living_preset", "remove_wooze_zone", "save_living_preset", "set_wooze", "set_wooze_zone",
+    "split_living", "step_living", "stop_comparing_living", "tune_living", "wooze_at", "wooze_beat"
+]
 # Its axes of `render --sweep` (#1595): a wooze knob laid over the stage's
 # field, a `[living] echoes` field written into each cell's scene. The
 # kernel declares the flag; its render part (`StagePart`) parses, checks

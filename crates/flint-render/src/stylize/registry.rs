@@ -201,6 +201,15 @@ pub struct StyleRegistry {
     /// The names of the game's styles ([`register`](Self::register)), in
     /// the order registered.
     game: Vec<&'static str>,
+    /// The styles a package registered ([`register_from`](Self::register_from),
+    /// ADR 0143 decision 5): each name with its package. Every one is in
+    /// `game` too.
+    packaged: Vec<(&'static str, &'static str)>,
+    /// Styles a package brings that this registry doesn't hold, each with
+    /// its package and why (#1915: a build without it, or a project's
+    /// `[packages]` leaving it out): what a table or `--style` naming one
+    /// is told instead of an unknown style's list.
+    missing: Vec<(String, String, String)>,
     /// The `.shader.toml`s that didn't load, by path (#425), until they do
     /// or are deleted.
     pub(crate) failed: std::collections::BTreeMap<std::path::PathBuf, custom::Failure>,
@@ -229,6 +238,23 @@ impl StyleRegistry {
         Self {
             styles: super::builtins().iter().map(|d| Style::native(d)).collect(),
             game: Vec::new(),
+            packaged: Vec::new(),
+            missing: Vec::new(),
+            failed: Default::default(),
+            poll_dirs: None,
+        }
+    }
+
+    /// A registry with no style in it, built-in or other: what a game that
+    /// lists no style package draws with once the styles leave the kernel
+    /// (ADR 0143). The post chain draws with it and makes no style target
+    /// (#1912).
+    pub fn empty() -> Self {
+        Self {
+            styles: Vec::new(),
+            game: Vec::new(),
+            packaged: Vec::new(),
+            missing: Vec::new(),
             failed: Default::default(),
             poll_dirs: None,
         }
@@ -246,6 +272,8 @@ impl StyleRegistry {
                 .cloned()
                 .collect(),
             game: self.game.clone(),
+            packaged: self.packaged.clone(),
+            missing: self.missing.clone(),
             failed: Default::default(),
             poll_dirs: None,
         }
@@ -323,7 +351,134 @@ impl StyleRegistry {
             .unwrap_or(self.styles.len());
         self.styles.insert(at, Style::native(descriptor));
         self.game.push(name);
+        // Its old flat keys and its shading boil, for the run (ADR 0143
+        // decision 4)
+        super::note_known(descriptor);
         Ok(())
+    }
+
+    /// [`register`](Self::register) a style package `package` brings
+    /// (ADR 0143 decision 5, #1915): a game style to the registry, which
+    /// also knows whose it is ([`package_of`](Self::package_of)). A
+    /// package's style keeps the chain place it had as a built-in through
+    /// its `default_order`, so it takes no game style's rank
+    /// ([`rank`](Self::rank)).
+    pub fn register_from(
+        &mut self,
+        package: &'static str,
+        descriptor: &'static StyleDescriptor,
+    ) -> Result<(), String> {
+        let again = self.find(descriptor.name).is_some();
+        self.register(descriptor)?;
+        if !again {
+            self.packaged.push((descriptor.name, package));
+        }
+        Ok(())
+    }
+
+    /// Drop every style of a package `left_out` names (a project's
+    /// `[packages]` leaving it out, #1915): a scene then reads its table as
+    /// a style the registry doesn't have. The game's own and user styles
+    /// stay.
+    pub fn leave_out_packages(&mut self, left_out: impl Fn(&str) -> bool) {
+        let gone: Vec<&'static str> = self
+            .packaged
+            .iter()
+            .filter(|(_, package)| left_out(package))
+            .map(|(style, _)| *style)
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        for (style, package) in &self.packaged {
+            if gone.contains(style) {
+                self.missing.push((
+                    style.to_string(),
+                    package.to_string(),
+                    "[packages] in flint.toml leaves it out".to_string(),
+                ));
+            }
+        }
+        self.styles.retain(|s| !gone.contains(&s.name));
+        self.game.retain(|name| !gone.contains(name));
+        self.packaged.retain(|(style, _)| !gone.contains(style));
+    }
+
+    /// Note that style `style` is package `package`'s and this registry
+    /// doesn't hold it, `why` (`this build has no part of it`): a table or
+    /// `--style` naming it is told so ([`missing`](Self::missing)). A style
+    /// it holds, or one noted already, is passed over.
+    pub fn note_missing(&mut self, style: &str, package: &str, why: &str) {
+        if self.find(style).is_some() || self.missing.iter().any(|(s, _, _)| s == style) {
+            return;
+        }
+        self.missing
+            .push((style.to_string(), package.to_string(), why.to_string()));
+    }
+
+    /// Why style `name` isn't here, when a host noted it
+    /// ([`note_missing`](Self::note_missing)): `the `invert` package's
+    /// style, and this build has no part of it`.
+    pub fn missing(&self, name: &str) -> Option<String> {
+        self.missing
+            .iter()
+            .find(|(style, _, _)| style == name)
+            .map(|(_, package, why)| format!("the `{package}` package's style, and {why}"))
+    }
+
+    /// [`missing`](Self::missing) as a clause for an unknown style's
+    /// message (#1917): ` (the `ascii` package's style, and [packages] in
+    /// flint.toml leaves it out)`, or nothing when no host noted it.
+    pub fn missing_clause(&self, name: &str) -> String {
+        self.missing(name)
+            .map(|why| format!(" ({why})"))
+            .unwrap_or_default()
+    }
+
+    /// The style that draws debug view `mode` ([`StyleDescriptor::debug_view`],
+    /// #1982), the first registered, with its view; `None` when no style
+    /// this registry holds draws it.
+    pub fn debug_view(
+        &self,
+        mode: crate::DebugMode,
+    ) -> Option<(&StyleDescriptor, super::DebugView)> {
+        self.iter()
+            .find_map(|d| d.debug_view.filter(|v| v.mode == mode).map(|v| (d, v)))
+    }
+
+    /// The styles that keep their glyph grid as text
+    /// ([`StyleDescriptor::keeps_text`], #1982), in registration order.
+    pub fn text_styles(&self) -> impl Iterator<Item = &StyleDescriptor> {
+        self.iter().filter(|d| d.keeps_text)
+    }
+
+    /// The package whose style `name` is, when a package registered it
+    /// ([`register_from`](Self::register_from)).
+    pub fn package_of(&self, name: &str) -> Option<&'static str> {
+        self.packaged
+            .iter()
+            .find(|(style, _)| *style == name)
+            .map(|(_, package)| *package)
+    }
+
+    /// Where the style at registry index `index` stands in its stage's
+    /// chain when nothing orders it ([`chain_order`](super::chain_order)'s
+    /// last answer, #299): a built-in its index, and a game's or a user's
+    /// style [`OPEN_RANK`](super::OPEN_RANK) on, counting the game and user
+    /// styles before it but not the packages' (which carry their old
+    /// built-in place as `default_order`). So a scene's `order = n` means
+    /// what it did before the styles left the kernel, whichever style
+    /// packages a game lists (ADR 0143 decision 4).
+    pub fn rank(&self, index: usize) -> usize {
+        let built_in = super::builtins().len();
+        if index < built_in.min(self.styles.len()) && super::is_builtin(self.styles[index].name) {
+            return index;
+        }
+        let before = self.styles[..index.min(self.styles.len())]
+            .iter()
+            .filter(|s| !super::is_builtin(s.name) && self.package_of(s.name).is_none())
+            .count();
+        super::OPEN_RANK + before
     }
 
     /// Whether `name` is a style the game registered in Rust
@@ -473,13 +628,25 @@ impl StyleRegistry {
         stage: StyleStage,
         config: &PostProcessConfig,
     ) -> Vec<(&StyleDescriptor, f32)> {
-        let mut chain: Vec<(&StyleDescriptor, f32)> = self
+        let mut chain: Vec<(&StyleDescriptor, (f32, f32))> = self
             .iter()
             .enumerate()
             .filter(|(_, d)| d.stage == stage)
-            .map(|(i, d)| (d, super::chain_order(i, d, config)))
+            .map(|(i, d)| {
+                let rank = self.rank(i);
+                let key = (
+                    super::chain_order(rank, d, config),
+                    super::unordered_place(rank, d),
+                );
+                (d, key)
+            })
             .collect();
-        chain.sort_by(|a, b| a.1.total_cmp(&b.1));
+        // Ties keep the places they'd have with no order given, the
+        // built-in order before a family left (#1973)
+        chain.sort_by(|a, b| super::by_chain_key(a.1, b.1));
         chain
+            .into_iter()
+            .map(|(d, (order, _))| (d, order))
+            .collect()
     }
 }

@@ -26,6 +26,7 @@ use anyhow::{anyhow, Context, Result};
 use flint_core::components as comp;
 use flint_core::load_report;
 use flint_core::Vec3;
+use flint_package::debug_view::DebugChoice;
 use flint_package::CapturePose;
 use flint_player::{ExpressionTimeline, HeadlessGame, ScriptLook};
 use flint_render::model_loader::{self, ModelLoadConfig};
@@ -76,7 +77,7 @@ use still::*;
 /// `--list-styles [--json]`: the registry as text or JSON, with the user
 /// styles beside the scene when one is given.
 fn list_styles(args: &RenderArgs) -> Result<()> {
-    use flint_render::stylize::{catalog, StyleRegistry};
+    use flint_render::stylize::catalog;
     // The scene's user styles, and its palettes and fonts as choices (#322)
     // found from the scene's project by the one asset search (ADR 0114);
     // with no scene, from the working directory
@@ -84,7 +85,8 @@ fn list_styles(args: &RenderArgs) -> Result<()> {
         true => flint_core::project::AssetScope::for_dir(Path::new(".")),
         false => flint_core::project::AssetScope::for_scene(Path::new(&args.scene)),
     };
-    let mut styles = StyleRegistry::new();
+    let mut styles =
+        crate::base_styles_for((!args.scene.is_empty()).then(|| Path::new(&args.scene)));
     if !args.scene.is_empty() {
         for message in styles.load_for(&assets) {
             eprintln!("warning: {message}");
@@ -183,7 +185,26 @@ pub fn run(args: RenderArgs) -> Result<()> {
     if args.out.watch {
         return super::render_watch::run(fold_script_time(args));
     }
-    run_in(args, &mut RenderHost::default())
+    let done = run_in(args, &mut RenderHost::default());
+    say_build_time();
+    // The DXIL the render compiled, on disk before the process ends (#1355)
+    if !flint_render::dxil_cache::flush(std::time::Duration::from_secs(10)) {
+        eprintln!("warning: the DXIL cache was still writing after 10 s; the next render compiles the rest");
+    }
+    done
+}
+
+/// What building pipelines cost this render, the number #1355 measures:
+/// this thread's build time (`pipeline_cache::thread_build_time`), and on
+/// DX12 what the DXIL cache answered.
+fn say_build_time() {
+    let ms = flint_render::pipeline_cache::thread_build_time().as_secs_f64() * 1000.0;
+    say!("Pipeline builds: {ms:.1} ms");
+    if let Some(cache) = flint_render::dxil_cache::report() {
+        if cache.hits + cache.misses > 0 {
+            say!("{cache}");
+        }
+    }
 }
 
 /// `flint render` on `host`'s GPU (made on first use).
@@ -310,7 +331,10 @@ pub(super) fn render(
     // The scene's project, found once: its user styles, looks, palettes,
     // glyph sets and papers are all searched from it (ADR 0114). Its binding
     // registers the user styles, and every renderer binds it (#739)
-    let binding = flint_render::SceneBinding::for_scene(Path::new(&args.scene));
+    let binding = flint_render::SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(Path::new(&args.scene)),
+        &crate::base_styles_for(Some(Path::new(&args.scene))),
+    );
     for message in binding.style_messages() {
         eprintln!("warning: {message}");
     }
@@ -714,22 +738,26 @@ fn pose_still(world: &mut flint_ecs::FlintWorld) {
 /// The renderer's share of a capture's scene, the same for the one-renderer
 /// path and every stage (#739): the scene bound (its project and folder,
 /// nothing of a last scene, its `[environment]` levers, its terrain and
-/// grass), with the CLI's levers over them.
+/// grass), with the CLI's levers over them. Returns the ground the
+/// packages' bind made, which a stage's game keeps for its scripts'
+/// `terrain_height`, as the player does (#1731).
 fn bind_capture_scene(
     args: &RenderArgs,
     ctx: &HeadlessContext,
     renderer: &mut SceneRenderer,
-    world: &flint_ecs::FlintWorld,
+    world: &mut flint_ecs::FlintWorld,
     scene_file: &flint_scene::SceneFile,
     binding: &flint_render::SceneBinding,
     packages: Option<&flint_core::package::InUse>,
-) {
+    focus: [f32; 3],
+) -> Option<flint_package::bind::SceneGround> {
     let binding = binding
         .clone()
         .with_environment(scene_file.environment.as_ref());
     let mut bound = renderer.bind_scene(&ctx.device, &ctx.queue, world, &binding);
-    // The packages' share of the bind (#1615, #1623): the terrain's chunks
-    // and grass, from the scene binders the run's packages registered
+    // The packages' share of the bind (#1615, #1623): the terrain's chunks,
+    // and what grows on its ground (the grass package's, #1742), from the
+    // scene binders and ground growers the run's packages registered
     let terrain = flint_player::packages::registry().bind_scene(
         packages,
         &mut flint_package::bind::BindCtx {
@@ -740,33 +768,27 @@ fn bind_capture_scene(
             },
             world,
             bound: &mut bound,
+            // The capture's camera (#1889): every streamed tile it needs
+            // before the first frame
+            focus: Some(focus),
         },
     );
-    if let Some(grass) = bound
-        .grass
-        .as_ref()
-        .filter(|g| g.component == comp::TERRAIN)
-    {
-        say!(
-            "[grass] Enabled: density={}, max_dist={}",
-            grass.config.density,
-            grass.config.max_distance
-        );
-    }
     if let Some(terrain) = &terrain {
-        say!(
-            "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
-            terrain.heightmap.width,
-            terrain.heightmap.depth,
-            terrain.chunks
-        );
-    }
-    if bound
-        .grass
-        .as_ref()
-        .is_some_and(|g| g.component == comp::GRASS_GROUND)
-    {
-        say!("[grass] Enabled on grass_ground");
+        let first = terrain.first();
+        match terrain.tiles.len() {
+            1 => say!(
+                "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                first.chunks
+            ),
+            n => say!(
+                "[terrain] Loaded {n} terrains: {}x{} heightmaps, {} chunks",
+                first.heightmap.width,
+                first.heightmap.depth,
+                terrain.chunks()
+            ),
+        }
     }
 
     // CLI overrides win over scene-authored values
@@ -776,6 +798,7 @@ fn bind_capture_scene(
     if let Some(strength) = args.shading.sheen_strength {
         renderer.set_sheen(args.shading.sheen_color.unwrap_or([1.0; 3]), strength);
     }
+    terrain
 }
 
 /// What [`set_up_capture`] sets beyond the flags.
@@ -800,7 +823,9 @@ fn set_up_capture(
     renderer: &mut SceneRenderer,
     setup: CaptureSetup,
 ) -> Result<()> {
-    if let Some(mode) = args.debug.debug_mode {
+    // A package's view is lines over the frame (`DebugViewRun`), not a
+    // shading mode
+    if let Some(mode) = shading_mode(args) {
         if setup.first
             && matches!(mode, DebugMode::StyleMask | DebugMode::StyleEdges)
             && args.no_postprocess
@@ -834,10 +859,12 @@ fn set_up_capture(
     }
 
     renderer.set_post_process_config(setup.config);
-    // A scene laid out as comic panels (#880, ADR 0120); its scripts may cut
-    // between layouts as it plays
-    renderer.set_panels(
-        flint_render::panels::PanelLayout::from_scene_tables(&setup.scene_file.tables, &args.scene),
+    // The view composer's share of the scene (ADR 0141 section 13): a scene
+    // laid out as comic panels (the panels package's [panels]); its scripts
+    // may cut between layouts as it plays
+    renderer.bind_scene_views(
+        &setup.scene_file.tables,
+        &args.scene,
         setup.scene_file.post_process.as_ref(),
     );
     renderer.set_style_text_capture(setup.text_capture);
@@ -860,6 +887,8 @@ fn set_up_capture(
             // started (#1149)
             lod_scale: lod.lod_scale,
             draw_distance_scale: lod.draw_distance_scale,
+            // The render features' `<package>.<key>`s (#1783), as built
+            features: renderer.quality().features.clone(),
             ..Default::default()
         };
         if let Some(e) = q.apply_str(quality).first() {
@@ -892,15 +921,102 @@ fn capture_view_2d(camera: &Camera) -> flint_render::View2d {
     }
 }
 
+/// `--debug-mode`'s shading mode, when it names one rather than a view.
+fn shading_mode(args: &RenderArgs) -> Option<DebugMode> {
+    match args.debug.debug_mode? {
+        DebugChoice::Shading(mode) => Some(mode),
+        DebugChoice::View(_) => None,
+    }
+}
+
+/// A package's debug view in a capture (#1770, `--debug-mode physics`). No
+/// game runs, so the view is lent a scratch set of the packages' run
+/// resources, with each package's scene read taken before the models load
+/// (a mesh collider names its model before the loader expands it), and
+/// draws from the world as authored once they have. Its lines are the
+/// frame's world lines.
+pub(super) struct DebugViewRun {
+    view: flint_package::debug_view::DebugView,
+    resources: flint_package::Resources,
+    lines: Vec<flint_core::world_line::WorldLine>,
+}
+
+impl DebugViewRun {
+    /// The view `--debug-mode` names, if it names one, with its resources
+    /// read from `world` before its models load.
+    pub(super) fn before_models(
+        args: &RenderArgs,
+        world: &flint_ecs::FlintWorld,
+        packages: Option<&flint_core::package::InUse>,
+    ) -> Option<Self> {
+        let DebugChoice::View(name) = args.debug.debug_mode? else {
+            return None;
+        };
+        let registry = flint_player::packages::registry();
+        let view = *registry.debug_views()?.named(name)?;
+        let mut resources = flint_package::Resources::new();
+        registry.make_resources(&mut resources);
+        for read in registry.scene_reads_in(packages) {
+            read(world, None, &mut resources);
+        }
+        Some(Self {
+            view,
+            resources,
+            lines: Vec::new(),
+        })
+    }
+
+    /// The view's lines, made once from `world` with its models loaded,
+    /// and what it says it drew.
+    pub(super) fn draw(
+        &mut self,
+        world: &mut flint_ecs::FlintWorld,
+        models: &ModelLoadConfig,
+        camera: &Camera,
+    ) -> &[flint_core::world_line::WorldLine] {
+        self.lines.clear();
+        let mut cx = flint_package::debug_view::ViewCx {
+            world,
+            resources: &mut self.resources,
+            live: false,
+            models: Some(models),
+            eye: flint_package::debug_view::ViewEye {
+                position: camera.position_array(),
+                forward: camera.forward_vector(),
+            },
+            out: &mut self.lines,
+        };
+        if let Some(line) = (self.view.draw)(&mut cx) {
+            say!("{line}");
+        }
+        &self.lines
+    }
+
+    /// The lines the last [`draw`](Self::draw) made.
+    pub(super) fn lines(&self) -> &[flint_core::world_line::WorldLine] {
+        &self.lines
+    }
+}
+
 /// A still's frame inputs at post time `time` (#739): its grass at rest
-/// whatever the post time, `--pixels-per-point`, and the capture's 2D view.
-fn still_inputs(args: &RenderArgs, camera: &Camera, time: f64) -> FrameInputs<'static> {
-    FrameInputs {
+/// whatever the post time, `--pixels-per-point`, and the capture's 2D view;
+/// and the deprecated `--render-mode` (`legacy_render_mode`), lent to the
+/// render features (the ocean package's sea takes its tint, #1741).
+fn still_inputs<'a>(
+    args: &RenderArgs,
+    camera: &Camera,
+    time: f64,
+    mode: Option<&'a flint_render::render_mode::RenderMode>,
+) -> FrameInputs<'a> {
+    let mut inputs = FrameInputs {
         time,
-        grass_time: Some(0.0),
+        sway_time: Some(0.0),
         pixels_per_point: args.out.pixels_per_point.unwrap_or(1.0),
         view_2d: capture_view_2d(camera),
-        ocean_tint: legacy_render_mode(args).and_then(|m| m.ocean_tint()),
         ..Default::default()
+    };
+    if let Some(mode) = mode {
+        inputs.features.give(mode);
     }
+    inputs
 }

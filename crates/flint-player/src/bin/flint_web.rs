@@ -17,8 +17,8 @@
 //! `flint_player::PlayOptions::from_query` (#1142), with the desktop's
 //! readers; a value that doesn't read is a console warning and the default
 //! plays:
-//!   game=<id>       a game on play.chaps.dev (#103): the bundle at
-//!                   games/<id>/<id>.flintpack, which the site's deploy packs
+//!   game=<id>       a game `flint export web` packed (#103, #106): the bundle
+//!                   at games/<id>/<id>.flintpack
 //!   bundle=<url>    a .flintpack, relative to the page (wins over game)
 //!   scene=<path>    with bundle: a scene inside it instead of the manifest's;
 //!                   without: a scene TOML fetched from <url> (default: the
@@ -38,6 +38,10 @@
 //!                   repeat the key for more (`style=ascii&style=invert`),
 //!                   kept through scene transitions
 //!   width=, height= fix the canvas to this many CSS pixels instead of the page
+//!   hdr_output=on   an HDR canvas (#1356: `rgba16float` with extended tone
+//!                   mapping) where the browser offers one and the display
+//!                   is HDR; Chrome does, Firefox 159 doesn't (`force` skips
+//!                   the display check)
 //!   frame_step=<s>  step game time exactly s per frame (`--frame-step`)
 //!   seed=<n>        seed scripts' random() (`--seed`, #635); frame_step
 //!                   seeds it too, as the player's --frame-step does
@@ -116,7 +120,7 @@ mod web {
     /// the page's own keys.
     struct WebArgs {
         /// msaa, scale, quality, style, touch, frame_step, seed, hold_at,
-        /// fps, perf, mix, skip_pass and repeat_pass
+        /// fps, perf, mix, hdr_output, skip_pass and repeat_pass
         options: PlayOptions,
         /// The values that didn't read, each a console warning
         problems: Vec<String>,
@@ -173,8 +177,8 @@ mod web {
         }
     }
 
-    /// Where play.chaps.dev keeps a game's bundle (`tools/play-site/build.py`
-    /// packs each one there). An id is a bundle name: lowercase letters,
+    /// Where `flint export web` keeps a game's bundle (#106; play.chaps.dev's
+    /// build, chrischaps/play.chaps.dev, packs each one there). An id is a bundle name: lowercase letters,
     /// digits, `-` and `_`, so a query can't point outside `games/`.
     fn game_bundle(id: &str) -> Option<String> {
         let ok = !id.is_empty()
@@ -295,7 +299,16 @@ mod web {
         app.set_event_proxy(event_loop.create_proxy());
         // Returns at once: the browser drives the loop from here on.
         event_loop.spawn_app(app);
-        open_gate(&title, line.as_deref().unwrap_or(""), args.begin_auto);
+        // Begin waits for the first frames: the browser builds their
+        // pipelines, and the page gets no frame for seconds meanwhile, in
+        // Firefox and Chrome alike (#1349). Behind the gate that costs nothing.
+        let line = line.unwrap_or_default();
+        let auto = args.begin_auto;
+        let gate_title = title.clone();
+        flint_player::web_when_first_frames_shown(move |shown| match shown {
+            Ok(()) => open_gate(&gate_title, &line, auto),
+            Err(e) => status(&format!("couldn't start: {e}")),
+        });
 
         for (source, parts, base) in late {
             fetch_late_bundles(source, parts, base, title.clone());
@@ -465,8 +478,15 @@ mod web {
     fn engine_registry() -> Result<SchemaRegistry, String> {
         let mut registry = SchemaRegistry::new();
         // The kernel's, then each package's the run has (#1529): the build
-        // carries only its packages', and a launcher may list fewer
-        let ours = |package: &&(&str, &str)| !flint_player::packages::lacks(package.0);
+        // carries only its packages', and a launcher may list fewer. A
+        // package's part with another (#1863) is under `<name>+<other>`:
+        // it loads when the run has both
+        let ours = |package: &&(&str, &str)| {
+            package
+                .0
+                .split('+')
+                .all(|name| !flint_player::packages::lacks(name))
+        };
         for (_, toml) in engine_schemas::COMPONENTS.iter().filter(ours) {
             registry
                 .load_component_string(toml)

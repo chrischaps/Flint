@@ -215,6 +215,10 @@ debug-hud = false          # drop a standard package
 - An unknown name is an error with the nearest real name. `false` on a
   feature package, or on a standard package that cannot be dropped yet (one
   with "Phase 3" in the table above), is an error that says so.
+- A package the engine's manifests don't know is not left out (#1678). A
+  player newer than the game's `engine/` has packages the subtree predates;
+  the list can't name one (an unknown name is an error), so it can't refuse
+  one either, and the player runs it, whatever its tier.
 - The list decides what loads: the listed packages' schemas and script
   modules, what `flint check` accepts, and the features `flint build` builds.
   A component, scene table or script function from an unlisted package is an

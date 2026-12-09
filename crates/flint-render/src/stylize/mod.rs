@@ -27,9 +27,9 @@
 //!   [`PostProcessConfig::styles`], which a scene sets with
 //!   `[post_process.styles.<name>]`; the F4 Rendering & Effects menu draws
 //!   its sliders from the descriptor. Every style lives there, Kuwahara
-//!   and contour included (#298, #599; a scene's older `kuwahara_*` and
-//!   `contour_*` keys are folded into their tables on load,
-//!   `flint_scene::fold_legacy_style_keys`).
+//!   included (#298, #599; a scene's older `kuwahara_*` keys, and a
+//!   registered style's `legacy_keys`, are folded into their tables on
+//!   load, `flint_scene::fold_legacy_style_keys`).
 //!
 //! ## Order
 //!
@@ -48,7 +48,7 @@
 //!   -> SSAO, volumetric (scene depth), bloom (original HDR, or the
 //!      Hdr styles' result when one feeds bloom, #300)
 //!   -> composite: fog, DoF, bloom add, tonemap, grade, vignette, grain, render modes
-//!   -> Display styles (ASCII, pencil, invert) surface format, output resolution
+//!   -> Display styles (ASCII, pencil, a package's invert) surface format, output resolution
 //!   -> FXAA
 //!   -> surface
 //! ```
@@ -101,6 +101,7 @@ pub mod history;
 pub mod images;
 pub mod kit;
 pub mod ownership;
+pub mod prelude;
 mod registry;
 pub mod reveal;
 mod spec;
@@ -108,7 +109,6 @@ mod targets;
 pub mod text;
 pub mod variant_table;
 
-pub use ascii::{edge_view_thresholds, EDGE_VIEW_LEGEND};
 pub use component_schema::{add_component_schemas, component_schema};
 pub use edges::EDGE_FORMAT;
 pub use registry::{intern, intern_list, List, Style, StyleRegistry};
@@ -149,31 +149,31 @@ macro_rules! register_styles {
 }
 
 mod blend;
-mod reality;
 
 register_styles!(
-    kuwahara,
-    watercolor,
-    ascii,
-    pencil,
-    palette,
-    display_bloom,
-    invert,
+    // Kuwahara stood here (index 0) until #1957 made it the `kuwahara`
+    // package's: it keeps that place as its `default_order`, and the three
+    // after it carry theirs (1, 2, 3), so no chain moves. Watercolor (1)
+    // stood here until #1973 made it the `watercolor` package's, with its
+    // `watercolor_style` component and its look; pencil (3) until #1980
+    // made it the `pencil` package's, with `pencil_style` and five looks;
+    // ASCII (2) until #1982 made it the `ascii` package's, the last family
+    // to leave: the kernel's own styles are its two views
+    // The palette style (index 4) and display bloom (5) stood here until
+    // #1916 made them the `palette-style` and `display-bloom` packages'
+    // (#1966): each keeps that place as its `default_order`
+    // Invert stood here (index 6) until #1915 made it the `invert`
+    // package's: it keeps that place as its `default_order`, and the
+    // styles after it carry theirs (7, 8, 9), so no chain moves
     mask_view,
     edges_view,
-    // Last of the built-ins, so the ink goes over every other HDR style
-    // (Kuwahara's paint) as the old post pass did (#599)
-    contour,
-    // The reality styles (#746, render modes 1-5 until then). Registered
-    // after the rest so no older style's index (which a scene's `order`
-    // counts against) moves, and each placed by `default_order` first of
-    // the display chain, where the composite drew them: a prop's ASCII or
-    // pencil reads the code, the blood or the wire world they made
-    matrix,
-    blood,
-    drunk,
-    tron,
-    underwater
+    // Contour stood here (index 9) until #1916 made it the `contour`
+    // package's: it keeps that place as its `default_order`, last of the
+    // HDR chain, so the ink still goes over Kuwahara's paint (#599).
+    //
+    // The reality styles (#746; matrix, blood, drunk, tron, underwater)
+    // stood here until #1971 made them the `reality` package's: each keeps
+    // `default_order` 0.5, first of the display chain
 );
 
 /// The styles compiled into the engine, in their default chain order. A
@@ -193,6 +193,44 @@ pub fn is_builtin(name: &str) -> bool {
     builtin(name).is_some()
 }
 
+/// Every descriptor a registry has registered in this run, past the
+/// built-ins ([`StyleRegistry::register`]): a package's and a game's. A
+/// descriptor is a `'static` value, so knowing it holds nothing alive.
+static KNOWN: std::sync::RwLock<Vec<&'static StyleDescriptor>> = std::sync::RwLock::new(Vec::new());
+
+/// What a registered descriptor tells the run beyond its registry (ADR
+/// 0143 decision 4): its old flat keys go to the scene reader, and it is
+/// known to [`shading_boil`]. Each descriptor once. [`StyleRegistry::register`]
+/// calls it, and so does the Package API as a package registers its style
+/// (`flint_package::Registry::style`), which every host does at start, so
+/// a scene read before any style registry is made still knows the keys.
+pub fn note_known(descriptor: &'static StyleDescriptor) {
+    let mut known = KNOWN.write().unwrap_or_else(|e| e.into_inner());
+    if known.iter().any(|d| std::ptr::eq(*d, descriptor)) {
+        return;
+    }
+    known.push(descriptor);
+    flint_scene::add_legacy_style_keys(descriptor.name, descriptor.legacy_keys);
+}
+
+/// The style and param that are the shading boil's `part` (#214, ADR 0143
+/// decision 4): the first param marked [`StyleParam::shading_boil`] among
+/// the built-ins, then the styles registered in this run. `None` when no
+/// style that is here has one (a build without the package that inks).
+pub fn shading_boil(part: ShadingBoil) -> Option<(&'static StyleDescriptor, &'static str)> {
+    let marked = |d: &'static StyleDescriptor| {
+        d.params
+            .iter()
+            .find(|p| p.shading_boil == Some(part))
+            .map(|p| (d, p.name))
+    };
+    if let Some(found) = REGISTRY.iter().copied().find_map(marked) {
+        return Some(found);
+    }
+    let known = KNOWN.read().unwrap_or_else(|e| e.into_inner());
+    known.iter().copied().find_map(marked)
+}
+
 /// Where the style called `name` stands in `styles`: an index into the
 /// owner table the ownership pass reads (#384).
 pub(crate) fn registry_index(styles: &StyleRegistry, d: &StyleDescriptor) -> Option<usize> {
@@ -208,6 +246,17 @@ mod tests {
 
     fn never_built(_: &StyleDevice) -> Box<dyn StylePass> {
         unreachable!("never built")
+    }
+
+    /// The kernel's styles and the test style (#1915): what the frame's
+    /// tests read a whole-frame style's table against, now that invert,
+    /// which they used, is its package's.
+    fn with_swatch() -> StyleRegistry {
+        let mut styles = StyleRegistry::new();
+        styles.register(&crate::style_swatch::STYLE).unwrap();
+        // The glyph swatch, ASCII's stand-in since #1982
+        styles.register(&crate::style_swatch::GLYPH).unwrap();
+        styles
     }
 
     static GAME_WASH: StyleDescriptor =
@@ -256,14 +305,50 @@ mod tests {
         assert_eq!(listing.source, "game");
     }
 
+    /// #1982: what the kernel asked of ASCII by name is a descriptor's
+    /// answer. The registry names the style that draws a debug view (none
+    /// of the kernel's own) and the styles that keep their glyph grid as
+    /// text, whatever their names.
+    #[test]
+    fn the_registry_names_the_style_that_draws_a_view_and_those_that_keep_text() {
+        static LEGEND: &[([f32; 3], &str)] = &[([1.0, 0.0, 0.0], "a mark")];
+        fn thresholds(_: &PostProcessConfig) -> String {
+            "t 1; u 2".into()
+        }
+        static VIEWER: StyleDescriptor =
+            StyleDescriptor::new("utest_viewer", "V", StyleStage::Display, never_built)
+                .debug_view(DebugView {
+                    mode: crate::DebugMode::StyleEdges,
+                    legend: LEGEND,
+                    thresholds,
+                })
+                .keeps_text();
+        let mut styles = StyleRegistry::new();
+        assert!(
+            styles.debug_view(crate::DebugMode::StyleEdges).is_none(),
+            "the kernel's styles draw no view of their own"
+        );
+        assert_eq!(styles.text_styles().count(), 0);
+        styles.register_from("utest_pkg", &VIEWER).unwrap();
+        let (d, view) = styles.debug_view(crate::DebugMode::StyleEdges).unwrap();
+        assert_eq!(d.name, "utest_viewer");
+        assert_eq!(view.legend[0].1, "a mark");
+        assert_eq!((view.thresholds)(&PostProcessConfig::default()), "t 1; u 2");
+        assert!(styles.debug_view(crate::DebugMode::StyleMask).is_none());
+        let texts: Vec<&str> = styles.text_styles().map(|d| d.name).collect();
+        assert_eq!(texts, ["utest_viewer"]);
+    }
+
     #[test]
     fn register_refuses_taken_names_components_and_bad_names() {
-        let mut styles = StyleRegistry::new();
+        let mut styles = crate::style_swatch::registry();
+        // A built-in's name (the frame's own views are the built-ins since
+        // #1982)
         static BUILTIN: StyleDescriptor =
-            StyleDescriptor::new("ascii", "Mine", StyleStage::Display, never_built);
+            StyleDescriptor::new("mask_view", "Mine", StyleStage::Display, never_built);
         let e = styles.register(&BUILTIN).unwrap_err();
         assert!(e.contains("is a built-in style"), "{e}");
-        assert_eq!(styles.find("ascii").unwrap().label, "ASCII");
+        assert_eq!(styles.find("mask_view").unwrap().label, "Mask view");
 
         static FIRST: StyleDescriptor = StyleDescriptor::new(
             "utest_game_twice",
@@ -284,10 +369,10 @@ mod tests {
 
         static TAKES_ASCIIS: StyleDescriptor =
             StyleDescriptor::new("utest_game_comp", "Comp", StyleStage::Display, never_built)
-                .component("ascii_style");
+                .component("glyph_swatch_style");
         let e = styles.register(&TAKES_ASCIIS).unwrap_err();
         assert!(
-            e.contains("\"ascii_style\" is already style \"ascii\"'s"),
+            e.contains("\"glyph_swatch_style\" is already style \"glyph_swatch\"'s"),
             "{e}"
         );
         assert!(styles.find("utest_game_comp").is_none());
@@ -305,49 +390,32 @@ mod tests {
             assert!(e.contains("lowercase"), "{bad:?}: {e}");
         }
     }
-    /// #365: ASCII's tint and palette settings say they're unused outside
-    /// their colour modes, and background outside the grounds and the
-    /// colour mode that read it.
+    /// #365: a setting says it is unused outside the options that read
+    /// it: the glyph swatch's tint and palette outside their colour modes
+    /// (ASCII's own conditions, its background's among them, are its
+    /// package's test since #1982).
     #[test]
     fn hints_say_when_a_setting_is_unused() {
-        let ascii = builtin("ascii").expect("ascii registered");
+        let glyph = &crate::style_swatch::GLYPH;
         let mut pp = PostProcessConfig::default();
-        pp.styles.set_enabled("ascii", true);
+        pp.styles.set_enabled("glyph_swatch", true);
         // Default colour mode is source: neither tint nor palette is read
-        let tint = ascii
+        let tint = glyph
             .unused_reason(&pp, "tint")
             .expect("tint unused in source");
         assert!(tint.contains("Colour mode is source"), "{tint}");
         assert!(tint.contains("only tint reads it"), "{tint}");
-        for name in ["palette", "chroma", "palette_dither"] {
-            assert!(ascii.unused_reason(&pp, name).is_some(), "{name}");
-        }
+        assert!(glyph.unused_reason(&pp, "palette").is_some());
         // Settings without conditions are always read
         for name in ["cell", "glow", "color", "ground", "font"] {
-            assert_eq!(ascii.unused_reason(&pp, name), None, "{name}");
+            assert_eq!(glyph.unused_reason(&pp, name), None, "{name}");
         }
-        assert_eq!(ascii.unused_reason(&pp, "background"), None);
-
-        pp.styles.set_option("ascii", "color", "tint");
-        assert_eq!(ascii.unused_reason(&pp, "tint"), None);
-        assert!(ascii.unused_reason(&pp, "palette").is_some());
-
-        pp.styles.set_option("ascii", "color", "palette");
-        assert!(ascii.unused_reason(&pp, "tint").is_some());
-        for name in ["palette", "chroma", "palette_dither"] {
-            assert_eq!(ascii.unused_reason(&pp, name), None, "{name}");
-        }
-        // The palette brings its own ground colour
-        let bg = ascii
-            .unused_reason(&pp, "background")
-            .expect("palette ground");
-        assert_eq!(bg, "Unused while Colour mode is palette");
-
-        pp.styles.set_option("ascii", "color", "mono");
-        pp.styles.set_option("ascii", "ground", "black");
-        assert!(ascii.unused_reason(&pp, "background").is_some());
-        pp.styles.set_option("ascii", "ground", "inverse");
-        assert_eq!(ascii.unused_reason(&pp, "background"), None);
+        pp.styles.set_option("glyph_swatch", "color", "tint");
+        assert_eq!(glyph.unused_reason(&pp, "tint"), None);
+        assert!(glyph.unused_reason(&pp, "palette").is_some());
+        pp.styles.set_option("glyph_swatch", "color", "palette");
+        assert!(glyph.unused_reason(&pp, "tint").is_some());
+        assert_eq!(glyph.unused_reason(&pp, "palette"), None);
     }
 
     #[test]
@@ -383,12 +451,17 @@ mod tests {
 
     #[test]
     fn registry_names_are_unique_and_lowercase() {
-        let names = StyleRegistry::new().names();
+        let names = crate::style_swatch::registry().names();
         for (i, a) in names.iter().enumerate() {
             assert!(a.chars().all(|c| c.is_ascii_lowercase() || c == '_'), "{a}");
             assert!(!names[i + 1..].contains(a), "{a} registered twice");
         }
-        assert!(names.contains(&"kuwahara") && names.contains(&"invert"));
+        assert!(names.contains(&"glyph_swatch"));
+        // Invert (#1915), palette, contour, Kuwahara and watercolor (#1916)
+        // are their packages': the kernel registers none of them
+        for gone in ["invert", "palette", "contour", "kuwahara", "watercolor"] {
+            assert!(!names.contains(&gone), "{gone}");
+        }
     }
 
     #[test]
@@ -445,7 +518,7 @@ mod tests {
 
     #[test]
     fn controls_fold_rgb_triples_and_keep_every_setting() {
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let rows = ascii.controls();
         // Options first
         let first_param = rows
@@ -464,12 +537,9 @@ mod tests {
         assert_eq!(
             colors,
             vec![
+                // (ASCII's edge ink colour beside it, #351, is its
+                // package's since #1982)
                 ("tint", ["tint_r", "tint_g", "tint_b"]),
-                // #351
-                (
-                    "edge_color",
-                    ["edge_color_r", "edge_color_g", "edge_color_b"]
-                ),
             ]
         );
         // Every param is reachable exactly once
@@ -493,12 +563,12 @@ mod tests {
 
     #[test]
     fn a_colour_is_one_key_in_a_scene() {
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let colors = ascii.colors();
         // The tint, and the edge ink's colour (#351)
-        assert_eq!(colors.len(), 2);
+        // (ASCII's second, its edge ink, #351, left with it, #1982)
+        assert_eq!(colors.len(), 1);
         assert_eq!(colors[0].base, "tint");
-        assert_eq!(colors[1].base, "edge_color");
         assert_eq!(colors[0].default_rgb(), [0.35, 1.0, 0.45]);
         assert_eq!(ascii.color_of("tint_g").unwrap().base, "tint");
         assert!(ascii.color_of("glow").is_none());
@@ -509,7 +579,7 @@ mod tests {
         let read = |text: &str| {
             let tables: BTreeMap<String, toml::Table> = toml::from_str(text).unwrap();
             let (styles, warnings) =
-                StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+                StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
             let config = PostProcessConfig {
                 styles,
                 ..Default::default()
@@ -518,23 +588,23 @@ mod tests {
         };
         // An array, integers allowed
         assert_eq!(
-            read("[ascii]\ntint = [1.0, 0.7, 0]\n"),
+            read("[glyph_swatch]\ntint = [1.0, 0.7, 0]\n"),
             ([1.0, 0.7, 0.0], vec![])
         );
         // A hex string, in display values
-        let (hex, warnings) = read("[ascii]\ntint = \"#ff8000\"\n");
+        let (hex, warnings) = read("[glyph_swatch]\ntint = \"#ff8000\"\n");
         assert!(warnings.is_empty());
         assert_eq!(hex, [1.0, 128.0 / 255.0, 0.0]);
         // A channel on its own still works, the rest default
-        assert_eq!(read("[ascii]\ntint_g = 0.2\n").0, [0.35, 0.2, 0.45]);
+        assert_eq!(read("[glyph_swatch]\ntint_g = 0.2\n").0, [0.35, 0.2, 0.45]);
         // Not a colour: a warning that says what is, and the default holds
         for bad in ["tint = [1.0, 0.5]", "tint = \"green\"", "tint = 3"] {
-            let (rgb, warnings) = read(&format!("[ascii]\n{bad}\n"));
+            let (rgb, warnings) = read(&format!("[glyph_swatch]\n{bad}\n"));
             assert_eq!(rgb, [0.35, 1.0, 0.45], "{bad}");
             assert!(warnings[0].contains("[r, g, b]"), "{bad}: {warnings:?}");
         }
         // An unknown key lists the colour once, by its key
-        let (_, warnings) = read("[ascii]\nhue = 1\n");
+        let (_, warnings) = read("[glyph_swatch]\nhue = 1\n");
         assert!(
             warnings[0].contains("tint") && !warnings[0].contains("tint_r"),
             "{warnings:?}"
@@ -553,7 +623,7 @@ mod tests {
 
     #[test]
     fn labels_come_from_the_setting_or_the_name() {
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         assert_eq!(ascii.label_for("cell"), "Cell size (pt)");
         assert!(ascii.is_integer("cell"));
         assert!(!ascii.is_integer("glow"));
@@ -571,19 +641,22 @@ mod tests {
 
     #[test]
     fn style_toml_writes_only_changes_and_reads_back() {
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("ascii", true);
-        assert_eq!(style_toml(ascii, &config), "[post_process.styles.ascii]\n");
-        config.styles.set_param("ascii", "cell", 12.0);
-        config.styles.set_param("ascii", "glow", 0.35);
-        config.styles.set_param("ascii", "tint_r", 1.0);
-        config.styles.set_option("ascii", "color", "palette");
-        config.styles.set_option("ascii", "font", "builtin"); // the default
+        config.styles.set_enabled("glyph_swatch", true);
+        assert_eq!(
+            style_toml(ascii, &config),
+            "[post_process.styles.glyph_swatch]\n"
+        );
+        config.styles.set_param("glyph_swatch", "cell", 12.0);
+        config.styles.set_param("glyph_swatch", "glow", 0.35);
+        config.styles.set_param("glyph_swatch", "tint_r", 1.0);
+        config.styles.set_option("glyph_swatch", "color", "palette");
+        config.styles.set_option("glyph_swatch", "font", "builtin"); // the default
         let text = style_toml(ascii, &config);
         assert_eq!(
             text,
-            "[post_process.styles.ascii]\ncolor = \"palette\"\ncell = 12\ntint = [1.0, 1.0, 0.45]\nglow = 0.35\n"
+            "[post_process.styles.glyph_swatch]\ncolor = \"palette\"\ncell = 12\ntint = [1.0, 1.0, 0.45]\nglow = 0.35\n"
         );
         // It is the scene's syntax: parse it the way a scene is read
         let doc: toml::Table = text.parse().unwrap();
@@ -594,7 +667,7 @@ mod tests {
             .map(|(k, v)| (k.clone(), v.as_table().unwrap().clone()))
             .collect();
         let (read, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         assert!(warnings.is_empty(), "{warnings:?}");
         let back = PostProcessConfig {
             styles: read,
@@ -617,7 +690,7 @@ mod tests {
             );
         }
         // An off style says so
-        config.styles.set_enabled("ascii", false);
+        config.styles.set_enabled("glyph_swatch", false);
         assert!(style_toml(ascii, &config).contains("enabled = false\n"));
     }
 
@@ -641,108 +714,199 @@ mod tests {
         assert!(live.same_style("ascii", &authored));
         assert_eq!(live.param("ascii", "glow"), None);
         // Restoring a style the scene never set removes it
-        live.set_enabled("invert", true);
-        live.restore("invert", &authored);
-        assert!(!live.is_enabled("invert"));
-        assert!(live.same_style("invert", &StyleSettings::default()));
+        live.set_enabled("style_swatch", true);
+        live.restore("style_swatch", &authored);
+        assert!(!live.is_enabled("style_swatch"));
+        assert!(live.same_style("style_swatch", &StyleSettings::default()));
     }
 
     #[test]
     fn solo_keeps_only_the_named_style() {
         // The display stage as a scene with ASCII and the mask view has it
+        // (the glyph swatch where ASCII stood, #1982, then the built-ins)
         let display = |names: &[&str]| -> Vec<(&'static StyleDescriptor, ())> {
-            builtins()
-                .iter()
+            std::iter::once(&crate::style_swatch::GLYPH)
+                .chain(builtins().iter().copied())
                 .filter(|d| names.contains(&d.name))
-                .map(|d| (*d, ()))
+                .map(|d| (d, ()))
                 .collect()
         };
         let names = |styles: Vec<(&'static StyleDescriptor, ())>| -> Vec<&str> {
             styles.iter().map(|(d, _)| d.name).collect()
         };
-        let on = ["ascii", "mask_view"];
+        let on = ["glyph_swatch", "mask_view"];
         // The style debug view (#334): the mask view alone, reading the
         // stage's input, not ASCII's glyphs
         assert_eq!(names(solo(display(&on), Some("mask_view"))), ["mask_view"]);
         // An HDR stage without it runs nothing
         assert!(solo(display(&["kuwahara"]), Some("mask_view")).is_empty());
         // Otherwise the chain as it was
-        assert_eq!(names(solo(display(&on), None)), ["ascii", "mask_view"]);
+        assert_eq!(
+            names(solo(display(&on), None)),
+            ["glyph_swatch", "mask_view"]
+        );
     }
 
     #[test]
     fn order_keys_rearrange_a_stage_and_default_to_registration() {
+        // Styles a package brings at the places they had as built-ins
+        // (watercolor's 1, #1973, pencil's 3, #1980, and invert's 6,
+        // #1915), and the test style as a game's (rank 15)
+        static SKETCH: StyleDescriptor =
+            StyleDescriptor::new("utest_sketch", "S", StyleStage::Display, never_built)
+                .default_order(3.0);
+        static WASH: StyleDescriptor =
+            StyleDescriptor::new("utest_wash", "W", StyleStage::Display, never_built)
+                .default_order(1.0);
+        static NEGATIVE: StyleDescriptor =
+            StyleDescriptor::new("utest_negative", "N", StyleStage::Display, never_built)
+                .default_order(6.0);
+        let mut registry = with_swatch();
+        registry.register_from("utest_pkg", &WASH).unwrap();
+        registry.register_from("utest_pkg", &SKETCH).unwrap();
+        registry.register_from("utest_pkg", &NEGATIVE).unwrap();
+        let shown = [
+            "utest_wash",
+            "glyph_swatch",
+            "utest_sketch",
+            "utest_negative",
+            "style_swatch",
+        ];
         let names = |config: &PostProcessConfig| -> Vec<&str> {
-            StyleRegistry::new()
+            registry
                 .stage_chain(StyleStage::Display, config)
                 .iter()
                 .map(|(d, _)| d.name)
-                .filter(|n| ["watercolor", "ascii", "pencil", "invert"].contains(n))
+                .filter(|n| shown.contains(n))
                 .collect()
         };
         // Nothing said: registration order, which is today's
         let mut config = PostProcessConfig::default();
-        assert_eq!(names(&config), ["watercolor", "ascii", "pencil", "invert"]);
-        // ... but for a descriptor's own default place (#746: the reality
-        // styles, registered last, run first)
-        let mut registered: Vec<&str> = builtins()
-            .iter()
-            .filter(|d| d.stage == StyleStage::Display && d.default_order.is_none())
-            .map(|d| d.name)
-            .collect();
-        let placed = ["matrix", "blood", "drunk", "tron", "underwater"];
-        registered.splice(0..0, placed);
+        assert_eq!(
+            names(&config),
+            [
+                "utest_wash",
+                "glyph_swatch",
+                "utest_sketch",
+                "utest_negative",
+                "style_swatch"
+            ]
+        );
+        // ... but for a descriptor's own default place: the reality styles,
+        // registered last, run first (#746), and the styles after invert's
+        // and palette's old indices keep theirs (#1915, #1916)
         let chain: Vec<&str> = StyleRegistry::new()
             .stage_chain(StyleStage::Display, &config)
             .iter()
             .map(|(d, _)| d.name)
             .collect();
-        assert_eq!(chain, registered);
+        assert_eq!(
+            chain,
+            [
+                // The reality styles ran first here until #1971 made them the
+                // reality package's (`default_order` 0.5 still), watercolor
+                // until #1973 (1), ASCII until #1982 (2) and pencil until
+                // #1980 (3): the kernel's display styles are its two views
+                "mask_view",
+                "edges_view",
+            ]
+        );
+        // Palette (#1916) and display bloom (#1966) are their packages'
+        assert!(!is_builtin("palette"), "the palette-style package's");
+        assert!(!is_builtin("display_bloom"), "the display-bloom package's");
+        // The glyph swatch stands at ASCII's place (2) as its stand-in
+        assert_eq!(crate::style_swatch::GLYPH.default_order, Some(2.0));
+        // The ranks the registry gives: a built-in its index (the mask view
+        // is the first since #1982), a package's style none of the game's,
+        // a game style 15 on
+        assert_eq!(registry.rank(registry.index_of("mask_view").unwrap()), 0);
+        assert_eq!(
+            registry.rank(registry.index_of("style_swatch").unwrap()),
+            OPEN_RANK
+        );
+        assert_eq!(registry.package_of("utest_negative"), Some("utest_pkg"));
 
-        // Watercolor over ASCII, from the scene's syntax
+        // The package's wash over ASCII, from the scene's syntax
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
             r#"
-            [watercolor]
+            [utest_wash]
             order = 10
-            [ascii]
+            [glyph_swatch]
             order = 2.5
-            [invert]
+            [style_swatch]
             enabled = false
             order = "first"
             "#,
         )
         .unwrap();
-        let (styles, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert_eq!(warnings, vec!["styles.invert.order must be a number"]);
-        assert_eq!(styles.order("watercolor"), Some(10.0));
+        let (styles, warnings) = StyleSettings::from_tables(&tables, &registry);
+        assert_eq!(warnings, vec!["styles.style_swatch.order must be a number"]);
+        assert_eq!(styles.order("utest_wash"), Some(10.0));
         config.styles = styles;
-        assert_eq!(names(&config), ["ascii", "pencil", "invert", "watercolor"]);
-        // A tie keeps registration order: pencil (3) and ascii at 3
-        config.styles.set_order("ascii", Some(3.0));
-        assert_eq!(names(&config), ["ascii", "pencil", "invert", "watercolor"]);
+        assert_eq!(
+            names(&config),
+            [
+                "glyph_swatch",
+                "utest_sketch",
+                "utest_negative",
+                "utest_wash",
+                "style_swatch"
+            ]
+        );
+        // A tie keeps the places they'd have unordered: ASCII (2) and the
+        // sketch (3), both at 3
+        config.styles.set_order("glyph_swatch", Some(3.0));
+        assert_eq!(
+            names(&config),
+            [
+                "glyph_swatch",
+                "utest_sketch",
+                "utest_negative",
+                "utest_wash",
+                "style_swatch"
+            ]
+        );
         // Defaults puts it back
-        config.styles.reset("watercolor");
-        config.styles.set_order("ascii", None);
-        assert_eq!(names(&config), ["watercolor", "ascii", "pencil", "invert"]);
+        config.styles.reset("utest_wash");
+        config.styles.set_order("glyph_swatch", None);
+        assert_eq!(
+            names(&config),
+            [
+                "utest_wash",
+                "glyph_swatch",
+                "utest_sketch",
+                "utest_negative",
+                "style_swatch"
+            ]
+        );
+        // A tie between a package's style and a built-in keeps the places
+        // they'd have unordered (#1973): the wash (1) before ASCII (2),
+        // though it registered after, as watercolor ran before ASCII as a
+        // built-in
+        config.styles.set_order("utest_wash", Some(2.5));
+        config.styles.set_order("glyph_swatch", Some(2.5));
+        assert_eq!(names(&config)[..2], ["utest_wash", "glyph_swatch"]);
+        config.styles.reset("utest_wash");
+        config.styles.set_order("glyph_swatch", None);
         // Ordering a style it has no table for doesn't switch it on
-        config.styles.set_order("pencil", Some(0.0));
-        assert!(!config.styles.is_enabled("pencil"));
-        assert_eq!(names(&config)[0], "pencil");
+        config.styles.set_order("utest_sketch", Some(0.0));
+        assert!(!config.styles.is_enabled("utest_sketch"));
+        assert_eq!(names(&config)[0], "utest_sketch");
     }
 
     #[test]
     fn style_toml_keeps_the_order() {
-        let watercolor = builtin("watercolor").unwrap();
+        // The kernel's test style (pencil stood here until #1980)
+        let swatch = &crate::style_swatch::STYLE;
         let mut config = PostProcessConfig::default();
-        config.styles.set_enabled("watercolor", true);
-        config.styles.set_order("watercolor", Some(5.0));
+        config.styles.set_enabled("style_swatch", true);
+        config.styles.set_order("style_swatch", Some(5.0));
         assert_eq!(
-            style_toml(watercolor, &config),
-            "[post_process.styles.watercolor]\norder = 5\n"
+            style_toml(swatch, &config),
+            "[post_process.styles.style_swatch]\norder = 5\n"
         );
-        config.styles.set_order("watercolor", Some(0.5));
-        assert!(style_toml(watercolor, &config).contains("order = 0.5\n"));
+        config.styles.set_order("style_swatch", Some(0.5));
+        assert!(style_toml(swatch, &config).contains("order = 0.5\n"));
     }
 
     #[test]
@@ -835,27 +999,25 @@ mod tests {
     fn tables_switch_styles_on_and_warn_on_unknowns() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
             r#"
-            [invert]
-            strength = 0.5
+            [style_swatch]
+            amount = 0.5
             [nope]
             x = 1
             "#,
         )
         .unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(settings.is_enabled("invert"));
-        assert_eq!(settings.param("invert", "strength"), Some(0.5));
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
+        assert!(settings.is_enabled("style_swatch"));
+        assert_eq!(settings.param("style_swatch", "amount"), Some(0.5));
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("unknown style 'nope'"), "{warnings:?}");
 
         let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[invert]\nenabled = false\nstrength = 1\nwobble = 3\n").unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(!settings.is_enabled("invert"));
+            toml::from_str("[style_swatch]\nenabled = false\namount = 1\nwobble = 3\n").unwrap();
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
+        assert!(!settings.is_enabled("style_swatch"));
         assert_eq!(
-            settings.param("invert", "strength"),
+            settings.param("style_swatch", "amount"),
             Some(1.0),
             "integers read as numbers"
         );
@@ -865,25 +1027,26 @@ mod tests {
 
     #[test]
     fn a_table_value_outside_its_range_warns_and_is_kept() {
-        let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[invert]\nstrength = 2\n[ascii]\ncell = 8\ntint = [0.3, 1.5, 0.4]\n")
-                .unwrap();
-        let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+        let tables: BTreeMap<String, toml::Table> = toml::from_str(
+            "[style_swatch]\namount = 2\n[glyph_swatch]\ncell = 8\ntint = [0.3, 1.5, 0.4]\n",
+        )
+        .unwrap();
+        let (settings, warnings) = StyleSettings::from_tables(&tables, &with_swatch());
         // Kept as written, as a stray option is: F4 shows it
-        assert_eq!(settings.param("invert", "strength"), Some(2.0));
-        assert_eq!(settings.param("ascii", "tint_g"), Some(1.5));
+        assert_eq!(settings.param("style_swatch", "amount"), Some(2.0));
+        assert_eq!(settings.param("glyph_swatch", "tint_g"), Some(1.5));
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert!(
             warnings
                 .iter()
-                .any(|w| w.starts_with("styles.invert.strength=2 is outside its range 0..1")),
+                .any(|w| w.starts_with("styles.style_swatch.amount=2 is outside its range 0..1")),
             "{warnings:?}"
         );
         assert!(
             warnings
                 .iter()
-                .any(|w| w.contains("styles.ascii.tint: tint_g=1.5 is outside its range 0..1")),
+                .any(|w| w
+                    .contains("styles.glyph_swatch.tint: tint_g=1.5 is outside its range 0..1")),
             "{warnings:?}"
         );
     }
@@ -895,148 +1058,124 @@ mod tests {
     #[test]
     fn a_whole_frame_style_follows_the_tear_by_its_table() {
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[matrix]\nblend_source = \"tear\"\n[tron]\nblend_source = \"own\"\n[blood]\nblend_source = \"torn\"\n",
+            "[style_swatch]\nblend_source = \"tear\"\n[hdr_swatch]\nblend_source = \"own\"\n[glyph_swatch]\nblend_source = \"torn\"\n",
         )
         .unwrap();
         let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(settings.follows_tear("matrix"));
-        assert!(!settings.follows_tear("tron"));
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
+        assert!(settings.follows_tear("style_swatch"));
+        assert!(!settings.follows_tear("hdr_swatch"));
         assert_eq!(
             warnings,
-            ["styles.blood.blend_source must be \"own\" or \"tear\""]
+            ["styles.glyph_swatch.blend_source must be \"own\" or \"tear\""]
         );
 
         let mut config = PostProcessConfig {
             styles: settings,
             ..Default::default()
         };
-        assert!(config.styles.shows("matrix"));
+        assert!(config.styles.shows("style_swatch"));
         assert!(
-            !config.styles.shows_in("matrix", &config),
+            !config.styles.shows_in("style_swatch", &config),
             "no tear: out of the chain"
         );
         assert!(
-            config.styles.shows_in("tron", &config),
+            config.styles.shows_in("hdr_swatch", &config),
             "its own blend needs no tear"
         );
         config.tear = 0.4;
-        assert!(config.styles.shows_in("matrix", &config));
-        let matrix = builtin("matrix").unwrap();
-        assert!(style_toml(matrix, &config).contains("blend_source = \"tear\""));
-        config.styles.reset("matrix");
-        assert!(!config.styles.follows_tear("matrix"));
+        assert!(config.styles.shows_in("style_swatch", &config));
+        let swatch = &crate::style_swatch::STYLE;
+        assert!(style_toml(swatch, &config).contains("blend_source = \"tear\""));
+        config.styles.reset("style_swatch");
+        assert!(!config.styles.follows_tear("style_swatch"));
 
         apply_style_spec(
             &mut config,
-            "tron:blend_source=tear",
-            &crate::stylize::StyleRegistry::new(),
+            "hdr_swatch:blend_source=tear",
+            &crate::style_swatch::registry(),
         )
         .unwrap();
-        assert!(config.styles.follows_tear("tron") && config.styles.is_enabled("tron"));
+        assert!(config.styles.follows_tear("hdr_swatch") && config.styles.is_enabled("hdr_swatch"));
         assert!(apply_style_spec(
             &mut config,
-            "tron:blend_source=half",
-            &crate::stylize::StyleRegistry::new()
+            "hdr_swatch:blend_source=half",
+            &crate::style_swatch::registry()
         )
         .is_err());
         crate::post_style::set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "tron",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend_source",
             "own".into(),
         )
         .unwrap();
-        assert!(!config.styles.follows_tear("tron"));
+        assert!(!config.styles.follows_tear("hdr_swatch"));
         assert!(crate::post_style::set_post_style_param(
             &mut config,
-            &crate::stylize::StyleRegistry::new(),
-            "tron",
+            &crate::style_swatch::registry(),
+            "hdr_swatch",
             "blend_source",
             1.0.into()
         )
         .is_err());
     }
 
-    /// #746: the five reality styles are registered, display styles, and
-    /// run first of the display chain, where the composite drew them.
-    #[test]
-    fn the_reality_styles_run_first_of_the_display_chain() {
-        let config = PostProcessConfig::default();
-        let chain: Vec<&str> = StyleRegistry::new()
-            .stage_chain(StyleStage::Display, &config)
-            .iter()
-            .map(|(d, _)| d.name)
-            .collect();
-        assert_eq!(
-            chain[..5],
-            ["matrix", "blood", "drunk", "tron", "underwater"]
-        );
-        for name in crate::render_mode::STYLES {
-            let d = builtin(name).unwrap();
-            assert_eq!(d.stage, StyleStage::Display, "{name}");
-            assert!(
-                !d.yields,
-                "{name} draws over every pixel, as the composite did"
-            );
-            assert!(!d.is_enabled(&config), "{name} is off until asked for");
-        }
-    }
-
     #[test]
     fn feeds_bloom_reads_from_the_table_for_hdr_styles_only() {
-        let kuwahara = builtin("kuwahara").unwrap();
-        // Kuwahara's default is unchanged: bloom reads the original scene
-        assert!(!kuwahara.feeds_bloom);
-        assert!(!kuwahara.feeds_bloom_in(&PostProcessConfig::default()));
+        let hdr_swatch = &crate::style_swatch::HDR;
+        // the HDR swatch's default is unchanged: bloom reads the original scene
+        assert!(!hdr_swatch.feeds_bloom);
+        assert!(!hdr_swatch.feeds_bloom_in(&PostProcessConfig::default()));
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[kuwahara]\nfeeds_bloom = true\n[ascii]\nfeeds_bloom = true\n[invert]\nfeeds_bloom = 1\n",
+            "[hdr_swatch]\nfeeds_bloom = true\n[glyph_swatch]\nfeeds_bloom = true\n[style_swatch]\nfeeds_bloom = 1\n",
         )
         .unwrap();
         let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         let config = PostProcessConfig {
             styles: settings.clone(),
             ..Default::default()
         };
-        assert!(kuwahara.feeds_bloom_in(&config));
-        // A table switches its style on, Kuwahara's too since #298
-        assert!(kuwahara.is_enabled(&config));
+        assert!(hdr_swatch.feeds_bloom_in(&config));
+        // A table switches its style on, the HDR swatch's too since #298
+        assert!(hdr_swatch.is_enabled(&config));
         assert!(
-            warnings.iter().all(|w| !w.contains("kuwahara")),
+            warnings.iter().all(|w| !w.contains("hdr_swatch")),
             "{warnings:?}"
         );
         // ASCII draws after bloom: warned, ignored
-        assert_eq!(settings.feeds_bloom("ascii"), None);
-        assert!(!builtin("ascii").unwrap().feeds_bloom_in(&config));
+        assert_eq!(settings.feeds_bloom("glyph_swatch"), None);
+        assert!(!&crate::style_swatch::GLYPH.feeds_bloom_in(&config));
         assert!(warnings
             .iter()
-            .any(|w| w.contains("ascii") && w.contains("display")));
+            .any(|w| w.contains("glyph_swatch") && w.contains("display")));
         assert!(warnings
             .iter()
-            .any(|w| w.contains("invert.feeds_bloom must be true or false")));
+            .any(|w| w.contains("style_swatch.feeds_bloom must be true or false")));
         // Copy TOML writes it back, and Defaults clears it
-        assert!(style_toml(kuwahara, &config).contains("feeds_bloom = true"));
+        assert!(style_toml(hdr_swatch, &config).contains("feeds_bloom = true"));
         let mut reset = settings;
-        reset.reset("kuwahara");
-        assert_eq!(reset.feeds_bloom("kuwahara"), None);
+        reset.reset("hdr_swatch");
+        assert_eq!(reset.feeds_bloom("hdr_swatch"), None);
     }
 
     #[test]
     fn tables_read_options_as_strings() {
-        let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[ascii]\ncell = 12\nramp = \"blocks\"\ncolor = \"tint\"\nfont = 3\n")
-                .unwrap();
+        let tables: BTreeMap<String, toml::Table> = toml::from_str(
+            "[glyph_swatch]\ncell = 12\nramp = \"blocks\"\ncolor = \"tint\"\nfont = 3\n",
+        )
+        .unwrap();
         let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
-        assert!(settings.is_enabled("ascii"));
-        assert_eq!(settings.param("ascii", "cell"), Some(12.0));
-        assert_eq!(settings.option("ascii", "ramp"), Some("blocks"));
-        assert_eq!(settings.option("ascii", "color"), Some("tint"));
-        assert_eq!(warnings, vec!["styles.ascii.font must be a string"]);
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
+        assert!(settings.is_enabled("glyph_swatch"));
+        assert_eq!(settings.param("glyph_swatch", "cell"), Some(12.0));
+        assert_eq!(settings.option("glyph_swatch", "ramp"), Some("blocks"));
+        assert_eq!(settings.option("glyph_swatch", "color"), Some("tint"));
+        assert_eq!(warnings, vec!["styles.glyph_swatch.font must be a string"]);
 
-        let ascii = builtin("ascii").unwrap();
+        let ascii = &crate::style_swatch::GLYPH;
         let mut config = PostProcessConfig::default();
         assert_eq!(ascii.option(&config, "font"), "builtin");
         assert_eq!(ascii.option(&config, "color"), "source");
@@ -1046,9 +1185,8 @@ mod tests {
 
         // An unknown key names the options too
         let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[ascii]\nglyphs = 1\n").unwrap();
-        let (_, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+            toml::from_str("[glyph_swatch]\nglyphs = 1\n").unwrap();
+        let (_, warnings) = StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         assert!(warnings[0].contains("ramp"), "{warnings:?}");
     }
 
@@ -1057,18 +1195,18 @@ mod tests {
         // #318: a colour mode is one of a fixed few; "plaid" is warned with
         // the list and the default it draws as, and is kept as written
         let tables: BTreeMap<String, toml::Table> =
-            toml::from_str("[ascii]\ncolor = \"plaid\"\n").unwrap();
+            toml::from_str("[glyph_swatch]\ncolor = \"plaid\"\n").unwrap();
         let (settings, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+            StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("styles.ascii.color")
+            warnings[0].contains("styles.glyph_swatch.color")
                 && warnings[0].contains("'plaid'")
                 && warnings[0].contains("source, tint, raw")
                 && warnings[0].contains("drawing as 'source'"),
             "{warnings:?}"
         );
-        assert_eq!(settings.option("ascii", "color"), Some("plaid"));
+        assert_eq!(settings.option("glyph_swatch", "color"), Some("plaid"));
 
         // Every closed option of every built-in style warns the same way
         for d in builtins() {
@@ -1083,7 +1221,7 @@ mod tests {
                 let toml = format!("[{}]\n{} = \"plaid\"\n", d.name, o.name);
                 let tables: BTreeMap<String, toml::Table> = toml::from_str(&toml).unwrap();
                 let (_, warnings) =
-                    StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+                    StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
                 assert_eq!(warnings.len(), 1, "{}.{}: {warnings:?}", d.name, o.name);
             }
         }
@@ -1091,31 +1229,30 @@ mod tests {
         // A known value is quiet, and open lists only suggest: a glyph set's
         // own ramp and a palette file load without a word
         let tables: BTreeMap<String, toml::Table> = toml::from_str(
-            "[ascii]\ncolor = \"palette\"\nramp = \"runes\"\n\
+            "[glyph_swatch]\ncolor = \"palette\"\nramp = \"runes\"\n\
              palette = \"palettes/dusk.palette.toml\"\nfont = \"mono\"\n\
-             [pencil]\ndirection = \"tensor\"\n",
+             [style_swatch]\nmode = \"add\"\n",
         )
         .unwrap();
-        let (_, warnings) =
-            StyleSettings::from_tables(&tables, &crate::stylize::StyleRegistry::new());
+        let (_, warnings) = StyleSettings::from_tables(&tables, &crate::style_swatch::registry());
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
     fn descriptor_params_fall_back_to_defaults() {
-        let invert = builtin("invert").unwrap();
+        let invert = &crate::style_swatch::STYLE;
         let mut config = PostProcessConfig::default();
         assert!(!invert.is_enabled(&config));
-        assert_eq!(invert.param(&config, "strength"), 1.0);
-        config.styles.set_enabled("invert", true);
-        config.styles.set_param("invert", "strength", 0.25);
+        assert_eq!(invert.param(&config, "amount"), 0.5);
+        config.styles.set_enabled("style_swatch", true);
+        config.styles.set_param("style_swatch", "amount", 0.25);
         assert!(invert.is_enabled(&config));
-        assert_eq!(invert.param(&config, "strength"), 0.25);
+        assert_eq!(invert.param(&config, "amount"), 0.25);
 
-        let kuwahara = builtin("kuwahara").unwrap();
-        assert!(!kuwahara.is_enabled(&config));
-        assert_eq!(kuwahara.param(&config, "radius"), 4.0);
-        config.styles.set_enabled("kuwahara", true);
-        assert!(kuwahara.is_enabled(&config));
+        let hdr_swatch = &crate::style_swatch::HDR;
+        assert!(!hdr_swatch.is_enabled(&config));
+        assert_eq!(hdr_swatch.param(&config, "radius"), 4.0);
+        config.styles.set_enabled("hdr_swatch", true);
+        assert!(hdr_swatch.is_enabled(&config));
     }
 }

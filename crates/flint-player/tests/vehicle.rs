@@ -11,7 +11,7 @@
 //! inside the step that boundary's frame runs first, where the first 1/144 s
 //! frame after it runs that same step. What is left is Rapier and the package.
 //!
-//! The tolerance is 0.25 m after 5.9 s and 85 m of driving, and 1 degree of
+//! The tolerance is 0.25 m after 6 s and 85 m of driving, and 1 degree of
 //! heading: ADR 0140 section 8 states 0.1 s a lap for #1629's track, which
 //! at these speeds is about 2 m. Measured (2026-11-27): the two runs end in
 //! the same place to the bit, so the tolerance is only room for a platform's
@@ -154,11 +154,11 @@ fn project() -> (PathBuf, PathBuf, PathBuf) {
     (dir, scene, input)
 }
 
-/// The run ends at the first frame at or past this: 5.9 s at 1/30, and
-/// 5.903 s at 1/144, both just after fixed step 354. Not 6.0 s, where a
-/// 1/144 s frame ends on the step's boundary itself and the clock's float
-/// sum may leave that step to the next frame.
-const END: f64 = 5.897;
+/// The run ends at the first frame at or past this: frame 180 at 1/30 s and
+/// frame 864 at 1/144 s, both on fixed step 360's boundary. Until #1653 the
+/// 1/144 s frame there left that step to the next frame (its summed time a
+/// hair short of 360 steps), so the test ended at 5.897 s.
+const END: f64 = 6.0;
 
 /// Where the kart ends, and its heading, after `END` at `frame_step`.
 fn drive(

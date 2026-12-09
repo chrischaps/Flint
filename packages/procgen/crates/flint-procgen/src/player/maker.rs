@@ -5,12 +5,12 @@
 //! `procgen` feature.
 
 use super::assets::{
-    apply_completed, apply_failures, collect_requests, collect_requests_of, discover_specs,
-    resolve, GpuSink, Recording,
+    apply_completed, apply_failures, collect_requests, collect_requests_of, collider_requests,
+    discover_specs, resolve, GpuSink, Recording, TrianglesOnly,
 };
 use super::AssetSink;
 use crate::{CompletedAsset, DiskCacheConfig, ProcGenCacheConfig, ProcGenResolver};
-use flint_package::assets::{AssetMaker, FrameMake, MakeCtx, MakeMode, RunStart};
+use flint_package::assets::{AssetMaker, ColliderMake, FrameMake, MakeCtx, MakeMode, RunStart};
 use flint_package::{Package, Registry, Resources};
 use flint_render::model_loader::ModelLoadConfig;
 
@@ -254,6 +254,36 @@ impl AssetMaker for Maker {
             let ms = began.elapsed().as_secs_f32() * 1000.0;
             frame_notes::note(NoteKind::MadeAssets, || detail, Some(ms));
         }
+    }
+
+    /// A scene no renderer binds (#1769): only the specs a `mesh` or
+    /// `convex` collider names are made, at once (a queue's completions go
+    /// nowhere without a renderer), and only their triangles are kept.
+    /// Living props' load steps don't run: nothing poses them.
+    fn colliders(&self, ctx: &mut ColliderMake, ids: Option<&[flint_core::EntityId]>) {
+        let resolver = resolver_mut(ctx.resources);
+        if ids.is_none() {
+            discover_specs(resolver, &ctx.config.project, ctx.scene_path);
+        }
+        let requests = collider_requests(ctx.world, ids, ctx.config, resolver, ctx.colliders);
+        if requests.is_empty() {
+            return;
+        }
+        let started = web_time::Instant::now();
+        let mut sink = TrianglesOnly { config: ctx.config };
+        let mut recording = Recording {
+            sink: &mut sink,
+            colliders: &mut *ctx.colliders,
+        };
+        resolve(&requests, resolver, &mut recording, MakeMode::Immediate);
+        tracing::debug!(
+            target: "load",
+            kind = "procgen_asset",
+            count = requests.len() as u64,
+            "[procgen] {} collider mesh(es) in {:.0} ms, triangles only (no renderer)",
+            requests.len(),
+            started.elapsed().as_secs_f64() * 1e3,
+        );
     }
 
     /// A model still on the queue (`MakeMode::Deferred`) has no triangles

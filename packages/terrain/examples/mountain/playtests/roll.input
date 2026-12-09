@@ -1,0 +1,16 @@
+# The Mountain's playtest (#1826): a 3 m ball let go on the apron runs
+# down the fall line into the glade and on into the
+# forest, where a trunk stops it. scripts/ball.rhai says when each happens
+# (`test_log`, `fire_event`); this holds the run to them.
+#
+#   flint playtest packages/terrain/examples/mountain/mountain.scene.toml \
+#     --input-script packages/terrain/examples/mountain/playtests/roll.input --timeout 150
+#
+# No input: the ball rolls on gravity alone, so the run is the slope's,
+# the forest's and the physics' own, the same every run.
+
+# Off the apron and into the glade
+0.0  wait event ball_in_glade within 90
+# Then into the trees: a trunk's collider, not the snow, stops it
+0.0  wait event ball_hit_trunk within 60
+0.0  expect log trunk_z < -260

@@ -10,10 +10,11 @@
 #   scripts/changelog.sh new <issue> <slug> [--package <name>]
 #                                              write changelog.d/<issue>-<slug>.md to fill in,
 #                                              filed under a package (default engine, #1564)
-#   scripts/changelog.sh since <YYYY-MM-DD> [--package <name>[,<name>...]]
+#   scripts/changelog.sh since <YYYY-MM-DD> [--project <flint.toml>] [--package <name>[,...]] [--all]
 #                                              every entry dated that day or later, newest
-#                                              first, fragments included (also --since <date>);
-#                                              with --package, only those packages' entries
+#                                              first, fragments included (also --since <date>),
+#                                              of the packages the game carries (#1606);
+#                                              --package: only those; --all: every package's
 #   scripts/changelog.sh assemble [--dry-run]  move the fragments into their month files
 #   scripts/changelog.sh check                 the fragments are well formed
 #   scripts/changelog.sh count                 entries in the month files and the fragments
@@ -34,8 +35,21 @@
 # each package that has entries, the kernel's first and unnamed
 # (`## 2026-11-27`), so the entry's text and the fragment's file name are
 # what they always were and the dedupe above still holds.
+#
+# `since` reads the game's list itself (#1606): the `flint.toml` nearest the
+# folder it is run from, unless that one is an engine checkout's own, else
+# the one beside the engine (a subtree's game), or the one `--project`
+# names. Its entries are those of the packages that list puts in, as
+# `flint check` reads it (ADR 0136): the kernel, every standard package not
+# set to `false`, every package listed, and what those require. A
+# `flint.toml` with no `[packages]` table has every package, and so does the
+# engine's own checkout. Entries written before #1564 stay the kernel's, on
+# purpose (#1606): an entry shown to a game without its package costs a
+# paragraph, one hidden from a game that needs it costs a broken pull, and
+# re-filing an assembled entry would break the word-for-word match above.
 set -euo pipefail
 
+caller=$PWD # where it was run from: the game's folder, for `since`
 cd "$(dirname "$0")/.."
 
 frag_dir=changelog.d
@@ -47,12 +61,14 @@ dot=$(printf '\302\267') # the middle dot between a heading's date and package
 die() { echo "changelog: $*" >&2; exit 2; }
 
 # The packages there are: the folders of packages/ that hold a package.toml.
+# Gathered, then printed in one write: a `grep -q` reading it stops early,
+# and a basename writing into its closed pipe said so on stderr.
 package_names() {
-    local f
+    local f names=""
     for f in packages/*/package.toml; do
-        [ -e "$f" ] && basename "$(dirname "$f")"
+        [ -e "$f" ] && names="$names$(basename "$(dirname "$f")")"$'\n'
     done
-    return 0
+    printf '%s' "$names"
 }
 
 # Refuses a name that isn't a package, naming the ones there are.
@@ -220,31 +236,178 @@ all_records() {
     fragment_records "$(stamped_fragments)"
 }
 
+# --- The game's packages, for `since` (#1606) ---
+
+# An engine checkout: the engine's repository, or the engine/ a game carries.
+engine_checkout() { [ -f "$1/crates/flint-core/Cargo.toml" ]; }
+
+# The game's flint.toml: the nearest at or above the folder `since` was run
+# from, unless that is an engine checkout's own; else the one beside this
+# engine, the game that carries it as engine/. Nothing for the engine's own
+# checkout.
+game_manifest() {
+    local d=$caller up
+    while [ ! -f "$d/flint.toml" ]; do
+        up=$(dirname "$d")
+        [ "$up" != "$d" ] || { d=""; break; }
+        d=$up
+    done
+    if [ -n "$d" ] && ! engine_checkout "$d"; then
+        printf '%s\n' "$d/flint.toml"
+        return 0
+    fi
+    up=$(dirname "$PWD")
+    if [ -f "$up/flint.toml" ] && ! engine_checkout "$up"; then printf '%s\n' "$up/flint.toml"; fi
+    return 0
+}
+
+# --project's flint.toml: the file named, or the one in the folder named,
+# from where `since` was run.
+project_file() { # path
+    local p=$1
+    case "$p" in /* | [A-Za-z]:*) ;; *) p="$caller/$p" ;; esac
+    [ -d "$p" ] && p="$p/flint.toml"
+    [ -f "$p" ] || die "since: --project $1: no flint.toml there"
+    printf '%s\n' "$p"
+}
+
+# A path as the person running `since` would type it.
+shown() {
+    case "$1" in
+        "$caller"/*) printf '%s\n' "${1#"$caller"/}" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+
+# A flint.toml's [packages] lines, "<name> TAB on|off" (`false` is off,
+# anything else asks for the package); status 1 when it has no such table.
+listed_packages() { # flint.toml
+    awk '
+        { sub(/\r$/, "") }
+        /^[ \t]*\[/ {
+            h = $0; sub(/[ \t]*#.*/, "", h); gsub(/[ \t]/, "", h)
+            intable = (h == "[packages]"); if (intable) found = 1; next
+        }
+        intable && /^[ \t]*"?[a-z0-9-]+"?[ \t]*=/ {
+            k = $0; sub(/=.*/, "", k); gsub(/[" \t]/, "", k)
+            v = $0; sub(/^[^=]*=[ \t]*/, "", v)
+            printf "%s\t%s\n", k, (v ~ /^false/ ? "off" : "on")
+        }
+        END { exit !found }' "$1"
+}
+
+# "<name> TAB <tier> TAB <what it requires, space-separated>" for each
+# package of a packages folder, from its package.toml.
+manifest_rows() { # dir
+    local f
+    for f in "$1"/*/package.toml; do
+        [ -e "$f" ] || continue
+        awk -v name="$(basename "$(dirname "$f")")" '
+            { sub(/\r$/, "") }
+            /^[ \t]*\[/ { h = $0; sub(/[ \t]*#.*/, "", h); gsub(/[ \t]/, "", h); next }
+            h == "[package]" && /^[ \t]*tier[ \t]*=/ {
+                t = $0; sub(/^[^=]*=/, "", t); sub(/#.*/, "", t); gsub(/[" \t]/, "", t); tier = t
+            }
+            h == "[requires]" && /^[ \t]*"?[a-z0-9-]+"?[ \t]*=/ {
+                k = $0; sub(/=.*/, "", k); gsub(/[" \t]/, "", k); req = req " " k
+            }
+            END { printf "%s\t%s\t%s\n", name, tier, req }' "$f"
+    done
+}
+
+# The engine's packages a game carries, one a line, by name: the kernel,
+# every standard package its flint.toml doesn't set to false, every package
+# it lists, and what those require, a game's own packages' requirements
+# included (flint_core::package::InUse::resolve). A name no package has is
+# said and skipped; `flint check` explains it. Status 1 when the file has no
+# [packages] table: then every package is in.
+carried() { # flint.toml
+    local listed root
+    listed=$(listed_packages "$1") || return 1
+    root=$(dirname "$1")
+    {
+        manifest_rows packages | sed "s/^/engine$tab/"
+        if [ -d "$root/packages" ] && [ ! -e "$root/packages/engine/package.toml" ]; then
+            manifest_rows "$root/packages" | sed "s/^/game$tab/"
+        fi
+        [ -z "$listed" ] || printf '%s\n' "$listed" | sed "s/^/list$tab/"
+    } | file="$(shown "$1")" awk -F '\t' '
+        BEGIN { file = ENVIRON["file"] } # not -v: it would read a Windows path'"'"'s \ as escapes
+        $1 == "engine" { engine[$2] = 1 }
+        $1 != "list" { if (!($2 in tier)) { tier[$2] = $3; req[$2] = $4 }; next }
+        { want[$2] = $3 }
+        END {
+            for (p in tier) if (tier[p] == "kernel" || tier[p] == "standard") on[p] = 1
+            for (p in want) {
+                if (!(p in tier)) {
+                    printf "changelog: %s lists %s, which is no package here (flint check says more)\n", file, p > "/dev/stderr"
+                    continue
+                }
+                if (want[p] == "on") on[p] = 1
+                else if (tier[p] != "kernel") delete on[p]
+            }
+            do {
+                added = 0
+                for (p in on) {
+                    n = split(req[p], r, " ")
+                    for (i = 1; i <= n; i++)
+                        if (!(r[i] in on) && !(r[i] in want && want[r[i]] == "off")) more[r[i]] = 1
+                }
+                for (p in more) { on[p] = 1; added = 1 }
+                split("", more)
+            } while (added)
+            for (p in on) if (p in engine) print p
+        }' | LC_ALL=C sort
+}
+
 cmd_since() {
-    local since="" pkgs="" p want=""
+    local since="" pkgs="" p want="" project="" all=0 label="" names out left total
     while [ $# -gt 0 ]; do
         case "$1" in
             --package) [ $# -ge 2 ] || die "since: --package takes a package's name"; pkgs="$pkgs,$2"; shift 2 ;;
             --package=*) pkgs="$pkgs,${1#--package=}"; shift ;;
-            -*) die "since: no option $1 (it takes a date and --package)" ;;
+            --project) [ $# -ge 2 ] || die "since: --project takes a game's flint.toml or its folder"; project=$(project_file "$2"); shift 2 ;;
+            --project=*) project=$(project_file "${1#--project=}"); shift ;;
+            --all) all=1; shift ;;
+            -*) die "since: no option $1 (it takes a date, --project, --package and --all)" ;;
             *) [ -z "$since" ] || die "since: one date, please"; since=$1; shift ;;
         esac
     done
     [[ $since =~ $date_re ]] || die "since: give a date as YYYY-MM-DD (the day of your last engine pull)"
-    # The packages asked for, as ",a,b,"; a record names the kernel's as empty.
-    for p in ${pkgs//,/ }; do
-        known_package since "$p"
-        want="${want:-,}$p,"
-    done
-    local out
+    if [ -n "$pkgs" ] && { [ -n "$project" ] || [ "$all" = 1 ]; }; then
+        die "since: --package names the packages itself; leave out --project and --all"
+    fi
+    [ -z "$project" ] || [ "$all" = 0 ] || die "since: --all is every package's entries; leave out --project"
+    # The packages wanted, as ",a,b,", or empty for every one; a record
+    # names the kernel's as empty.
+    if [ -n "$pkgs" ]; then
+        for p in ${pkgs//,/ }; do
+            known_package since "$p"
+            want="${want:-,}$p,"
+        done
+        label=" in ${pkgs#,}"
+    elif [ "$all" = 0 ]; then
+        [ -n "$project" ] || project=$(game_manifest)
+        if [ -z "$project" ]; then
+            : # the engine's own checkout: every package
+        elif names=$(carried "$project"); then
+            want=",$(printf '%s\n' "$names" | paste -sd, -),"
+            total=$(package_names | wc -l | tr -d ' ')
+            left=$(package_names | LC_ALL=C sort | LC_ALL=C comm -23 - <(printf '%s\n' "$names") | paste -sd, - | sed 's/,/, /g')
+            echo "changelog: reading $(shown "$project"): it carries $(printf '%s\n' "$names" | wc -l | tr -d ' ') of the $total packages${left:+, all but $left} (--all for every package's entries)" >&2
+            label=" in the packages it carries"
+        else
+            echo "changelog: reading $(shown "$project"): no [packages] table, so it carries every package" >&2
+        fi
+    fi
     out=$(all_records | awk -F '\t' -v s="$since" -v want="$want" \
         '$1 >= s && (want == "" || index(want, "," ($2 == "" ? "engine" : $2) ","))' | emit)
     if [ -z "$out" ]; then
-        echo "changelog: no entries dated $since or later${pkgs:+ in ${pkgs#,}}" >&2
+        echo "changelog: no entries dated $since or later$label" >&2
         return 0
     fi
     printf '%s\n' "$out"
-    printf '%s\n' "$out" | awk -v s="$since" '/^### /{n++} END { printf "changelog: %d entries dated %s or later\n", n, s > "/dev/stderr" }'
+    printf '%s\n' "$out" | awk -v s="$since" -v label="$label" '/^### /{n++} END { printf "changelog: %d entries dated %s or later%s\n", n, s, label > "/dev/stderr" }'
 }
 
 cmd_count() {

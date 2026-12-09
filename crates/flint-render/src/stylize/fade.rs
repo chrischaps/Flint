@@ -235,28 +235,66 @@ mod tests {
     use super::*;
     use crate::style_mask::{StyleIds, StyleVariant};
 
+    /// A style that draws its blend itself (#879, pencil's `transition =
+    /// "draw"`): its variants are nobody's to the cross-fade.
+    static DRAWS_ON: crate::stylize::StyleDescriptor = crate::stylize::StyleDescriptor::new(
+        "utest_draws_on",
+        "Draws on",
+        crate::stylize::StyleStage::Display,
+        never_built,
+    )
+    .component("utest_draws_on_style")
+    .draws_blend(always);
+
+    fn always(
+        _: &crate::postprocess::PostProcessConfig,
+        _: Option<&crate::style_mask::StyleVariant>,
+    ) -> bool {
+        true
+    }
+
+    fn never_built(_: &crate::stylize::StyleDevice) -> Box<dyn crate::stylize::StylePass> {
+        unreachable!("never built")
+    }
+
     #[test]
     fn owners_name_the_style_each_id_draws_in() {
+        // The kernel's styles, the test swatch and a style that draws its
+        // own blend (pencil stood for both until #1980)
+        let mut registry = crate::style_swatch::registry();
+        registry.register(&DRAWS_ON).unwrap();
+        let swatch = crate::style_swatch::NAME;
         let mut ids = StyleIds::default();
         let off = StyleVariant {
             off: true,
-            ..StyleVariant::plain("pencil")
+            ..StyleVariant::plain(swatch)
         };
         ids.set(vec![
-            ("pencil".into(), StyleVariant::plain("pencil")),
-            ("ascii".into(), StyleVariant::plain("ascii")),
-            ("pencil{off}".into(), off),
+            (swatch.into(), StyleVariant::plain(swatch)),
+            ("glyph_swatch".into(), StyleVariant::plain("glyph_swatch")),
+            ("style_swatch{off}".into(), off),
             ("nonesuch".into(), StyleVariant::plain("nonesuch")),
+            (
+                "utest_draws_on".into(),
+                StyleVariant::plain("utest_draws_on"),
+            ),
         ]);
-        let registry = crate::stylize::StyleRegistry::new();
         let index = |name: &str| registry.iter().position(|d| d.name == name).unwrap() as u32 + 1;
         let config = crate::postprocess::PostProcessConfig::default();
         let table = owner_table(&config, &ids, &registry);
-        assert_eq!(table.len(), 5);
+        assert_eq!(table.len(), 6);
         assert_eq!(table[0], 0, "id 0 is unstyled");
-        assert_eq!(table[ids.id("pencil").unwrap() as usize], index("pencil"));
-        assert_eq!(table[ids.id("ascii").unwrap() as usize], index("ascii"));
-        assert_eq!(table[ids.id("pencil{off}").unwrap() as usize], 0);
+        assert_eq!(table[ids.id(swatch).unwrap() as usize], index(swatch));
+        assert_eq!(
+            table[ids.id("glyph_swatch").unwrap() as usize],
+            index("glyph_swatch")
+        );
+        assert_eq!(table[ids.id("style_swatch{off}").unwrap() as usize], 0);
         assert_eq!(table[ids.id("nonesuch").unwrap() as usize], 0);
+        assert_eq!(
+            table[ids.id("utest_draws_on").unwrap() as usize],
+            0,
+            "a style drawing its own blend is passed over"
+        );
     }
 }

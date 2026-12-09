@@ -724,13 +724,15 @@ position = [0, 0, 0]
                 None => d.to_string(),
             })
             .collect();
+        // Each is placed at its key's line (#1397): `rian` is line 6 of
+        // STORM, `kind` line 8
         assert_eq!(
             said,
             [
-                "error[bad-enum-value] [weather] kind: \"strom\" is not a value of `kind` \
+                "error[bad-enum-value] 8:1 [weather] kind: \"strom\" is not a value of `kind` \
                  (did you mean `storm`? allowed values: clear, storm)",
-                "warning[unknown-field] [weather] rian: `weather` has no field `rian` (did you \
-                 mean `rain`?)",
+                "warning[unknown-field] 6:1 [weather] rian: `weather` has no field `rian` (did \
+                 you mean `rain`?)",
             ]
         );
 
@@ -768,7 +770,7 @@ mod game_styles {
     /// Takes a built-in's name: refused, and the extension's other style
     /// still registers.
     static TAKEN: StyleDescriptor =
-        StyleDescriptor::new("invert", "Not invert", StyleStage::Display, never_built);
+        StyleDescriptor::new("ascii", "Not ascii", StyleStage::Display, never_built);
 
     struct Sepia;
 
@@ -798,9 +800,10 @@ mod game_styles {
             .expect("registered by add_extension");
         assert!(std::ptr::eq(sepia, &SEPIA));
         assert!(styles.is_game_style("utest_ext_sepia"));
-        // The built-in kept its place
-        assert_eq!(styles.find("invert").unwrap().label, "Invert");
-        assert!(!styles.is_game_style("invert"));
+        // The built-in kept its place (the frame's own view, since ASCII is
+        // the ascii package's: #1982)
+        assert_eq!(styles.find("mask_view").unwrap().label, "Mask view");
+        assert!(!styles.is_game_style("mask_view"));
 
         let config = app.scene_post_config();
         assert!(config.styles.is_enabled("utest_ext_sepia"));

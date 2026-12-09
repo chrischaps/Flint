@@ -46,8 +46,8 @@ pub struct PlayerArgs {
     #[arg(long)]
     pub input_config: Option<String>,
 
-    // `--music-volume` and `--sfx-volume` are the audio package's flags
-    // since #1619 (`flint_audio::player::VolumeArgs`)
+    // `--music-volume`, `--sfx-volume` and `--mute` are the audio package's
+    // flags since #1619 (`flint_audio::player::VolumeArgs`)
     /// MSAA sample count for the scene passes: 1 (off) or 4 (ADR 0058)
     #[arg(long, default_value_t = 1)]
     pub msaa: u32,
@@ -194,6 +194,15 @@ pub struct PlayerArgs {
     /// scene's `[post_process]` as `flint render --look` does
     #[arg(long, value_name = "NAME|PATH")]
     pub look: Option<String>,
+
+    /// Draw a debug view from the first frame, as `flint render
+    /// --debug-mode` does (#1770): a shading mode (wireframe, normals,
+    /// depth, ...) or a package's view (physics: every collider, joint and
+    /// contact; audio: each placed sound's reach and the one-shots), which
+    /// its F3 panel turns off and on. A word it doesn't know lists every
+    /// name
+    #[arg(long, value_name = "NAME")]
+    pub debug_mode: Option<String>,
 
     /// Draw point-sized things (ASCII cells, egui panels, the HUD) at this
     /// many pixels a point instead of the window's scale factor, so a
@@ -478,6 +487,10 @@ fn start(args: PlayerArgs, bundle: Option<&Path>) -> Result<()> {
 
     app.awaiting_window();
     event_loop.run_app(&mut app)?;
+    // DX12's compiled shaders on disk before the process ends (#1355): a
+    // short run (`--exit-after`, a capture's take) exits soon after its
+    // pipelines are built, while their files are still being written
+    flint_render::dxil_cache::flush(std::time::Duration::from_secs(5));
     // A failed start or a screenshot that never reached the disk exits
     // non-zero, never as a clean run (#639), as does a script error under
     // --strict-scripts (#693) or a hitch gate (#1079).
@@ -524,6 +537,11 @@ impl PlayerArgs {
         options
             .read_touch_controls(&self.touch_controls)
             .map_err(|e| anyhow::anyhow!("--touch-controls: {e}"))?;
+        if let Some(word) = &self.debug_mode {
+            options
+                .read_debug_mode(word)
+                .map_err(|e| anyhow::anyhow!("--debug-mode: {e}"))?;
+        }
         options.safe_area = self.safe_area.as_deref().map(parse_safe_area).transpose()?;
         Ok(options)
     }
@@ -588,10 +606,13 @@ impl PlayerArgs {
         let styles = if !args.styles.is_empty() || args.look.is_some() {
             crate::load_user_styles(&scene)
         } else {
-            flint_render::stylize::StyleRegistry::new()
+            crate::packages::base_styles(None)
         };
         flint_render::stylize::check_style_specs(&args.styles, &styles)
             .map_err(anyhow::Error::msg)?;
+        // A look of a package `[packages]` leaves out is refused naming the
+        // package (#2017): `--look` here, the scene's own `look` below
+        crate::packages::leave_out_looks(Path::new(&scene), &schema_dirs);
         if let Some(name) = &args.look {
             let look = flint_render::look::find(name, &scene)
                 .map_err(|e| anyhow::anyhow!("--look: {e}"))?;
@@ -648,12 +669,21 @@ impl PlayerArgs {
             world.entity_count()
         );
 
-        let mut app = PlayerApp::new(
+        // A stepped run mixes on the game clock with no device (#2067): its
+        // sound keeps time with its frames, whatever the wall clock does, and
+        // is the same every run (a filmed take's `--sound-out`). Nothing
+        // reaches the speakers
+        let output = match args.frame_step {
+            Some(step) if step > 0.0 => flint_package::sound::Output::Stepped,
+            _ => flint_package::sound::Output::Device,
+        };
+        let mut app = PlayerApp::with_audio(
             world,
             scene,
             args.fullscreen,
             args.input_config.clone(),
             scene_file.scene.input_config.clone(),
+            output,
         );
         // Msaa, render scale, quality, styles, touch, frame step and seed,
         // perf...: what the web and Android set through the same call
@@ -699,8 +729,9 @@ impl PlayerArgs {
         // own type, for its builder to read when the first scene is built
         args.packages.put_in(&mut app.core.resources);
 
-        // The game's buses (#730). The audio package's `--music-volume` and
-        // `--sfx-volume` scale them when the first scene is built (#1619)
+        // The game's buses (#730). The audio package's `--music-volume`,
+        // `--sfx-volume` and `--mute` hold over them for the whole run from
+        // when the first scene is built (#1619, #2071)
         app.refresh_project();
 
         // The registry and its directories, kept for transitions and chunks

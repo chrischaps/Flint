@@ -6,7 +6,7 @@
 use super::dev_shader;
 pub(crate) use super::dev_shader::wgsl;
 pub use super::dev_shader::Wgsl;
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use crate::TrustedShader;
 
 /// A fragment-stage uniform buffer at binding 0.
@@ -401,7 +401,7 @@ pub fn shader(device: &wgpu::Device, label: &str, source: impl Into<Wgsl>) -> Sh
 }
 
 /// A uniform buffer the size of `T`, written with `queue.write_buffer`.
-pub fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> wgpu::Buffer {
+pub fn uniform_buffer<T>(device: &wgpu::Device, label: &str) -> CountedBuffer {
     device.create_buffer_counted(&wgpu::BufferDescriptor {
         label: Some(label),
         size: std::mem::size_of::<T>() as u64,
@@ -427,6 +427,19 @@ pub fn fullscreen_pass(
         pipeline,
         groups,
     );
+}
+
+/// [`fullscreen_pass`] over what `target` already holds (no clear), for a
+/// blended pipeline that adds into it: display bloom's upsample chain and
+/// composite (#1966, a package's since).
+pub fn fullscreen_pass_over(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    groups: &[&wgpu::BindGroup],
+) {
+    crate::postprocess::fullscreen_pass(encoder, label, target, None, pipeline, groups);
 }
 
 /// [`fullscreen_pass`] into several targets at once (a pipeline from

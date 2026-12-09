@@ -127,6 +127,13 @@ impl Run {
     /// One frame of `steps` fixed steps: state at `PreScripts`, the steps,
     /// then the wheel poses and neutral modifiers at `Physics`.
     fn frame(&mut self, steps: u32) {
+        self.frame_drawn(steps, None);
+    }
+
+    /// [`frame`](Self::frame), its bodies drawn `alpha` of a step after
+    /// its last one when there is one, as physics' subsystem draws them at
+    /// `Stage::View` (#1683), before the chase camera's eye.
+    fn frame_drawn(&mut self, steps: u32, alpha: Option<f64>) {
         self.vehicles.write_state(&mut self.world);
         self.vehicles
             .write_player_input(&mut self.world, &self.input);
@@ -161,8 +168,13 @@ impl Run {
             )
             .unwrap();
         }
-        // `Stage::View`: the kernel forgets last frame's eye, then the
-        // chase camera places this one
+        // `Stage::View`: the kernel forgets last frame's eye, physics draws
+        // the bodies between steps, then the chase camera places this one
+        if let Some(alpha) = alpha {
+            flint_physics::of_mut(&mut self.resources)
+                .expect("physics")
+                .draw_between_steps(&mut self.world, alpha);
+        }
         self.resources
             .get_or_insert_with(PlayerView::default)
             .new_frame();
@@ -172,7 +184,8 @@ impl Run {
             STEP as f32,
             &mut self.resources,
         );
-        self.vehicles.after_steps(&mut self.world);
+        self.vehicles
+            .after_steps(&mut self.world, alpha.unwrap_or(1.0) as f32);
     }
 
     fn eye(&self) -> Option<Eye> {
@@ -247,6 +260,75 @@ fn a_vehicle_settles_on_its_own_wheels_not_inside_its_chassis() {
         "the ground under the wheels is no contact"
     );
     assert!(run.state(k).f32("speed", 9.0).abs() < 0.2, "and stays put");
+}
+
+/// The body's mass, its centre in the body's frame and its principal
+/// inertia, as Rapier holds them.
+fn mass_of(run: &Run, id: EntityId) -> (f32, [f32; 3], [f32; 3]) {
+    let physics = flint_physics::of(&run.resources).expect("physics");
+    let body = &physics.bodies()[physics.body_of(id).expect("a body")];
+    let props = &body.mass_properties().local_mprops;
+    let (c, i) = (props.local_com, props.principal_inertia());
+    (body.mass(), [c.x, c.y, c.z], [i.x, i.y, i.z])
+}
+
+fn near(a: [f32; 3], b: [f32; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4)
+}
+
+#[test]
+fn vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box() {
+    // #1654: the vehicle sets its body's mass properties itself, and a
+    // chassis collider at Rapier's density of 1 would add its own on top
+    // (1.2 kg for this box, 12 for the big one) and pull the centre
+    // towards the box's. Physics makes colliders massless (#1762), so
+    // `vehicle.mass` is the mass and `center_of_mass` the centre.
+    for (name, mass, com, size) in [
+        ("kart", 150.0, [0.0, -0.25, 0.0], [1.2, 0.5, 2.0]),
+        // Light on a big box, where a collider's share would be most of it
+        ("toy", 2.0, [0.1, -0.4, 0.3], [3.0, 1.0, 4.0]),
+    ] {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(
+            &mut world,
+            name,
+            [0.0, 0.0, 0.0],
+            &format!(
+                "mass = {mass:?}\ncenter_of_mass = [{:?}, {:?}, {:?}]",
+                com[0], com[1], com[2]
+            ),
+        );
+        let [w, h, l] = size;
+        put(
+            &mut world,
+            k,
+            "collider",
+            &format!("shape = \"box\"\nsize = [{w:?}, {h:?}, {l:?}]\nfriction = 0.3"),
+        );
+        let mut run = Run::new(world);
+        run.frame(1);
+        let (m, c, i) = mass_of(&run, k);
+        assert_eq!(m, mass, "{name}: the body weighs vehicle.mass");
+        assert!(near(c, com), "{name}: its centre is center_of_mass: {c:?}");
+        // A solid box's inertia at that mass, nothing of the collider's
+        let box_inertia = [
+            mass / 12.0 * (h * h + l * l),
+            mass / 12.0 * (w * w + l * l),
+            mass / 12.0 * (w * w + h * h),
+        ];
+        let mut sorted = i;
+        sorted.sort_by(f32::total_cmp);
+        let mut want = box_inertia;
+        want.sort_by(f32::total_cmp);
+        assert!(
+            near(sorted, want),
+            "{name}: inertia {i:?}, the box's {box_inertia:?}"
+        );
+        // Still so after a second of driving on it
+        run.seconds(1.0);
+        assert_eq!(mass_of(&run, k).0, mass, "{name}: and stays so");
+    }
 }
 
 #[test]
@@ -475,7 +557,13 @@ fn vehicle_place_moves_it_there_at_rest() {
     run.set_input(k, "throttle", f(1.0));
     run.seconds(2.0);
     run.set_input(k, "throttle", f(0.0));
-    assert!(run.vehicles.place(k, [10.0, 0.7, 5.0], 90.0));
+    assert!(run.vehicles.place(
+        &mut run.world,
+        &mut run.resources,
+        k,
+        [10.0, 0.7, 5.0],
+        90.0
+    ));
     run.seconds(1.0);
     let [x, _, z] = run.position(k);
     assert!(
@@ -485,9 +573,13 @@ fn vehicle_place_moves_it_there_at_rest() {
     let yaw = run.state(k).f32("yaw", 0.0);
     assert!((yaw - 90.0).abs() < 2.0, "facing yaw 90 (-X): {yaw}");
     assert!(run.state(k).f32("speed", 9.0).abs() < 0.5, "at rest");
+    // The ground is no vehicle: nothing of it is written
+    let ground = run.world.get_id("ground").unwrap();
+    let before = run.world.write_stamp(ground);
     assert!(!run
         .vehicles
-        .place(run.world.get_id("ground").unwrap(), [0.0; 3], 0.0));
+        .place(&mut run.world, &mut run.resources, ground, [0.0; 3], 0.0));
+    assert_eq!(run.world.write_stamp(ground), before);
 }
 
 #[test]
@@ -593,6 +685,165 @@ fn wall_contact_with_chassis(collider: Option<&str>) {
     assert!(
         n[2] > 0.9,
         "the wall's normal points back at the kart (+Z): {n:?}"
+    );
+}
+
+/// A round chassis, as FlintKart's is at the nose.
+const ROUND: &str = "shape = \"cylinder\"\nsize = [2.0, 0.4, 2.0]\nfriction = 0.3";
+
+/// One shorter than its tyres, whose front wheels swing into a wall the
+/// kart turns against.
+const SHORT: &str = "shape = \"cylinder\"\nsize = [1.7, 0.4, 1.7]\nfriction = 0.3";
+
+/// A kart driven square into a wall and held there at full throttle, its
+/// chassis and tuning as given (#1675). It faces -Z at yaw 0.
+fn pinned(chassis: Option<&str>, extra: &str) -> (Run, EntityId) {
+    let mut world = FlintWorld::new();
+    ground(&mut world);
+    let wall = world.spawn("wall").unwrap();
+    put(
+        &mut world,
+        wall,
+        "transform",
+        "position = [0.0, 1.0, -20.0]",
+    );
+    put(&mut world, wall, "rigidbody", "body_type = \"static\"");
+    put(
+        &mut world,
+        wall,
+        "collider",
+        "shape = \"box\"\nsize = [60.0, 2.0, 1.0]",
+    );
+    let k = kart(&mut world, "kart", [0.0, 0.0, -18.0], extra);
+    if let Some(c) = chassis {
+        put(&mut world, k, "collider", c);
+    }
+    let mut run = Run::new(world);
+    run.seconds(0.5);
+    run.set_input(k, "throttle", f(1.0));
+    run.seconds(1.5);
+    let s = run.state(k);
+    assert!(s.bool("contact", false), "against the wall");
+    assert!(s.f32("speed", 9.0).abs() < 0.1, "and stopped by it");
+    assert!(s.f32("yaw", 9.0).abs() < 1.0, "square");
+    (run, k)
+}
+
+#[test]
+fn a_vehicle_pinned_square_on_a_wall_stays_there_without_the_pivot_assist() {
+    // The documented behaviour of the default, `pivot = 0`: the tyres and
+    // the engine hold the nose, and the player reverses off
+    for chassis in [None, Some(ROUND)] {
+        let (mut run, k) = pinned(chassis, "");
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(1.0);
+        let yaw = run.state(k).f32("yaw", 0.0);
+        assert!(yaw.abs() < 10.0, "{chassis:?}: hardly turned: {yaw}");
+        run.seconds(1.5);
+        let s = run.state(k);
+        assert!(s.bool("contact", false), "{chassis:?}: still pinned");
+        assert!(
+            s.f32("speed", 9.0).abs() < 0.2,
+            "{chassis:?}: going nowhere"
+        );
+    }
+}
+
+#[test]
+fn the_pivot_assist_turns_a_vehicle_pinned_square_on_a_wall_out_of_it() {
+    // #1675: full lock, full throttle, either way. The turn-rate curve asks
+    // 55 degrees a second there, and the wheel takes 0.14 s to reach lock,
+    // so 41 in the first second is most of what it can be; a box flush on
+    // the wall backs off as it turns
+    for (chassis, first) in [(None, 28.0), (Some(ROUND), 37.0), (Some(SHORT), 37.0)] {
+        for steer in [1.0, -1.0] {
+            let (mut run, k) = pinned(chassis, "pivot = 1.0");
+            run.set_input(k, "steer", f(steer));
+            run.seconds(1.0);
+            // Steering right (positive) turns the yaw down
+            let turned = -run.state(k).f32("yaw", 0.0) * steer as f32;
+            assert!(
+                turned > first,
+                "{chassis:?} steer {steer}: turned {turned} degrees in a second"
+            );
+            run.seconds(1.5);
+            let speed = run.state(k).f32("speed", 0.0);
+            assert!(
+                speed > 2.5,
+                "{chassis:?} steer {steer}: driving off along it: {speed} m/s"
+            );
+        }
+    }
+}
+
+#[test]
+fn half_lock_turns_a_pinned_vehicle_out_about_half_as_fast() {
+    let (mut run, k) = pinned(Some(ROUND), "pivot = 1.0");
+    run.set_input(k, "steer", f(0.5));
+    run.seconds(1.0);
+    let turned = -run.state(k).f32("yaw", 0.0);
+    assert!(
+        (15.0..30.0).contains(&turned),
+        "turned {turned} degrees in a second"
+    );
+}
+
+#[test]
+fn the_pivot_assist_leaves_everything_else_alone() {
+    // To the bit: a vehicle held straight on a wall, a parked one whose
+    // wheel is turned, one reversing off the wall with the wheel turned,
+    // and one that steers at speed
+    let pose = |run: &Run, k: EntityId| {
+        let s = run.state(k);
+        (run.position(k), s.f32("yaw", 0.0), s.f32("speed", 0.0))
+    };
+    let pin = |extra: &str, throttle: f64, steer: f64| {
+        let (mut run, k) = pinned(Some(ROUND), extra);
+        run.set_input(k, "throttle", f(throttle));
+        run.set_input(k, "steer", f(steer));
+        run.seconds(1.0);
+        pose(&run, k)
+    };
+    for (throttle, steer) in [(1.0, 0.0), (0.0, 1.0), (-1.0, 1.0)] {
+        assert_eq!(
+            pin("", throttle, steer),
+            pin("pivot = 1.0", throttle, steer),
+            "throttle {throttle}, steer {steer}"
+        );
+    }
+    let drive = |extra: &str| {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], extra);
+        let mut run = Run::new(world);
+        run.seconds(0.5);
+        run.set_input(k, "throttle", f(1.0));
+        run.seconds(1.0);
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(2.0);
+        pose(&run, k)
+    };
+    assert_eq!(drive(""), drive("pivot = 1.0"), "a corner at speed");
+}
+
+#[test]
+fn the_pivot_assist_pulls_away_at_full_lock_on_open_ground() {
+    // The engine eases only against something: nothing here to ease for
+    let speed = |extra: &str| {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], extra);
+        let mut run = Run::new(world);
+        run.seconds(0.5);
+        run.set_input(k, "throttle", f(1.0));
+        run.set_input(k, "steer", f(1.0));
+        run.seconds(1.0);
+        run.state(k).f32("speed", 0.0)
+    };
+    let (off, on) = (speed(""), speed("pivot = 1.0"));
+    assert!(
+        on > 3.0 && (on - off).abs() < 0.15 * off,
+        "a full-lock launch: {on} m/s with it, {off} without"
     );
 }
 
@@ -775,7 +1026,9 @@ fn a_respawn_cuts_and_release_hands_the_shot_back() {
     let mut run = Run::new(world);
     run.seconds(0.5);
     let cuts = run.vehicles.chase().unwrap().cuts;
-    assert!(run.vehicles.place(k, [40.0, 0.7, 0.0], 0.0));
+    assert!(run
+        .vehicles
+        .place(&mut run.world, &mut run.resources, k, [40.0, 0.7, 0.0], 0.0));
     run.seconds(0.1);
     assert_eq!(run.vehicles.chase().unwrap().cuts, cuts + 1, "one cut");
     let eye = run.eye().unwrap();
@@ -831,4 +1084,322 @@ fn the_modifiers_shape_the_shot_for_a_frame() {
     assert!((shaken.fov.unwrap() - plain.fov.unwrap() - 10.0).abs() < 1e-4);
     run.frame(0);
     assert_eq!(run.eye(), Some(plain), "neutral again: the plain shot");
+}
+
+/// Where `at` falls on a 1280 x 720 screen seen from `eye` (a pinhole with
+/// the eye's vertical field of view, level: these drives never roll it), or
+/// `None` behind the eye.
+fn on_screen(eye: &Eye, at: flint_core::Vec3) -> Option<[f32; 2]> {
+    let sub = |a: flint_core::Vec3, b: flint_core::Vec3| [a.x - b.x, a.y - b.y, a.z - b.z];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let norm = |a: [f32; 3]| {
+        let l = dot(a, a).sqrt();
+        [a[0] / l, a[1] / l, a[2] / l]
+    };
+    let cross = |a: [f32; 3], b: [f32; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let fwd = norm(sub(eye.target, eye.position));
+    let right = norm(cross(fwd, [0.0, 1.0, 0.0]));
+    let up = cross(right, fwd);
+    let d = sub(at, eye.position);
+    let depth = dot(d, fwd);
+    if depth < 0.5 {
+        return None;
+    }
+    let focal = 360.0 / (eye.fov.unwrap_or(60.0).to_radians() * 0.5).tan();
+    Some([
+        640.0 + focal * dot(d, right) / depth,
+        360.0 - focal * dot(d, up) / depth,
+    ])
+}
+
+/// The median of the frame-to-frame jitter of a screen path: how far each
+/// frame's move differs from the frame before's (`|s[k] - 2 s[k-1] +
+/// s[k-2]|`), as #1631's probe measured it. A body moving smoothly reads
+/// near 0; one moving in 60 Hz steps at 144 Hz frames reads its steps.
+fn median_jitter(path: &[[f32; 2]]) -> f32 {
+    let mut jitter: Vec<f32> = path
+        .windows(3)
+        .map(|w| {
+            let x = w[2][0] - 2.0 * w[1][0] + w[0][0];
+            let y = w[2][1] - 2.0 * w[1][1] + w[0][1];
+            (x * x + y * y).sqrt()
+        })
+        .collect();
+    jitter.sort_by(f32::total_cmp);
+    jitter[jitter.len() / 2]
+}
+
+#[test]
+fn at_144_hz_a_rival_passing_the_chase_camera_moves_on_every_frame() {
+    /// Three seconds at 1/144 s frames from a real accumulator, the chased
+    /// kart at part throttle and a faster rival in the next lane
+    /// overtaking it: the rival's and the chased kart's paths on the
+    /// screen as drawn (after the first second), and how many frames the
+    /// rival didn't move on.
+    fn drive(between: bool) -> (Vec<[f32; 2]>, Vec<[f32; 2]>, usize, usize) {
+        let mut world = FlintWorld::new();
+        ground(&mut world);
+        let k = chased_kart(&mut world, "");
+        let rival = kart(&mut world, "rival", [3.5, 0.0, 3.0], "top_speed = 40.0");
+        // A driven back wheel: its spin, posed by the package
+        let wheel = world.get_id("rival_wheel_2").unwrap();
+        let mut run = Run::new(world);
+        run.set_input(k, "throttle", f(0.6));
+        run.set_input(rival, "throttle", f(1.0));
+        let frame = 1.0 / 144.0;
+        let mut carried = 0.0f64;
+        let (mut rival_path, mut kart_path, mut still) = (Vec::new(), Vec::new(), 0);
+        let (mut spin, mut spin_still) = (None, 0);
+        for i in 0..(3.0 / frame) as u32 {
+            carried += frame;
+            let steps = (carried / STEP + 1e-9).floor() as u32;
+            carried -= steps as f64 * STEP;
+            let alpha = between.then_some(carried / STEP);
+            run.frame_drawn(steps, alpha);
+            if i < 144 {
+                continue;
+            }
+            let turn = run.world.get_transform(wheel).unwrap().rotation_quat;
+            if spin.is_some() && spin == turn {
+                spin_still += 1;
+            }
+            spin = turn;
+            let eye = run.eye().expect("an eye");
+            let drawn = |id| run.world.drawn_position(id).unwrap();
+            if let (Some(r), Some(c)) = (on_screen(&eye, drawn(rival)), on_screen(&eye, drawn(k))) {
+                if let Some(last) = rival_path.last() {
+                    let [lx, ly]: [f32; 2] = *last;
+                    if (r[0] - lx).abs() + (r[1] - ly).abs() < 1e-3 {
+                        still += 1;
+                    }
+                }
+                rival_path.push(r);
+                kart_path.push(c);
+            }
+        }
+        (rival_path, kart_path, still, spin_still)
+    }
+    let (stepped, stepped_kart, stepped_still, stepped_spin) = drive(false);
+    let (drawn, drawn_kart, drawn_still, drawn_spin) = drive(true);
+    let (before, after) = (median_jitter(&stepped), median_jitter(&drawn));
+    let (kart_before, kart_after) = (median_jitter(&stepped_kart), median_jitter(&drawn_kart));
+    eprintln!(
+        "rival over {} frames: median jitter {before:.3} px stepped, {after:.3} px drawn \
+         between steps; frames it held still {stepped_still} / {drawn_still}; the chased \
+         kart {kart_before:.3} / {kart_after:.3} px; frames its wheel didn't turn \
+         {stepped_spin} / {drawn_spin}",
+        drawn.len()
+    );
+    assert!(
+        stepped_spin > 50,
+        "stepped, its wheel turns once a step: {stepped_spin}"
+    );
+    assert_eq!(
+        drawn_spin, 0,
+        "posed between steps, its wheel turns on every frame"
+    );
+    assert!(
+        drawn.len() > 200,
+        "the rival was in the shot: {} frames",
+        drawn.len()
+    );
+    assert!(
+        stepped_still > 50,
+        "stepped, it holds still on most frames: {stepped_still}"
+    );
+    assert_eq!(
+        drawn_still, 0,
+        "drawn between steps, it moves on every frame"
+    );
+    assert!(before > 1.0, "stepped, it judders: {before} px");
+    assert!(
+        after < 0.5,
+        "drawn between steps, under half a pixel: {after} px"
+    );
+    assert!(
+        kart_after < 0.5,
+        "and the chased kart holds still in the shot: {kart_after} px"
+    );
+}
+
+/// A 20 m wide trimesh road along -Z from z = 10, a quad a metre, in chunks
+/// of 30 m, each its own collider, as a chunked `spline_mesh` is: `grade(d)`
+/// is how steeply it falls `d` metres along, degrees. `solid` registers it
+/// as the player does a swept road (#1674), else as raw triangles.
+fn trimesh_road(run: &mut Run, grade: impl Fn(f32) -> f32, solid: bool) {
+    let mut rings = vec![[10.0f32, 0.0f32]];
+    let (mut z, mut y) = (10.0f32, 0.0f32);
+    for i in 0..240 {
+        let (s, c) = grade(i as f32).to_radians().sin_cos();
+        z -= c;
+        y -= s;
+        rings.push([z, y]);
+    }
+    for (i, chunk) in rings.windows(31).step_by(30).enumerate() {
+        let road = run.world.spawn(format!("road_{i}")).unwrap();
+        put(
+            &mut run.world,
+            road,
+            "transform",
+            "position = [0.0, 0.0, 0.0]",
+        );
+        let vertices = chunk
+            .iter()
+            .flat_map(|[z, y]| [[-10.0, *y, *z], [10.0, *y, *z]])
+            .collect();
+        // Counter-clockwise from above, for a road running along -Z
+        let triangles = (0..30u32)
+            .flat_map(|s| {
+                let b = s * 2;
+                [[b, b + 1, b + 2], [b + 1, b + 3, b + 2]]
+            })
+            .collect();
+        let physics = flint_physics::of_mut(&mut run.resources).expect("physics");
+        if solid {
+            physics.register_static_solid(road, vertices, triangles, 0.8, 0.1);
+        } else {
+            physics.register_static_trimesh(road, vertices, triangles, 0.8, 0.1);
+        }
+    }
+}
+
+/// A kart driven down a hill of `degrees` whose foot eases onto the flat
+/// over `foot` metres: the horizontal speed it brings down, and the least
+/// it has on the next 60 m of flat.
+fn speed_down_and_after(degrees: f32, foot: f32, solid: bool) -> (f32, f32) {
+    let mut world = FlintWorld::new();
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    // Flat for 50 m, over the brow by 70, down until 100
+    trimesh_road(
+        &mut run,
+        |d| {
+            let brow = ((d - 50.0) / 20.0).clamp(0.0, 1.0);
+            let foot = ((d - 100.0) / foot).clamp(0.0, 1.0);
+            degrees * brow * (1.0 - foot)
+        },
+        solid,
+    );
+    run.seconds(0.5);
+    run.set_input(k, "throttle", f(1.0));
+    let (mut down, mut after) = (0.0f32, f32::MAX);
+    for _ in 0..420 {
+        run.frame(1);
+        let [x, _, z] = run.state(k).vec3("velocity", [0.0; 3]);
+        let speed = x.hypot(z);
+        match run.position(k)[2] {
+            z if z < -147.0 => break,
+            z if z < -87.0 => after = after.min(speed),
+            z if z < -75.0 => down = down.max(speed),
+            _ => {}
+        }
+    }
+    (down, after)
+}
+
+#[test]
+fn a_fast_descent_onto_the_flat_keeps_its_speed_on_a_trimesh_road() {
+    // The springs press the chassis' nose onto the road at the hill's foot,
+    // and that may cost it the friction of it, no more: an arcade kart's
+    // height snaps to the road, so it keeps it all (#1674)
+    for (degrees, foot, share) in [
+        (15.0, 6.0, 0.98),
+        (22.0, 6.0, 0.98),
+        (22.0, 1.0, 0.93),
+        (30.0, 6.0, 0.98),
+    ] {
+        let (down, after) = speed_down_and_after(degrees, foot, true);
+        assert!(down > 24.0, "{degrees} over {foot} m: came down at {down}");
+        assert!(
+            after > down * share,
+            "{degrees} degrees over {foot} m: {down} m/s down, {after} after"
+        );
+    }
+    // What the test is for: on raw triangles the edge between two faces of
+    // the flat pushed back along the road, a normal of (-0.05, 0.02, 1.00)
+    // off level ground, and stopped it dead (Rapier 0.22)
+    let (down, after) = speed_down_and_after(22.0, 6.0, false);
+    assert!(
+        after < down * 0.2,
+        "raw triangles: {down} m/s down, {after} after"
+    );
+}
+
+#[test]
+fn a_wall_of_the_mesh_under_the_wheels_is_still_a_contact() {
+    // Ground and wall one collider: what is under the wheels is ground by
+    // the way it faces, not by whose collider it is (#1674). It was how a
+    // kart hit the apex wall of a banked hairpin unreported: a front
+    // wheel's ray had found the wall just before the chassis did.
+    let mut world = FlintWorld::new();
+    let level = world.spawn("level").unwrap();
+    put(&mut world, level, "transform", "position = [0.0, 0.0, 0.0]");
+    let k = kart(&mut world, "kart", [0.0, 0.0, 0.0], "");
+    let mut run = Run::new(world);
+    flint_physics::of_mut(&mut run.resources)
+        .expect("physics")
+        .register_static_solid(
+            level,
+            vec![
+                // The ground, from z = 10 to the wall's foot at z = -30
+                [-20.0, 0.0, 10.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 0.0, -30.0],
+                [-20.0, 0.0, -30.0],
+                // The wall's top
+                [20.0, 2.0, -30.0],
+                [-20.0, 2.0, -30.0],
+            ],
+            vec![[0, 1, 2], [0, 2, 3], [3, 2, 4], [3, 4, 5]],
+            0.8,
+            0.1,
+        );
+    run.seconds(0.5);
+    assert!(
+        !run.state(k).bool("contact", true),
+        "standing on it is no contact"
+    );
+    run.set_input(k, "throttle", f(1.0));
+    let mut hit = None;
+    for _ in 0..300 {
+        run.frame(1);
+        let s = run.state(k);
+        if s.bool("contact", false) {
+            hit = Some((s.f32("impact", 0.0), s.vec3("contact_normal", [0.0; 3])));
+            break;
+        }
+    }
+    let (impact, normal) = hit.expect("drove into the wall and saw it");
+    assert!(impact > 5.0, "hit at speed: {impact} m/s");
+    assert!(normal[2] > 0.9, "the wall's, towards the kart: {normal:?}");
+    assert_eq!(
+        run.state(k).i64("contact_entity", -1),
+        level.raw() as i64,
+        "the mesh the wheels stand on"
+    );
+}
+
+/// #1667: the chase camera says its vehicle is the player once, so a
+/// script's `set_player` after it stands; a vehicle newly chased says so.
+#[test]
+fn a_player_a_script_names_stands_while_the_chase_camera_runs() {
+    let mut world = FlintWorld::new();
+    ground(&mut world);
+    let k = chased_kart(&mut world, "");
+    let driver = world.spawn("driver").unwrap();
+    let mut run = Run::new(world);
+    run.seconds(0.1);
+    let player = |run: &Run| run.resources.get::<PlayerView>().unwrap().player;
+    assert_eq!(player(&run), Some(k));
+
+    run.resources.get_mut::<PlayerView>().unwrap().player = Some(driver);
+    run.seconds(0.1);
+    assert_eq!(player(&run), Some(driver), "the script's word stands");
+    assert!(run.eye().is_some(), "and the camera still chases the kart");
 }

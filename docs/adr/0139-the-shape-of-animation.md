@@ -162,7 +162,7 @@ Every module of `crates/flint-animation/src/`:
 | `playback_state.rs` | `animation` | the cursor, and the layer and crossfade state |
 | `sequence.rs` | `animation` | sequences and cues; `seek_sequence` steps every clip kind (section 5) |
 | `clip.rs` | `animation` | clips, tracks, keyframes, `Interpolation`, clip events |
-| `sampler.rs` | `animation` | track sampling |
+| `sampler.rs` | `animation` | track sampling (`track.rs` since #1664: every kind's) |
 | `player.rs` | `animation` | the property clip registry and `advance` |
 | `sync.rs` | `animation` | the property clip kind |
 | `loader.rs` | `animation` | `.anim.toml` |
@@ -173,8 +173,8 @@ Every module of `crates/flint-animation/src/`:
 | `node_clip.rs` | `rig` | node clips |
 | `node_sync.rs` | `rig` | the node clip kind |
 | `skeleton.rs` | `rig` | skeletons |
-| `skeletal_clip.rs` | `rig` | skeletal clips and the joint track types nodes share (until #1664) |
-| `skeletal_sampler.rs` | `rig` | joint track sampling (until #1664) |
+| `skeletal_clip.rs` | `rig` | skeletal clips and the joint track types nodes share (on the core's `Track` since #1664) |
+| `skeletal_sampler.rs` | `rig` | joint track sampling (gone in #1664: the core's sampler) |
 | `skeletal_sync.rs` | `rig` | the skeletal clip kind, with layer composition and bone probes' `joint_position` |
 | `blend.rs` | `rig` | pose blending |
 | `ik_pass.rs` | `rig` | two-bone IK |
@@ -270,6 +270,22 @@ pub trait ClipKind: Send {
   its entity is reported once, the way ADR 0115 reports a value a reader
   can't use, instead of being carried silently.
 
+**As built (#1671).** `flint_animation::playbacks` holds the one state an
+entity and the kind that plays it. `ClipKind` is the sketch's with three
+changes. `apply` is `advance`, over all of the kind's states at once
+(`Playing`) and free to move them, since a skeletal crossfade and a flipbook's
+`f32` frames step with the sampling. A kind's `follow` hook runs after the
+rules, for what it reads itself (the rig's layers, a flipbook's cut for a
+crossfade). `meet` lets a kind take in its entities first (a cutout root's
+bones). The rules run before the sequences on an entity whose clip is a
+property clip and after them on the rest, where each sync ran them, so the
+goldens are byte-identical. A clip two kinds know goes to the shaped one
+first, by slot, and to a property clip last, since it fits any entity;
+`shared-clip` says so once. `layers-not-composed` is the other report. One
+thing a game can notice, beyond the two: an entity that plays a property clip
+and then one of its model's, or the other way, used to run both clocks at once,
+each ignoring the other's clip. It now plays the one its `clip` names.
+
 ### 6. Flipbooks become a clip kind, in `flipbook`
 
 - **The cursor owns time; the flipbook owns frames.** The clip's length is
@@ -324,7 +340,7 @@ The migration, for #1620:
   reads an entity's `sprite_animator` when it has no `animator`, so old
   scenes keep animating while they warn. #1620 checks that a retired
   field's value survives the load for the alias to find. A follow-up
-  removes the schema and the alias after the release.
+  removes the schema and the alias after the release (done in #1670).
 - **The sprite clip functions keep their names** and move to `flipbook`'s
   script module, as the 2D names for the same calls. `play_sprite` is
   `play_clip`, `stop_sprite` is `stop_clip`, `set_sprite_speed` is
@@ -376,6 +392,24 @@ and typed property targets (an `i32`, a `vec4`, a string). Without it, the
 core's "keyframes" would be the property kind's alone, and `rig` would keep
 a second track system for good. It isn't a blocker for #1620 or #1621; it
 comes before #1625 needs typed targets.
+
+**As built (#1664).** `flint_animation::track` is the one track:
+`Track<V>` of `Key<V>`s (a time, a value, optional tangents) and an
+`Interpolation`, sampled by `Track::sample`. The value type says how it moves
+(`TrackValue`): `f32` and `[f32; N]` blend per component, `Quat` slerps the
+short way and normalises its cubic curve, `Stepped<T>` holds each key whatever
+the interpolation. A property track's `curve` is one of these in its target's
+type: `Position`, `Rotation` (Euler degrees, still a vec3 blended per axis)
+and `Scale` are vec3s, `CustomFloat` a float, and the new `Field` target names
+its `kind` (`float`, `vec2`..`vec4`, `int`, `bool`, `string`; the last three
+step), so a stepped track writes `sprite.layer` as an integer. The rig's
+`JointTrack` and `NodeTrack` hold a `JointCurve` (a vec3 translation or scale
+track, or a `Quat` rotation track); `skeletal_sampler.rs` is gone. The
+Hermite keeps the joint sampler's product order, so the skeletal and node
+goldens are byte-identical; a property cubic track can move in an `f32`'s
+last bit. A cubic key without tangents is flat (the property rule); a glTF
+channel the importer found too few outputs for is read as linear, as the joint
+sampler did.
 
 ### 11. Skinning: in `rig` until a second deform client; GPU skinning in `flint-render` until Phase 4
 
@@ -442,6 +476,24 @@ when #1625 starts. A 2D game with flipbooks only lists neither; a 2D game
 with a cutout rig lists `rig` and `rig-2d`. The three gaps (typed track
 targets, a skeleton of entities, the 2D skinned pass) go to #1625, the first
 by way of #1664. None of them is Phase 3's.
+
+**As built (#1625).** The walk-through held, with three changes of place.
+The clips are the skeletal kind's machinery rather than node clips: a
+`bone` component (rig's `bones.rs`) makes the bones under a root a
+`Skeleton` of entities. That one skeleton closes the deform gap and gives a
+cutout rig the skeletal kind's crossfades and joint-by-joint layers as they
+are. The composed pose (`Skeleton::posed`) is written back onto the bones,
+so the sprite parts, IK and the deform mesh read it from the world. The
+clip format is Flint's own `.cutout.toml` (bone tracks in degrees from the
+setup pose, and events), read by `rig-2d`'s cutout kind at slot 15. A
+Spine or DragonBones importer would write that format, and no such
+importer exists yet. The 2D skinned pass draws on the sprite package's
+2D-draw point (`Layered2d`, ADR 0141 section 16) rather than the band seam,
+so a mesh sorts among the sprites by `layer`. Its bones are a uniform
+palette at group 1, not group 3. It uses the core's `skin_transform`. A
+sprite2d also takes its entity's turn and scale now, which a cutout's parts
+need. The example is `packages/rig-2d/examples/fox`, and
+`packages/rig-2d/goldens/` holds a bend golden.
 
 ## Alternatives considered
 

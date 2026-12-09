@@ -135,6 +135,7 @@ fn the_track_editor_orbits_with_the_middle_button() {
         spacing: 1.0,
         name: "track".into(),
         file_path: String::new(),
+        entity: "track".into(),
     };
     let scene = fixture("pbr_test.scene.toml");
     let mut app = ViewerApp::new_editor(state(&scene), SplineEditor::from_config(config));

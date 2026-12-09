@@ -214,6 +214,9 @@ fn a_cleared_echo_field_takes_its_inline_table_with_it_once_empty() {
 
 #[test]
 fn global_values_land_in_wooze_and_living_and_the_boil_in_post_process() {
+    // `boil("kuwahara")` reads the flat key only once it's registered: left
+    // to the test that registers it, this one failed whenever it ran first
+    register_flat_boils();
     let mut now = grove_look();
     now.living.stagger = Some("per_level".into());
     now.living.echoes = Some(LivingEchoesDef {
@@ -242,6 +245,9 @@ fn global_values_land_in_wooze_and_living_and_the_boil_in_post_process() {
 /// there, and one with neither table keeps the flat key, making no table.
 #[test]
 fn the_boil_lands_where_the_scene_keeps_it() {
+    // The two style packages' old flat keys, as their descriptors give them
+    // to a host that lists them (ADR 0143 decision 4, #1957)
+    register_flat_boils();
     let tabled = GROVE.replace(
         "kuwahara_boil = 0.5",
         "\n[post_process.styles.kuwahara]\nradius = 3\nboil = 0.5",
@@ -252,15 +258,25 @@ fn the_boil_lands_where_the_scene_keeps_it() {
     let scene: SceneFile = toml::from_str(&after).unwrap();
     let post = scene.post_process.unwrap();
     assert_eq!(post.boil("kuwahara"), Some(0.25));
-    assert_eq!(post.kuwahara_boil, None, "{after}");
+    assert!(post.flat.get("kuwahara_boil").is_none(), "{after}");
 
     let flat = commit(GROVE, &grove_look(), &now);
     let post = toml::from_str::<SceneFile>(&flat)
         .unwrap()
         .post_process
         .unwrap();
-    assert_eq!(post.kuwahara_boil, Some(0.25));
+    assert_eq!(
+        post.flat.get("kuwahara_boil").and_then(|v| v.as_float()),
+        Some(0.25)
+    );
     assert!(post.styles.is_empty(), "{flat}");
+}
+
+/// Kuwahara's and contour's flat boil keys, known to the scene reader as
+/// their packages' registries make them (#1957).
+fn register_flat_boils() {
+    flint_scene::add_legacy_style_keys("kuwahara", &[("kuwahara_boil", "boil")]);
+    flint_scene::add_legacy_style_keys("contour", &[("contour_boil", "boil")]);
 }
 
 #[test]

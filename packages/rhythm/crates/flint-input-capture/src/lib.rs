@@ -1,6 +1,6 @@
 //! High-rate gamepad capture for rhythm judgment.
 //!
-//! A dedicated thread owns `Gilrs` and polls it far above frame rate
+//! A dedicated thread reads the pads far above frame rate
 //! (default 1 kHz), so pulse timing is resolved at millisecond granularity
 //! instead of the player app's once-per-frame drain. Each event is stamped
 //! via the shared [`ClockBridge`] with a **compensated suite sample**
@@ -21,10 +21,13 @@
 //!   emission would put a spurious event on every squeeze.
 //! Charts never see buttons.
 //!
-//! On Windows gilrs sits on XInput, which is itself polled — event
-//! timestamps are only as fine as the poll cadence, which is exactly why
-//! this thread exists and why [`measure_granularity`] reports the real
-//! numbers instead of trusting the driver.
+//! A stamp is only as fine as the read under it. On Windows gilrs sits on
+//! XInput and reads it on a thread of its own every 10 ms, so draining gilrs
+//! here, however fast, stamped every change on that 10 ms grid. So on Windows
+//! this thread reads XInput itself ([`xinput`], #1848), at its own rate, and
+//! gilrs only names the pads. Elsewhere it drains gilrs as before.
+//! [`measure_granularity`] reports both cadences from one stick sweep
+//! instead of trusting either.
 //!
 //! On wasm32 the thread, its loop and the motor path compile out (a browser
 //! has no threads to spawn), and [`spawn_with_rumble`] reports capture as
@@ -46,18 +49,20 @@
 
 pub use flint_runtime::pad;
 pub mod rumble;
+pub mod xinput;
 
 use flint_music::clock_bridge::ClockBridge;
 use flint_rhythm::input_stream::{
     InputEvent, LeanSample, PressureSample, PressureSide, PulseEvent, SwaySample,
 };
-use pad::{Axis, Button, EventType, Gilrs};
+use pad::{Axis, Button, Gilrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use web_time::{Instant, SystemTime};
+use xinput::{PadChange, XInputReader};
 
 /// Which physical→verb mapping the capture thread speaks (ADR 0030).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -359,6 +364,11 @@ fn capture_loop(
     } else {
         tracing::info!("capturing from: {}", pads.join(", "));
     }
+    // On Windows the pads are read here, at this loop's rate, not on gilrs's
+    // 10 ms XInput thread (#1848); gilrs stays for the names above and the
+    // other platforms. A failed load falls back to gilrs.
+    let mut direct = open_direct_read();
+    let mut changes: Vec<PadChange> = Vec::new();
     let period = Duration::from_secs_f64(1.0 / cfg.poll_hz.max(1) as f64);
     let (mut raw_x, mut raw_y) = (0.0f64, 0.0f64);
     let mut warned_cold = false;
@@ -391,38 +401,38 @@ fn capture_loop(
         let mut pressure_dirty = [false; 2];
         let mut pulses = 0u32;
         let mut presses = 0u32;
-        while let Some(ev) = gilrs.next_event() {
-            match ev.event {
-                EventType::AxisChanged(Axis::LeftStickX, v, _) => {
+        changes.clear();
+        read_pads(&mut gilrs, direct.as_mut(), &mut changes);
+        for &change in &changes {
+            match change {
+                PadChange::Axis(Axis::LeftStickX, v) => {
                     raw_x = v as f64;
                     lean_dirty = true;
                 }
-                EventType::AxisChanged(Axis::LeftStickY, v, _) => {
+                PadChange::Axis(Axis::LeftStickY, v) => {
                     raw_y = v as f64;
                     lean_dirty = true;
                 }
-                EventType::AxisChanged(Axis::RightStickX, v, _) if full => {
+                PadChange::Axis(Axis::RightStickX, v) if full => {
                     sway_x = v as f64;
                     sway_dirty = true;
                 }
-                EventType::AxisChanged(Axis::RightStickY, v, _) if full => {
+                PadChange::Axis(Axis::RightStickY, v) if full => {
                     sway_y = v as f64;
                     sway_dirty = true;
                 }
-                EventType::ButtonPressed(Button::South, _) => {
+                PadChange::Pressed(Button::South) => {
                     pulses += 1;
                 }
                 // R2's plain-pulse role is Prototype-only; under Full the
                 // triggers speak pressure + press (dual emission would make
                 // every squeeze spurious somewhere).
-                EventType::ButtonPressed(Button::RightTrigger2, _) if !full => {
+                PadChange::Pressed(Button::RightTrigger2) if !full => {
                     pulses += 1;
                 }
-                EventType::ButtonChanged(
-                    side @ (Button::LeftTrigger2 | Button::RightTrigger2),
-                    v,
-                    _,
-                ) if full => {
+                PadChange::Value(side @ (Button::LeftTrigger2 | Button::RightTrigger2), v)
+                    if full =>
+                {
                     let slot = if side == Button::LeftTrigger2 { 0 } else { 1 };
                     trig[slot] = (v as f64).clamp(0.0, 1.0);
                     pressure_dirty[slot] = true;
@@ -557,6 +567,40 @@ fn capture_loop(
     quiet(&mut engine, &mut ff);
 }
 
+/// The direct read where there is one (XInput, on Windows), else `None` and
+/// the capture reads gilrs.
+fn open_direct_read() -> Option<XInputReader> {
+    match XInputReader::open() {
+        Ok(reader) => {
+            tracing::info!("reading pads through XInput at the capture's rate");
+            Some(reader)
+        }
+        Err(e) => {
+            if cfg!(windows) {
+                tracing::warn!("direct XInput read unavailable ({e}); reading gilrs");
+            }
+            None
+        }
+    }
+}
+
+/// This read's changes, from the direct read when there is one, else from
+/// gilrs. With a direct read gilrs's events are drained and dropped, so its
+/// channel doesn't grow and no change is counted twice.
+fn read_pads(gilrs: &mut Gilrs, direct: Option<&mut XInputReader>, out: &mut Vec<PadChange>) {
+    match direct {
+        Some(reader) => {
+            while gilrs.next_event().is_some() {}
+            reader.read(out);
+        }
+        None => {
+            while let Some(ev) = gilrs.next_event() {
+                out.extend(PadChange::from_gilrs(ev.event));
+            }
+        }
+    }
+}
+
 /// Radial deadzone with rescaling: below `dz` is neutral; above, magnitude
 /// is remapped so the deadzone edge is 0 and full deflection stays 1.
 pub fn apply_deadzone(x: f64, y: f64, dz: f64) -> (f64, f64) {
@@ -576,13 +620,22 @@ pub struct DeltaBucket {
 }
 
 /// The D1 spike's answer: how finely this machine's input path actually
-/// resolves time, measured two ways — deltas between our receipt instants
-/// and deltas between gilrs's own event timestamps.
+/// resolves time, measured two ways from one stick sweep. `receipt` is the
+/// capture's own cadence: the time between the reads of this loop that saw
+/// a change, each of which the capture stamps once. `driver` is gilrs's:
+/// the time between its reads, from its events' own timestamps. With a
+/// direct read ([`source`](Self::source) `xinput`) the two differ, and
+/// `driver` is what the capture stamped on before #1848.
 #[derive(Debug, Clone)]
 pub struct GranularityReport {
     pub duration_s: f64,
     pub poll_hz: u32,
+    /// Who the capture reads: `xinput` (Windows, #1848) or `gilrs`.
+    pub source: &'static str,
+    /// Changes the capture's source read.
     pub events: u64,
+    /// Axis and button events gilrs reported.
+    pub driver_events: u64,
     pub receipt_deltas: Vec<DeltaBucket>,
     pub driver_deltas: Vec<DeltaBucket>,
     pub receipt_median_ms: f64,
@@ -591,9 +644,14 @@ pub struct GranularityReport {
 
 const BUCKET_EDGES_MS: [f64; 8] = [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 33.0, f64::INFINITY];
 
-/// Poll gilrs at `poll_hz` for `duration`, recording inter-event intervals
-/// while the operator wiggles the stick. Blocking; run on a spare thread or
-/// a dedicated CLI mode.
+/// gilrs's events closer together than this came from one of its reads (it
+/// stamps each as it sends it, microseconds apart), so they are one read.
+const ONE_READ_MS: f64 = 0.5;
+
+/// Read the pads at `poll_hz` for `duration`, as the capture thread reads
+/// them, while the operator sweeps the stick, and record both cadences
+/// ([`GranularityReport`]). Blocking; run on a spare thread or a dedicated
+/// CLI mode.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn measure_granularity(
     duration: Duration,
@@ -602,6 +660,7 @@ pub fn measure_granularity(
     let mut gilrs = Gilrs::new().map_err(|e| {
         flint_core::FlintError::InputError(format!("gamepad backend unavailable: {e}"))
     })?;
+    let mut direct = XInputReader::open().ok();
     let period = Duration::from_secs_f64(1.0 / poll_hz.max(1) as f64);
     let start = Instant::now();
     let mut receipt: Vec<f64> = Vec::new();
@@ -609,28 +668,38 @@ pub fn measure_granularity(
     let mut last_receipt: Option<Instant> = None;
     let mut last_driver: Option<SystemTime> = None;
     let mut events = 0u64;
+    let mut driver_events = 0u64;
+    let mut changes: Vec<PadChange> = Vec::new();
 
     while start.elapsed() < duration {
+        changes.clear();
         while let Some(ev) = gilrs.next_event() {
             // `ButtonChanged` included since W2: the trigger analog stream's
             // cadence is what press/pressure judging rides on.
-            if !matches!(
-                ev.event,
-                EventType::AxisChanged(..)
-                    | EventType::ButtonPressed(..)
-                    | EventType::ButtonChanged(..)
-            ) {
+            let Some(change) = PadChange::from_gilrs(ev.event) else {
                 continue;
-            }
-            events += 1;
-            let now = Instant::now();
-            if let Some(prev) = last_receipt.replace(now) {
-                receipt.push(now.duration_since(prev).as_secs_f64() * 1000.0);
+            };
+            driver_events += 1;
+            if direct.is_none() {
+                changes.push(change);
             }
             if let Some(prev) = last_driver.replace(ev.time) {
                 if let Ok(d) = ev.time.duration_since(prev) {
-                    driver.push(d.as_secs_f64() * 1000.0);
+                    let ms = d.as_secs_f64() * 1000.0;
+                    if ms >= ONE_READ_MS {
+                        driver.push(ms);
+                    }
                 }
+            }
+        }
+        if let Some(reader) = direct.as_mut() {
+            reader.read(&mut changes);
+        }
+        if !changes.is_empty() {
+            events += changes.len() as u64;
+            let now = Instant::now();
+            if let Some(prev) = last_receipt.replace(now) {
+                receipt.push(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
         }
         std::thread::sleep(period);
@@ -639,7 +708,9 @@ pub fn measure_granularity(
     Ok(GranularityReport {
         duration_s: duration.as_secs_f64(),
         poll_hz,
+        source: if direct.is_some() { "xinput" } else { "gilrs" },
         events,
+        driver_events,
         receipt_median_ms: median(&mut receipt.clone()),
         driver_median_ms: median(&mut driver.clone()),
         receipt_deltas: bucketize(&receipt),
@@ -655,7 +726,9 @@ impl GranularityReport {
         out.push_str("[run]\n");
         out.push_str(&format!("duration_s = {}\n", self.duration_s));
         out.push_str(&format!("poll_hz = {}\n", self.poll_hz));
+        out.push_str(&format!("source = \"{}\"\n", self.source));
         out.push_str(&format!("events = {}\n", self.events));
+        out.push_str(&format!("driver_events = {}\n", self.driver_events));
         out.push_str(&format!(
             "receipt_median_ms = {}\n",
             fmt(self.receipt_median_ms)

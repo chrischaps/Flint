@@ -321,6 +321,14 @@ pub struct Eye { pub position: Vec3, pub target: Vec3, pub yaw: f32, pub pitch: 
   steps once a fixed step from the pose that step left, so the vehicle
   holds still in the shot between steps; `chase_camera.release` hands a
   frame to a script's camera, which then also moves the listener.
+  *As built (#1667):* `set_player(id)`, `set_player(())` for none,
+  `player()` and `set_mouse_look(on)` in the kernel's `camera` module. The
+  rest of the calling batch reads the new player at once; the host takes
+  the request (`ScriptSystem::take_player_request`) after `on_init`, before
+  the entry's cursor and controls line, and around each update. It is not a
+  `ScriptCommand`, whose drain is after the first frame's steps. A script's
+  word replaces a controller's: the chase camera says its vehicle once,
+  when it starts to chase it, where it used to say it every frame.
 - **This supersedes ADR 0134 decision 4.** All three of its reasons are gone.
   Packages have a fixed step (`fixed_update`, #1551). A Rust package costs
   nothing over a built-in. And the host reads the player from `PlayerView`,
@@ -393,7 +401,8 @@ two cases #1624's done-when names fail under rules 1 and 2:
 on rhythm's crate.
 
 **Exceptions this record grants.** There is one, flint-procgen → flint-wooze,
-until #1659 moves the part into living. Every other edge in the Context's
+until #1659 moves the part into living (it did: "As built: the one exception
+ends"). Every other edge in the Context's
 table ends with its own ticket, and the check lands last (#1624), so none
 of them needs an exception. A move that can't finish its edge adds an
 exception with its issue in the same PR.
@@ -815,8 +824,12 @@ flint-script link none at all.
   state. It is not given to the projector: `screen_to_heightfield`
   and `ground_height` still read only a game's own ground (ADR 0095), as
   before; #1681 asks whether a terrain should be the default ground. Three
-  spellings of `"terrain"` stay in kernel source as scoped
-  `package-names-check.py` exceptions, which #1680 removes.
+  spellings of `"terrain"` stayed in kernel source as scoped
+  `package-names-check.py` exceptions. They are gone: the pipeline label
+  with terrain's GPU half (#1740), and with #1680 the component's constant
+  (`flint_terrain::components::TERRAIN`), whose last readers, the CLI's
+  asset rows, are now any schema's `asset` fields of `kind = "files"`, and
+  the reference check's `terrain/` folder, which no loader searched.
 - **`terrain_v1` is procgen's `[with.terrain]` part, not terrain's
   `[with.procgen]`.** The generator is registered by
   `GeneratorRegistry::with_built_ins`, which every host asks; as terrain's
@@ -877,7 +890,10 @@ decision 4, whose status line now says so.
 - **Not done here.** `flint_scene::diagnose` still raises `second-player`
   by the component's name, and `flint_core::components` still holds
   `CHARACTER_CONTROLLER`: the kernel's scene pass carries the package's
-  rule, as it carries physics' `lone_collider` (filed as #1688).
+  rule, as it carries physics' `lone_collider` (filed as #1688; done
+  there: each rule is now its component's schema's own
+  `[component.<name>.scene]`, which the kernel's pass runs, and the names
+  are the packages' crates' `components` consts).
 - **Measured, before and after** (debug builds, `main` at `08afa839`): the
   walk template's playtest (walk, sprint, turn, strafe, two jumps, a step
   back) has the same report, perf aside, at 1/60, 1/30 and 1/144 s frames,
@@ -931,3 +947,33 @@ recommended: five `= false` lines in the template, and sizes as context.
   player and 18 for the CLI. Built with no device option, the player's tree
   is 298 crates with no package, 356 with the standard tier and 364 with
   all.
+
+## As built: the one exception ends (#1659)
+
+Decision 7's exception, flint-procgen → flint-wooze, is gone, and
+`EXCEPTIONS` in `scripts/package-deps-check.py` is empty.
+
+- **The field's half moved into living.** `WoozeDef::field`,
+  `LivingKnob::in_sample` and `wooze_knobs_of` are flint-living's
+  (`field.rs`: the `WoozeTable` and `SampleKnob` traits, so a call site
+  reads as it did with the trait in scope), and procgen's `living` feature
+  and its optional flint-wooze are gone. `cargo tree -p flint-procgen -e
+  normal --all-features` holds neither flint-wooze nor flint-living.
+- **What procgen's readers asked the field, they now take.** The preset
+  fill (`apply_preset_file`, `settle_scene`) and a preset's and species'
+  `problems` take a `&dyn FieldRules` (built-in names, a clock knob's
+  range). flint-living's `WoozeRules` answers from flint-wooze, and
+  procgen's `NoField` is what a build without the feature said before.
+  Every caller that needs the field was already living's: its player and
+  viewer settle steps register `flint_living::settle_scene`, and `flint
+  check`'s table check calls its `apply_preset_file` and
+  `WoozeTable::check`. So the issue's "register on a procgen point" needed
+  no new point: the points were living's already. `WoozeDef::check` is
+  `check_with(schemas, field_issues)`, the schema's half over what the
+  field said.
+- **The same diagnostics.** The tests that read the field moved with it
+  (flint-living's `field::tests`, 19 of them, their words unchanged);
+  procgen keeps the file and schema tests and its no-field ones, which now
+  run in every build.
+- **The self-test** plants the old edge (failing with no exception, passing
+  under one) and an exception for the two exception cases: 22 cases.

@@ -1,31 +1,27 @@
 //! Entity extraction helpers for `update_from_world()`.
 //!
 //! Each method examines one entity type and pushes draw calls into the
-//! appropriate draw-list on `SceneRenderer`.
+//! appropriate draw-list on `SceneRenderer`. An entity a render feature
+//! draws itself (the sprite package's, #1665) is the feature's
+//! (`RenderFeature::entity`); its billboards come back through
+//! [`push_billboard`].
 
 use super::helpers::{
     extract_bounds_info, mat4_inv_transpose, parse_blend_mode, MaterialOverride, BLEND_MODES,
 };
-use super::{
-    draw_list::echo_order, hash_parts, transform_aabb, Blend, CachedBoneBind, Draw, DrawItem,
-    EchoDrawCall, Layer, SceneRenderer, SkinnedDrawCall, SHADOW_BONE_KEY, SKINNED_DRAW_KEY,
-};
+use super::{hash_parts, transform_aabb, Blend, Draw, DrawItem, SceneRenderer};
 use crate::billboard_pipeline::{BillboardDrawCall, BillboardUniforms, SpriteInstance};
-use crate::bitmap_font::{
-    anchor_origin, apply_fill, FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES, TEXT_ALIGNS,
-};
+use crate::bounds_shapes::{bounds_shape_mesh, BOUNDS_SHAPES};
 use crate::gpu_counts::CountedDevice;
 use crate::pipeline::{BlendMode, MaterialUniforms, TransformUniforms};
 use crate::primitives::{
     create_box_mesh, create_wireframe_box_mesh, generate_normal_arrows,
     triangles_to_wireframe_indices, Mesh,
 };
-use crate::sprite2d_pipeline::Sprite2dInstanceGpu;
 use crate::texture_cache::TextureCache;
 use flint_core::components as comp;
 use flint_core::EntityId;
-use flint_ecs::{ComponentView, FlintWorld};
-use std::sync::Arc;
+use flint_ecs::FlintWorld;
 
 impl SceneRenderer {
     /// The colour that replaces a model entity's base colour, from its
@@ -160,6 +156,22 @@ impl SceneRenderer {
             .filter(|d| *d > 0.0)
     }
 
+    /// The band an entity's model dithers away over (#1892): `lod.fade`
+    /// metres up to its `lod.draw_distance` (its own, or else its parent's,
+    /// as the draw distance is read). `None` without both.
+    pub(super) fn ecs_lod_fade(
+        world: &FlintWorld,
+        entity_id: EntityId,
+        draw_distance: Option<f32>,
+    ) -> Option<[f32; 2]> {
+        let to = draw_distance?;
+        let read = |id: EntityId| world.view(id, "lod").opt_f32("fade");
+        let fade = read(entity_id)
+            .or_else(|| world.get_parent(entity_id).and_then(read))
+            .filter(|f| *f > 0.0)?;
+        Some([(to - fade).max(0.0), to])
+    }
+
     /// A model draw's level of detail: the mesh's band (its reference box,
     /// or else its own bounds, in world space) with the entity's draw
     /// distance folded in. `None` when neither limits it.
@@ -231,365 +243,99 @@ impl SceneRenderer {
         found
     }
 
-    /// Extract a skinned (skeletal) entity into draw calls.
-    /// Returns `true` if skinned meshes were found (caller should `continue`).
-    pub(super) fn extract_skinned_entity(
-        &mut self,
-        device: &wgpu::Device,
+    /// One sub-mesh's material as a model draw reads it (#1744): the
+    /// import's `material` under `entity`'s `material` component and
+    /// `material_overrides`, its textures from `tex_cache`. What a render
+    /// feature that draws a model builds its draws from
+    /// (`PrepareCx::model_material`): rig's skinned meshes add their part
+    /// tints and soft edges to it.
+    pub(crate) fn model_material(
         tex_cache: &TextureCache,
         world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        asset_name: &str,
-        model_matrix: [[f32; 4]; 4],
-        need_overlay: bool,
-    ) -> bool {
-        let skinned_meshes = match self.mesh_cache.get_skinned(asset_name) {
-            Some(meshes) => meshes,
-            None => return false,
-        };
+        entity_id: EntityId,
+        material: &flint_import::ImportedMaterial,
+    ) -> crate::feature::mesh::ModelMaterial {
+        let (_, _, has_bc) = Self::resolve_texture(
+            tex_cache,
+            material.base_color_texture.as_deref(),
+            &tex_cache.default_white,
+        );
+        let (_, _, has_nm) = Self::resolve_texture(
+            tex_cache,
+            material.normal_texture.as_deref(),
+            &tex_cache.default_normal,
+        );
+        let (_, _, has_mr) = Self::resolve_texture(
+            tex_cache,
+            material.metallic_roughness_texture.as_deref(),
+            &tex_cache.default_metallic_roughness,
+        );
+        let (_, _, has_em) = Self::resolve_texture(
+            tex_cache,
+            material.emissive_texture.as_deref(),
+            &tex_cache.default_white,
+        );
 
-        let inv_transpose = mat4_inv_transpose(&model_matrix);
-        let first_echo_draw = self.draws.layer(Layer::Echo).len();
-        // All of an entity's echoes read the transform of its first part, as
-        // every part's holds the same matrices.
-        let mut echo_transform: Option<Arc<wgpu::BindGroup>> = None;
-        // Debug views are for the geometry itself, and return an alpha of 1.
-        let echoes = match self.debug_state.mode {
-            crate::debug::DebugMode::Pbr => self.skinning.echoes.get(&entity_id),
-            _ => None,
-        };
-        let echoes_lighten = self.skinning.echo_lighten.contains(&entity_id);
-        // A soft silhouette (#582). Debug views are of the geometry, opaque.
-        let part_softness = match self.debug_state.mode {
-            crate::debug::DebugMode::Pbr => self.skinning.part_softness.get(&entity_id),
-            _ => None,
-        };
+        // Material color override (entity, then parent) — same contract as
+        // the static model path, so a scene can tint a skinned figure via
+        // `material.base_color_r/g/b` too.
+        let material_override =
+            Self::ecs_material_override(world, entity_id, &material.name, material.base_color[3]);
+        let base_color = material_override
+            .base_color
+            .or_else(|| Self::ecs_base_color_override(world, entity_id))
+            .unwrap_or(material.base_color);
 
-        for (mesh_index, gpu_mesh) in skinned_meshes.iter().enumerate() {
-            let transform_uniforms = TransformUniforms {
-                view_proj: [[0.0; 4]; 4],
-                model: model_matrix,
-                model_inv_transpose: inv_transpose,
-                camera_pos: [0.0; 3],
-                _pad: 0.0,
-            };
-
-            let (bc_view, _, has_bc) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.base_color_texture.as_deref(),
-                &tex_cache.default_white,
-            );
-            let (nm_view, _, has_nm) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.normal_texture.as_deref(),
-                &tex_cache.default_normal,
-            );
-            let (mr_view, _, has_mr) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.metallic_roughness_texture.as_deref(),
-                &tex_cache.default_metallic_roughness,
-            );
-            let (em_view, _, has_em) = Self::resolve_texture(
-                tex_cache,
-                gpu_mesh.material.emissive_texture.as_deref(),
-                &tex_cache.default_white,
-            );
-
-            // Material color override (entity, then parent) — same contract as
-            // the static model path, so a scene can tint a skinned figure via
-            // `material.base_color_r/g/b` too.
-            let material_override = Self::ecs_material_override(
-                world,
-                entity_id,
-                &gpu_mesh.material.name,
-                gpu_mesh.material.base_color[3],
-            );
-            let base_color = material_override
-                .base_color
-                .or_else(|| Self::ecs_base_color_override(world, entity_id))
-                .unwrap_or(gpu_mesh.material.base_color);
-
-            let mut material_uniforms = MaterialUniforms::from_pbr(
-                base_color,
-                gpu_mesh.material.metallic,
-                gpu_mesh.material.roughness,
-            );
-            material_uniforms.has_base_color_tex = if has_bc { 1 } else { 0 };
-            material_uniforms.has_normal_map = if has_nm { 1 } else { 0 };
-            material_uniforms.has_metallic_roughness_tex = if has_mr { 1 } else { 0 };
-            if gpu_mesh.material.use_vertex_color {
-                material_uniforms.use_vertex_color = 1;
-            }
-            material_uniforms.set_emission_overridden(
-                &gpu_mesh.material,
-                material_override.emissive,
-                material_override.emissive_strength,
-            );
-            material_uniforms.set_double_sided(&gpu_mesh.material);
-            material_uniforms.scale_emission(Self::ecs_emissive_scale(world, entity_id));
-            Self::apply_unlit(world, entity_id, &mut material_uniforms);
-            material_uniforms.glow_surface = Self::ecs_glow_surface(world, entity_id);
-            material_uniforms.vertex_tint = Self::ecs_vertex_tint(world, entity_id);
-            if let Some(tint) = self
-                .skinning
-                .part_tints
-                .get(&entity_id)
-                .and_then(|tints| tints.get(mesh_index))
-            {
-                for (out, by) in material_uniforms.vertex_tint.iter_mut().zip(tint) {
-                    *out *= by;
-                }
-            }
-            material_uniforms.has_emissive_tex = if has_em { 1 } else { 0 };
-            if let Some(softness) = part_softness
-                .and_then(|parts| parts.get(mesh_index))
-                .filter(|softness| **softness > 0.0)
-            {
-                material_uniforms.set_edge_softness(*softness);
-            }
-
-            // Cached like a static model's binds (`cached_binds`), keyed
-            // the same way: uniforms plus texture identity.
-            let material_key = hash_parts(&[
-                bytemuck::bytes_of(&material_uniforms),
-                gpu_mesh
-                    .material
-                    .base_color_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .normal_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .metallic_roughness_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-                gpu_mesh
-                    .material
-                    .emissive_texture
-                    .as_deref()
-                    .unwrap_or("")
-                    .as_bytes(),
-            ]);
-            let key = (entity_id, SKINNED_DRAW_KEY | mesh_index as u32);
-            let binds = Self::cached_binds(
-                &mut self.draw_bind_cache,
-                self.extract_frame,
-                device,
-                &self.layouts,
-                key,
-                &transform_uniforms,
-                &material_uniforms,
-                material_key,
-                bc_view,
-                nm_view,
-                mr_view,
-                em_view,
-            );
-            let transform = binds.transform.clone();
-            let transform_bind_group = binds.transform_bind_group.clone();
-            let material_buffer = binds.material_buffer.clone();
-            let material_bind_group = binds.material_bind_group.clone();
-
-            // One draw per echo per part, in the part's own colours (tint and
-            // all) at the echo's opacity. No more buffers than the opacities
-            // and colours in use: a material is shared by its content.
-            for (echo, copy) in echoes.into_iter().flatten().enumerate() {
-                if copy.opacity <= 0.0 {
-                    continue;
-                }
-                let mut uniforms = material_uniforms;
-                uniforms.opacity = copy.opacity;
-                let echo_key =
-                    hash_parts(&[&material_key.to_le_bytes(), &copy.opacity.to_le_bytes()]);
-                let (buffer, bind_group) = Self::shared_material(
-                    &mut self.draw_bind_cache,
-                    self.extract_frame,
-                    device,
-                    &self.layouts,
-                    &uniforms,
-                    echo_key,
-                    bc_view,
-                    nm_view,
-                    mr_view,
-                    em_view,
-                );
-                let blend = if echoes_lighten {
-                    Blend::Lighten
-                } else {
-                    Blend::Alpha
-                };
-                let draw = EchoDrawCall {
-                    vertex_buffer: gpu_mesh.vertex_buffer.clone(),
-                    index_buffer: gpu_mesh.index_buffer.clone(),
-                    index_count: gpu_mesh.index_count,
-                    transform_bind_group: echo_transform
-                        .get_or_insert_with(|| transform_bind_group.clone())
-                        .clone(),
-                    material_buffer: buffer,
-                    material_bind_group: bind_group,
-                    bone_bind_group: copy.bind_group.clone(),
-                    origin: [model_matrix[3][0], model_matrix[3][1], model_matrix[3][2]],
-                    echo,
-                    sort_depth: 0.0,
-                };
-                // An echo casts nothing: the shadow is the prop's own
-                self.draws.push(DrawItem::new(
-                    Some(entity_id),
-                    blend,
-                    false,
-                    Draw::Echo(draw),
-                ));
-            }
-
-            let entity_bones = self.skinning.bone_buffers.get(&entity_id);
-            let from_entity = entity_bones.is_some();
-            let bone_layout = &self
-                .pipelines
-                .skinned
-                .as_ref()
-                .unwrap()
-                .bone_bind_group_layout;
-            let stale = self
-                .skinning
-                .bone_binds
-                .get(&key)
-                .is_none_or(|b| b.from_entity != from_entity);
-            if stale {
-                let bind_group = Self::create_bone_bind(
-                    device,
-                    bone_layout,
-                    entity_bones.unwrap_or(&gpu_mesh.bone_buffer),
-                );
-                self.skinning.bone_binds.insert(
-                    key,
-                    CachedBoneBind {
-                        from_entity,
-                        bind_group: Arc::new(bind_group),
-                        touched: 0,
-                    },
-                );
-            }
-            let bone = self.skinning.bone_binds.get_mut(&key).unwrap();
-            bone.touched = self.extract_frame;
-            let bone_bind_group = bone.bind_group.clone();
-
-            // Most draws' shadows follow the bones they're drawn with.
-            let shadow_bone_bind_group = match self.skinning.shadow_bone_buffers.get(&entity_id) {
-                None => bone_bind_group.clone(),
-                Some(bones) => {
-                    let shadow_key = (entity_id, key.1 | SHADOW_BONE_KEY);
-                    let shadow = self
-                        .skinning
-                        .bone_binds
-                        .entry(shadow_key)
-                        .or_insert_with(|| {
-                            let layout = &self
-                                .pipelines
-                                .skinned
-                                .as_ref()
-                                .unwrap()
-                                .bone_bind_group_layout;
-                            CachedBoneBind {
-                                from_entity: true,
-                                bind_group: Arc::new(Self::create_bone_bind(device, layout, bones)),
-                                touched: 0,
-                            }
-                        });
-                    shadow.touched = self.extract_frame;
-                    shadow.bind_group.clone()
-                }
-            };
-
-            // Check transparency from glTF material and ECS material component
-            let gltf_alpha = gpu_mesh.material.base_color[3];
-            let ecs_material = world.view(entity_id, comp::MATERIAL);
-            let ecs_opacity = ecs_material.f32("opacity", 1.0);
-            let blend_mode =
-                parse_blend_mode(ecs_material.choice("blend_mode", BLEND_MODES, "alpha"));
-            material_uniforms.opacity = ecs_opacity;
-            material_uniforms.texture_scale = ecs_material.f32("texture_scale", 1.0);
-
-            let see_through = ecs_opacity < 1.0
-                || gltf_alpha < 1.0
-                || base_color[3] < 1.0
-                || blend_mode != BlendMode::Alpha
-                || gpu_mesh.material.alpha_mode == flint_import::AlphaMode::Blend;
-            // A soft edge (#582) draws translucent too, but stops the light whole.
-            let soft_edge_only = !see_through && material_uniforms.edge_softness() > 0.0;
-            let is_transparent = see_through || soft_edge_only;
-
-            // Wireframe edges for debug modes: unique edges of the triangle
-            // list, indexed into the same skinned vertex buffer so the lines
-            // are posed by the bone matrices exactly like the surface.
-            let (wire_index_buffer, wire_index_count) = if need_overlay {
-                let wire_indices = triangles_to_wireframe_indices(&gpu_mesh.triangle_indices());
-                if wire_indices.is_empty() {
-                    (None, 0)
-                } else {
-                    let buf =
-                        device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                            label: Some("Skinned Wireframe Index Buffer"),
-                            contents: bytemuck::cast_slice(&wire_indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                    (Some(buf), wire_indices.len() as u32)
-                }
-            } else {
-                (None, 0)
-            };
-
-            let skinned_draw = SkinnedDrawCall {
-                vertex_buffer: gpu_mesh.vertex_buffer.clone(),
-                index_buffer: gpu_mesh.index_buffer.clone(),
-                index_count: gpu_mesh.index_count,
-                transform,
-                transform_bind_group,
-                material_buffer,
-                material_bind_group,
-                bone_bind_group,
-                shadow_bone_bind_group,
-                wire_index_buffer,
-                wire_index_count,
-                model: model_matrix,
-                model_inv_transpose: inv_transpose,
-                sort_depth: 0.0,
-                world_aabb: {
-                    let bones = self
-                        .skinning
-                        .bone_matrices
-                        .get(&entity_id)
-                        .or_else(|| self.skinning.asset_bone_matrices.get(asset_name))
-                        .map_or(&[][..], Vec::as_slice);
-                    let (lo, hi) = super::posed_aabb(bones, gpu_mesh.aabb_min, gpu_mesh.aabb_max);
-                    Some(transform_aabb(&model_matrix, lo, hi))
-                },
-                double_sided: gpu_mesh.material.double_sided,
-                soft_edge_only,
-            };
-            self.draws.push(DrawItem::new(
-                Some(entity_id),
-                Blend::of_mesh(is_transparent, blend_mode),
-                Self::ecs_casts_shadow(world, entity_id),
-                Draw::Skinned(skinned_draw),
-            ));
+        let mut material_uniforms =
+            MaterialUniforms::from_pbr(base_color, material.metallic, material.roughness);
+        material_uniforms.has_base_color_tex = if has_bc { 1 } else { 0 };
+        material_uniforms.has_normal_map = if has_nm { 1 } else { 0 };
+        material_uniforms.has_metallic_roughness_tex = if has_mr { 1 } else { 0 };
+        if material.use_vertex_color {
+            material_uniforms.use_vertex_color = 1;
         }
+        material_uniforms.set_emission_overridden(
+            material,
+            material_override.emissive,
+            material_override.emissive_strength,
+        );
+        material_uniforms.set_double_sided(material);
+        material_uniforms.scale_emission(Self::ecs_emissive_scale(world, entity_id));
+        Self::apply_unlit(world, entity_id, &mut material_uniforms);
+        material_uniforms.glow_surface = Self::ecs_glow_surface(world, entity_id);
+        material_uniforms.vertex_tint = Self::ecs_vertex_tint(world, entity_id);
+        material_uniforms.has_emissive_tex = if has_em { 1 } else { 0 };
 
-        // They came a part at a time: a whole echo at a time, in its order,
-        // is what keeps overlapping copies from flickering.
-        self.draws.layer_mut(Layer::Echo)[first_echo_draw..].sort_by_key(echo_order);
-
-        true
+        // Check transparency from glTF material and ECS material component
+        let gltf_alpha = material.base_color[3];
+        let ecs_material = world.view(entity_id, comp::MATERIAL);
+        let ecs_opacity = ecs_material.f32("opacity", 1.0);
+        let blend_mode = parse_blend_mode(ecs_material.choice("blend_mode", BLEND_MODES, "alpha"));
+        let see_through = ecs_opacity < 1.0
+            || gltf_alpha < 1.0
+            || base_color[3] < 1.0
+            || blend_mode != BlendMode::Alpha
+            || material.alpha_mode == flint_import::AlphaMode::Blend;
+        crate::feature::mesh::ModelMaterial {
+            uniforms: material_uniforms,
+            base_color,
+            see_through,
+            casts_shadow: Self::ecs_casts_shadow(world, entity_id),
+            blend_mode,
+            textures: [
+                material.base_color_texture.clone(),
+                material.normal_texture.clone(),
+                material.metallic_roughness_texture.clone(),
+                material.emissive_texture.clone(),
+            ],
+        }
     }
 
     /// Extract a standard (non-skinned) model entity into draw calls.
     /// Returns `true` if meshes were found (caller should `continue`).
+    /// With `made` (what the entity is made from this frame), what it
+    /// pushes is kept for the next frame (#1831, `kept_draws.rs`).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn extract_model_entity(
         &mut self,
         device: &wgpu::Device,
@@ -601,14 +347,17 @@ impl SceneRenderer {
         need_overlay: bool,
         need_normals: bool,
         arrow_length: f32,
+        made: Option<super::kept_draws::Made>,
     ) -> bool {
         let gpu_meshes = match self.mesh_cache.get(asset_name) {
             Some(meshes) => meshes,
             None => return false,
         };
+        let mut kept = made.map(|_| Vec::with_capacity(gpu_meshes.len()));
 
         let inv_transpose = mat4_inv_transpose(&model_matrix);
         let entity_draw_distance = Self::ecs_draw_distance(world, entity_id);
+        let entity_fade = Self::ecs_lod_fade(world, entity_id, entity_draw_distance);
 
         for (mesh_index, gpu_mesh) in gpu_meshes.iter().enumerate() {
             let transform_uniforms = TransformUniforms {
@@ -747,6 +496,7 @@ impl SceneRenderer {
             );
             let casts_shadow = Self::ecs_casts_shadow(world, entity_id);
             draw.double_sided = gpu_mesh.material.double_sided;
+            draw.fade = entity_fade;
             draw.world_aabb = Some(transform_aabb(
                 &model_matrix,
                 gpu_mesh.aabb_min,
@@ -759,9 +509,19 @@ impl SceneRenderer {
                 draw.world_aabb,
             );
 
+            let blend = Blend::of_mesh(is_transparent, blend_mode);
+            if let Some(kept) = &mut kept {
+                kept.push(super::kept_draws::KeptItem {
+                    blend,
+                    casts_shadow,
+                    bind_key: (entity_id, mesh_index as u32),
+                    material_key,
+                    draw: draw.clone(),
+                });
+            }
             self.draws.push(DrawItem::new(
                 Some(entity_id),
-                Blend::of_mesh(is_transparent, blend_mode),
+                blend,
                 casts_shadow,
                 Draw::Static(draw),
             ));
@@ -830,384 +590,17 @@ impl SceneRenderer {
             }
         }
 
-        true
-    }
-
-    /// Extract a sprite entity (sprite2d or billboard) into draw calls.
-    pub(super) fn extract_sprite_entity(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        // Every field through the typed view (ADR 0115): a wrong type or an
-        // unknown mode reads as the default and is reported once
-        let visible = sprite.bool("visible", true);
-        let mode = sprite.choice("mode", SPRITE_MODES, "billboard");
-
-        if visible && mode == "sprite2d" {
-            // ── Sprite2D path: collect for batched instanced rendering ──
-            self.extract_sprite2d(
-                tex_cache,
-                world,
+        if let (Some(made), Some(items)) = (made, kept) {
+            self.kept_draws.keep(
                 entity_id,
-                sprite,
-                world_pos,
-                sprite2d_collected,
+                made,
+                asset_name,
+                model_matrix,
+                items,
+                self.extract_frame,
+                &mut self.draw_bind_cache,
             );
-        } else if visible {
-            // ── Billboard path: existing per-entity rendering ──
-            self.extract_billboard(device, tex_cache, entity_id, sprite, world_pos);
         }
-    }
-
-    /// Sprite2D extraction — collect instances for batched rendering.
-    fn extract_sprite2d(
-        &mut self,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        let tex_name = sprite.str("texture", "");
-        let width = sprite.f32("width", 1.0);
-        let height = sprite.f32("height", 1.0);
-        let anchor_y = sprite.f32("anchor_y", 0.0);
-        let layer = sprite.i64("layer", 0) as i32;
-        let flip_x = sprite.bool("flip_x", false);
-        let flip_y = sprite.bool("flip_y", false);
-        let tint = sprite.vec4("tint", [1.0, 1.0, 1.0, 1.0]);
-        // [x, y, w, h] in pixels
-        let source_rect = sprite.vec4("source_rect", [0.0, 0.0, 0.0, 0.0]);
-
-        // Convert source_rect to UV coordinates
-        let uv_rect = if source_rect[2] > 0.0 && source_rect[3] > 0.0 {
-            // Get texture dimensions for pixel → UV conversion
-            let (tw, th) = tex_cache.get_dimensions(tex_name).unwrap_or((1, 1));
-            let tw = tw as f32;
-            let th = th as f32;
-            [
-                source_rect[0] / tw,
-                source_rect[1] / th,
-                (source_rect[0] + source_rect[2]) / tw,
-                (source_rect[1] + source_rect[3]) / th,
-            ]
-        } else {
-            // Full texture
-            [0.0, 0.0, 1.0, 1.0]
-        };
-
-        // ── Screen anchor vs parallax position ──
-        let sa = world.view(entity_id, comp::SCREEN_ANCHOR);
-        let parallax = world.view(entity_id, comp::PARALLAX);
-        let (adjusted_x, adjusted_y, skip_tiling) = if sa.exists() {
-            let anchor_name = sa.choice("anchor", SCREEN_ANCHORS, "center");
-            let off_x = sa.f32("offset_x", 0.0);
-            let off_y = sa.f32("offset_y", 0.0);
-            let half_w = self.ortho_height * self.aspect_ratio * 0.5;
-            let half_h = self.ortho_height * 0.5;
-            let (ax, ay) = anchor_origin(anchor_name, half_w, half_h);
-            (
-                self.camera_offset[0] + ax + off_x,
-                self.camera_offset[1] + ay + off_y,
-                true,
-            )
-        } else {
-            let scroll_rate = parallax.f32("scroll_rate", 1.0);
-            (
-                world_pos[0] + self.camera_offset[0] * (1.0 - scroll_rate),
-                world_pos[1] + self.camera_offset[1] * (1.0 - scroll_rate),
-                false,
-            )
-        };
-
-        // ── ui_fill clipping ──
-        let (uv_rect, width, height, fill_x_off, fill_y_off) =
-            if let Some(fill) = Some(world.view(entity_id, comp::UI_FILL)).filter(|f| f.exists()) {
-                let value = fill.f32("value", 1.0);
-                // An unknown direction has always clipped nothing; a value
-                // that is no string fills left to right
-                let direction = match fill.raw("direction") {
-                    Some(v) if v.is_str() => {
-                        fill.opt_choice("direction", FILL_DIRECTIONS).unwrap_or("")
-                    }
-                    _ => fill.choice("direction", FILL_DIRECTIONS, "left_to_right"),
-                };
-                apply_fill(uv_rect, width, height, value, direction)
-            } else {
-                (uv_rect, width, height, 0.0, 0.0)
-            };
-
-        let final_x = adjusted_x + fill_x_off;
-        let final_y = adjusted_y + fill_y_off;
-
-        // ── Parallax tiling (skipped for screen-anchored sprites) ──
-        if !skip_tiling {
-            let repeat_x = parallax.bool("repeat_x", false);
-            let repeat_y = parallax.bool("repeat_y", false);
-
-            if repeat_x || repeat_y {
-                let viewport_h = self.ortho_height;
-                let viewport_w = viewport_h * self.aspect_ratio;
-                let cam_x = self.camera_offset[0];
-                let cam_y = self.camera_offset[1];
-
-                let (start_tx, end_tx) = if repeat_x && width > 0.0 {
-                    let left = cam_x - viewport_w * 0.5;
-                    let right = cam_x + viewport_w * 0.5;
-                    let start = ((left - final_x) / width).floor() as i32 - 1;
-                    let end = ((right - final_x) / width).ceil() as i32 + 1;
-                    (start, end)
-                } else {
-                    (0, 1)
-                };
-                let (start_ty, end_ty) = if repeat_y && height > 0.0 {
-                    let bottom = cam_y - viewport_h * 0.5;
-                    let top = cam_y + viewport_h * 0.5;
-                    let start = ((bottom - final_y) / height).floor() as i32 - 1;
-                    let end = ((top - final_y) / height).ceil() as i32 + 1;
-                    (start, end)
-                } else {
-                    (0, 1)
-                };
-
-                for ty in start_ty..end_ty {
-                    for tx in start_tx..end_tx {
-                        let tile_x = final_x + tx as f32 * width;
-                        let tile_y = final_y + ty as f32 * height;
-                        let instance = Sprite2dInstanceGpu {
-                            pos_layer: [tile_x, tile_y, 0.5, layer as f32 * 0.01],
-                            size: [width, height, anchor_y, 0.0],
-                            uv_rect,
-                            tint,
-                            flags: [
-                                if flip_x { 1.0 } else { 0.0 },
-                                if flip_y { 1.0 } else { 0.0 },
-                                0.0,
-                                0.0,
-                            ],
-                        };
-                        sprite2d_collected.push((tex_name.to_string(), layer, instance));
-                    }
-                }
-                return; // tiled sprites already emitted
-            }
-        }
-
-        // Single sprite instance
-        let instance = Sprite2dInstanceGpu {
-            pos_layer: [final_x, final_y, 0.5, layer as f32 * 0.01],
-            size: [width, height, anchor_y, 0.0],
-            uv_rect,
-            tint,
-            flags: [
-                if flip_x { 1.0 } else { 0.0 },
-                if flip_y { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
-            ],
-        };
-        sprite2d_collected.push((tex_name.to_string(), layer, instance));
-
-        // ── ui_text: expand text to glyph sprite instances ──
-        let ui_text = world.view(entity_id, comp::UI_TEXT);
-        if ui_text.exists() {
-            let font_path_str = ui_text.str("font", "");
-            let text = ui_text.str("text", "");
-            let text_size = ui_text.f32("size", 1.0);
-            let text_color = ui_text.vec4("color", [1.0, 1.0, 1.0, 1.0]);
-            let align = ui_text.choice("align", TEXT_ALIGNS, "left");
-
-            if !font_path_str.is_empty() && !text.is_empty() {
-                // Fonts load and upload with the scene's textures
-                // (`SceneRenderer::load_ui_font`); one that didn't draws nothing.
-                if let Some(font) = self.ui_font(tex_cache, font_path_str) {
-                    let glyphs = font
-                        .layout_text(text, final_x, final_y, text_size, text_color, layer, align);
-                    sprite2d_collected.extend(glyphs);
-                }
-            }
-        }
-    }
-
-    /// Billboard sprite extraction — create per-entity draw call.
-    fn extract_billboard(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        entity_id: flint_core::EntityId,
-        sprite: &ComponentView<'_>,
-        world_pos: [f32; 3],
-    ) {
-        let bp = match &self.pipelines.billboard {
-            Some(bp) => bp,
-            None => return,
-        };
-
-        let tex_name = sprite.str("texture", "");
-        let width = sprite.f32("width", 1.0);
-        let height = sprite.f32("height", 1.0);
-        let frame = sprite.i64("frame", 0) as u32;
-        let frames_x = sprite.i64("frames_x", 1) as u32;
-        let frames_y = sprite.i64("frames_y", 1) as u32;
-        let anchor_y = sprite.f32("anchor_y", 0.0);
-        let fullbright = sprite.bool("fullbright", true);
-
-        let sprite_instance = SpriteInstance {
-            world_pos,
-            width,
-            height,
-            frame,
-            frames_x,
-            frames_y,
-            anchor_y,
-            fullbright: if fullbright { 1 } else { 0 },
-            selection_highlight: 0,
-            _pad1: 0.0,
-        };
-
-        let world_aabb = crate::billboard_pipeline::sprite_bounds(&sprite_instance);
-
-        // Billboard uniforms will be filled during render (need camera)
-        let billboard_uniforms = BillboardUniforms {
-            view_proj: [[0.0; 4]; 4],
-            camera_right: [1.0, 0.0, 0.0],
-            _pad0: 0.0,
-            camera_up: [0.0, 1.0, 0.0],
-            _pad1: 0.0,
-        };
-
-        let billboard_buffer =
-            device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                label: Some("Billboard Uniform Buffer"),
-                contents: bytemuck::cast_slice(&[billboard_uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-
-        let sprite_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-            label: Some("Sprite Instance Buffer"),
-            contents: bytemuck::cast_slice(&[sprite_instance]),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-
-        let billboard_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout: &bp.billboard_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: billboard_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sprite_buffer.as_entire_binding(),
-                },
-            ],
-            label: Some("Billboard Bind Group"),
-        });
-
-        // Resolve sprite texture
-        let (tex_view, tex_sampler, _has_tex) = Self::resolve_texture(
-            tex_cache,
-            if tex_name.is_empty() {
-                None
-            } else {
-                Some(tex_name)
-            },
-            &tex_cache.default_white,
-        );
-
-        let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-            layout: &bp.texture_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(tex_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(tex_sampler),
-                },
-            ],
-            label: Some("Billboard Texture Bind Group"),
-        });
-
-        // Opaque: its alpha only cuts it out, and it writes depth
-        self.draws.push(DrawItem::new(
-            Some(entity_id),
-            Blend::Opaque,
-            false,
-            Draw::Billboard(BillboardDrawCall {
-                billboard_buffer,
-                sprite_buffer,
-                billboard_bind_group,
-                texture_bind_group,
-                world_aabb,
-            }),
-        ));
-    }
-
-    /// Extract a standalone `ui_text` entity (without a sprite component).
-    /// Returns `true` if the entity was processed (caller should `continue`).
-    pub(super) fn extract_ui_text_entity(
-        &mut self,
-        tex_cache: &TextureCache,
-        world: &FlintWorld,
-        entity_id: flint_core::EntityId,
-        world_pos: [f32; 3],
-        sprite2d_collected: &mut Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) -> bool {
-        if world.get_component(entity_id, comp::SPRITE).is_some() {
-            return false;
-        }
-
-        // Through the typed view (ADR 0115): a wrong type or an unknown
-        // `align` reads as the default and is reported once
-        let ui_text = world.view(entity_id, comp::UI_TEXT);
-        if !ui_text.exists() {
-            return false;
-        }
-
-        let font_path_str = ui_text.str("font", "");
-        let text = ui_text.str("text", "");
-
-        if font_path_str.is_empty() || text.is_empty() {
-            return false;
-        }
-
-        let text_size = ui_text.f32("size", 1.0);
-        let text_color = ui_text.vec4("color", [1.0, 1.0, 1.0, 1.0]);
-        let align = ui_text.choice("align", TEXT_ALIGNS, "left");
-        let layer = ui_text.i64("layer", 0) as i32;
-
-        // Compute position from screen_anchor or world pos
-        let sa = world.view(entity_id, comp::SCREEN_ANCHOR);
-        let (text_x, text_y) = if sa.exists() {
-            let anchor_name = sa.choice("anchor", SCREEN_ANCHORS, "center");
-            let off_x = sa.f32("offset_x", 0.0);
-            let off_y = sa.f32("offset_y", 0.0);
-            let half_w = self.ortho_height * self.aspect_ratio * 0.5;
-            let half_h = self.ortho_height * 0.5;
-            let (ax, ay) = anchor_origin(anchor_name, half_w, half_h);
-            (
-                self.camera_offset[0] + ax + off_x,
-                self.camera_offset[1] + ay + off_y,
-            )
-        } else {
-            (world_pos[0], world_pos[1])
-        };
-
-        if let Some(font) = self.ui_font(tex_cache, font_path_str) {
-            let glyphs =
-                font.layout_text(text, text_x, text_y, text_size, text_color, layer, align);
-            sprite2d_collected.extend(glyphs);
-        }
-
         true
     }
 
@@ -1227,23 +620,42 @@ impl SceneRenderer {
         // The entity's `bounds` box (the caller draws only entities that
         // have one); a `min` or `max` that isn't three numbers is a unit box
         // about the origin, which the archetype no longer sizes (#751)
-        let (size, bounds_center) = extract_bounds_info(&world.view(entity_id, comp::BOUNDS))
-            .unwrap_or(([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]));
+        let bounds = world.view(entity_id, comp::BOUNDS);
+        let (size, bounds_center) =
+            extract_bounds_info(&bounds).unwrap_or(([1.0, 1.0, 1.0], [0.0, 0.0, 0.0]));
+        // `bounds.shape` (#1771): the box, or the sphere, capsule or
+        // cylinder that fills it. An unknown one is reported once and is
+        // the box.
+        let shape = bounds.choice("shape", BOUNDS_SHAPES, "box");
+        let shape_index = BOUNDS_SHAPES.iter().position(|s| *s == shape).unwrap_or(0) as u8;
 
-        // The box geometry is uploaded once per distinct size/colour/wireframe
-        // and shared; the CPU-side mesh is only built for the debug overlays.
+        // The geometry is uploaded once per distinct shape/size/colour/
+        // wireframe and shared; the CPU-side mesh is only built for the debug
+        // overlays.
         let build_mesh = || {
-            if visual.wireframe {
+            if let Some(round) = bounds_shape_mesh(shape, size, visual.color, visual.wireframe) {
+                round
+            } else if visual.wireframe {
                 create_wireframe_box_mesh(size[0], size[1], size[2], visual.color)
             } else {
                 create_box_mesh(size[0], size[1], size[2], visual.color)
             }
         };
-        let mesh_key = hash_parts(&[
-            bytemuck::bytes_of(&size),
-            bytemuck::bytes_of(&visual.color),
-            &[visual.wireframe as u8],
-        ]);
+        // A box hashes as it did before shapes, so its key is unchanged
+        let mesh_key = if shape_index == 0 {
+            hash_parts(&[
+                bytemuck::bytes_of(&size),
+                bytemuck::bytes_of(&visual.color),
+                &[visual.wireframe as u8],
+            ])
+        } else {
+            hash_parts(&[
+                bytemuck::bytes_of(&size),
+                bytemuck::bytes_of(&visual.color),
+                &[visual.wireframe as u8],
+                &[shape_index],
+            ])
+        };
         let (box_vb, box_ib, box_index_count) = {
             let cached =
                 Self::cached_box_mesh(&mut self.box_mesh_cache, device, mesh_key, build_mesh);
@@ -1559,94 +971,110 @@ impl SceneRenderer {
             }
         }
     }
+}
 
-    /// Sort collected sprite2d instances and batch them by texture for instanced rendering.
-    pub(super) fn batch_sprite2d_instances(
-        &mut self,
-        device: &wgpu::Device,
-        tex_cache: &TextureCache,
-        mut collected: Vec<(String, i32, Sprite2dInstanceGpu)>,
-    ) {
-        if collected.is_empty() {
-            return;
-        }
+/// Push the billboard a feature asks for (#1665, `EntityCx::billboard`): the
+/// core's `Billboard` kind, cut out at half alpha and written to depth,
+/// which the style mask, the veil and the selection outline draw as their
+/// own. What the renderer drew for a `sprite` in billboard mode before the
+/// sprite package took the component.
+pub(super) fn push_billboard(
+    draws: &mut super::DrawList,
+    bp: &crate::billboard_pipeline::BillboardPipeline,
+    device: &wgpu::Device,
+    tex_cache: &TextureCache,
+    b: &crate::feature::Billboard<'_>,
+) {
+    let sprite_instance = SpriteInstance {
+        world_pos: b.position,
+        width: b.width,
+        height: b.height,
+        frame: b.frame,
+        frames_x: b.frames_x,
+        frames_y: b.frames_y,
+        anchor_y: b.anchor_y,
+        fullbright: if b.fullbright { 1 } else { 0 },
+        selection_highlight: 0,
+        _pad1: 0.0,
+    };
 
-        let sp = match &self.pipelines.sprite2d {
-            Some(sp) => sp,
-            None => return,
-        };
+    let world_aabb = crate::billboard_pipeline::sprite_bounds(&sprite_instance);
 
-        // Sort by (layer, texture_name) for optimal batching
-        collected.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    // Billboard uniforms will be filled during render (need camera)
+    let billboard_uniforms = BillboardUniforms {
+        view_proj: [[0.0; 4]; 4],
+        camera_right: [1.0, 0.0, 0.0],
+        _pad0: 0.0,
+        camera_up: [0.0, 1.0, 0.0],
+        _pad1: 0.0,
+    };
 
-        // Group consecutive same-texture sprites into batches
-        let mut batch_start = 0;
-        while batch_start < collected.len() {
-            let batch_tex = &collected[batch_start].0;
-            let mut batch_end = batch_start + 1;
-            while batch_end < collected.len() && collected[batch_end].0 == *batch_tex {
-                batch_end += 1;
-            }
+    let billboard_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+        label: Some("Billboard Uniform Buffer"),
+        contents: bytemuck::cast_slice(&[billboard_uniforms]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
 
-            let instances: Vec<Sprite2dInstanceGpu> = collected[batch_start..batch_end]
-                .iter()
-                .map(|(_, _, inst)| *inst)
-                .collect();
+    let sprite_buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+        label: Some("Sprite Instance Buffer"),
+        contents: bytemuck::cast_slice(&[sprite_instance]),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
 
-            let instance_buffer =
-                device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Sprite2D Instance Buffer"),
-                    contents: bytemuck::cast_slice(&instances),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
+    let billboard_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        layout: &bp.billboard_bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: billboard_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: sprite_buffer.as_entire_binding(),
+            },
+        ],
+        label: Some("Billboard Bind Group"),
+    });
 
-            let instance_bind_group =
-                device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                    layout: &sp.instance_bind_group_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: instance_buffer.as_entire_binding(),
-                    }],
-                    label: Some("Sprite2D Instance Bind Group"),
-                });
+    // Resolve sprite texture
+    let (tex_view, tex_sampler, _has_tex) = SceneRenderer::resolve_texture(
+        tex_cache,
+        if b.texture.is_empty() {
+            None
+        } else {
+            Some(b.texture)
+        },
+        &tex_cache.default_white,
+    );
 
-            // Resolve texture
-            let (tex_view, tex_sampler, _) = Self::resolve_texture(
-                tex_cache,
-                if batch_tex.is_empty() {
-                    None
-                } else {
-                    Some(batch_tex.as_str())
-                },
-                &tex_cache.default_white,
-            );
+    let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        layout: &bp.texture_bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(tex_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(tex_sampler),
+            },
+        ],
+        label: Some("Billboard Texture Bind Group"),
+    });
 
-            let texture_bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
-                layout: &sp.texture_bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(tex_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(tex_sampler),
-                    },
-                ],
-                label: Some("Sprite2D Texture Bind Group"),
-            });
-
-            self.sprite2d_batches
-                .push(crate::sprite2d_pipeline::Sprite2dBatch {
-                    instance_buffer,
-                    instance_count: instances.len() as u32,
-                    texture_bind_group,
-                    instance_bind_group,
-                });
-
-            batch_start = batch_end;
-        }
-    }
+    // Opaque: its alpha only cuts it out, and it writes depth
+    draws.push(DrawItem::new(
+        Some(b.entity),
+        Blend::Opaque,
+        false,
+        Draw::Billboard(BillboardDrawCall {
+            billboard_buffer,
+            sprite_buffer,
+            billboard_bind_group,
+            texture_bind_group,
+            world_aabb,
+        }),
+    ));
 }
 
 #[cfg(test)]
@@ -1780,7 +1208,6 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // a test reads the checkout's schema files
     fn each_readers_choices_are_its_schemas_values() {
-        use crate::bitmap_font::{FILL_DIRECTIONS, SCREEN_ANCHORS, SPRITE_MODES, TEXT_ALIGNS};
         let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let values = |component: &str, field: &str| -> Vec<String> {
             let file = schemas.join(format!("components/{component}.toml"));
@@ -1794,11 +1221,8 @@ mod tests {
                 .collect()
         };
         for (component, field, reader) in [
-            (comp::SPRITE, "mode", SPRITE_MODES),
             (comp::MATERIAL, "blend_mode", BLEND_MODES),
-            (comp::SCREEN_ANCHOR, "anchor", SCREEN_ANCHORS),
-            (comp::UI_FILL, "direction", FILL_DIRECTIONS),
-            (comp::UI_TEXT, "align", TEXT_ALIGNS),
+            (comp::BOUNDS, "shape", BOUNDS_SHAPES),
         ] {
             assert_eq!(
                 values(component, field),

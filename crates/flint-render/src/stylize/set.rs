@@ -215,9 +215,86 @@ pub struct StyleSet {
     pub(super) pending_history: Vec<history::ImportedHistory>,
     /// What the styles said of the history handed to them.
     pub(super) history_notes: history::Notes,
+    /// The view drawing now's frames through the post chain (#277), handed
+    /// to styles as [`StyleFrame::frame`]. Each view of the frame counts
+    /// its own ([`swap_view`](Self::swap_view), #1913), so a style's history
+    /// follows on from the frame that view drew last.
+    pub(super) frame_serial: std::sync::atomic::AtomicU64,
+    /// Every run of the post chain, whichever view's:
+    /// [`StyleFrame::run`], what a slot ring reset each run keys on.
+    pub(super) runs: std::sync::atomic::AtomicU64,
+    /// Bumped by [`reset_history`](Self::reset_history), for every view at
+    /// once: [`StyleFrame::history_epoch`].
+    pub(super) history_epoch: u64,
+}
+
+/// What one style keeps for one view ([`StylePass::swap_view`]).
+type ViewState = Option<Box<dyn std::any::Any + Send>>;
+
+/// What the styles keep for one view of the frame (#1913, ADR 0120's
+/// panels): its frame count and each built style's own state from frame to
+/// frame ([`StylePass::swap_view`]). A view's `ViewSlot` holds one and
+/// trades it with the [`StyleSet`] around its draw, as it trades its
+/// targets; the default is a view that hasn't drawn yet.
+#[derive(Default)]
+pub struct ViewStyles {
+    frame_serial: u64,
+    /// By style: what the view holds of it, with the install it was
+    /// taken from, so a pass built again starts the view over.
+    passes: std::collections::HashMap<&'static str, (Style, ViewState)>,
 }
 
 impl StyleSet {
+    /// The number of the frame the view drawing now draws, counted on:
+    /// [`StyleFrame::frame`] and [`StyleFrame::run`].
+    pub(crate) fn next_frame(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (
+            self.frame_serial.fetch_add(1, Relaxed),
+            self.runs.fetch_add(1, Relaxed),
+        )
+    }
+
+    /// The number of the last frame the view drawing now drew.
+    pub(crate) fn last_frame(&self) -> u64 {
+        self.frame_serial
+            .load(std::sync::atomic::Ordering::Relaxed)
+            .wrapping_sub(1)
+    }
+
+    /// [`StyleFrame::history_epoch`].
+    pub(crate) fn history_epoch(&self) -> u64 {
+        self.history_epoch
+    }
+
+    /// Forget what every style remembers of earlier frames, in every view
+    /// (`SceneRenderer::reset_style_history`).
+    pub(crate) fn reset_history(&mut self) {
+        self.history_epoch = self.history_epoch.wrapping_add(1);
+    }
+
+    /// Trade what the styles keep for the view drawing now with `view`'s
+    /// (#1913): the frame count, and each built style's state from frame to
+    /// frame. Called around a view's draw, twice, so the frame's own view
+    /// gets its own back.
+    pub(crate) fn swap_view(&mut self, view: &mut ViewStyles) {
+        std::mem::swap(self.frame_serial.get_mut(), &mut view.frame_serial);
+        for (name, slot) in &mut self.slots {
+            let Some(pass) = slot.built.as_deref_mut() else {
+                continue;
+            };
+            let held = view
+                .passes
+                .entry(*name)
+                .or_insert_with(|| (slot.from.clone(), None));
+            if !held.0.same(&slot.from) {
+                *held = (slot.from.clone(), None);
+            }
+            pass.swap_view(&mut held.1);
+        }
+    }
+
+    /// The glyph atlases the built styles hold, bytes (#1091).
     /// The glyph atlases the built styles hold, bytes (#1091).
     pub fn glyph_atlas_bytes(&self) -> u64 {
         self.slots
@@ -814,7 +891,7 @@ impl StyleSet {
         if !config.enabled {
             return Vec::new();
         }
-        let mut on: Vec<(f32, (&StyleDescriptor, &dyn StylePass))> = styles
+        let mut on: Vec<((f32, f32), (&StyleDescriptor, &dyn StylePass))> = styles
             .styles()
             .iter()
             .enumerate()
@@ -827,11 +904,16 @@ impl StyleSet {
                     return None;
                 }
                 let pass = slot.built.as_deref()?;
-                Some((chain_order(i, s, config), (s.descriptor(), pass)))
+                let rank = styles.rank(i);
+                Some((
+                    (chain_order(rank, s, config), unordered_place(rank, s)),
+                    (s.descriptor(), pass),
+                ))
             })
             .collect();
-        // Stable: equal orders keep registration order
-        on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // Equal orders keep the places they'd have with none given
+        // ([`unordered_place`]), then registration order (stable)
+        on.sort_by(|a, b| by_chain_key(a.0, b.0));
         on.into_iter().map(|(_, style)| style).collect()
     }
 }
@@ -850,16 +932,39 @@ pub fn solo<'d, T: Copy>(
     }
 }
 
-/// Where the style at registry index `index` stands in its stage's chain
-/// (#299): its table's `order`, else the index itself, so a scene that
-/// orders nothing runs in registration order. Lower runs first.
-pub fn chain_order(index: usize, descriptor: &StyleDescriptor, config: &PostProcessConfig) -> f32 {
+/// Where a style of rank `rank` ([`StyleRegistry::rank`]: its registry
+/// index for a built-in) stands in its stage's chain (#299): its table's
+/// `order`, else its descriptor's `default_order`, else the rank itself,
+/// so a scene that orders nothing runs in registration order. Lower runs
+/// first.
+pub fn chain_order(rank: usize, descriptor: &StyleDescriptor, config: &PostProcessConfig) -> f32 {
     config
         .styles
         .order(descriptor.name)
-        .or(descriptor.default_order)
-        .unwrap_or(index as f32)
+        .unwrap_or_else(|| unordered_place(rank, descriptor))
 }
+
+/// Where a style runs when no table orders it: its descriptor's
+/// `default_order`, else its rank. Two styles a scene gives one `order`
+/// run in this order (#1973): a style a package brings registers after
+/// the kernel's, so by registration alone watercolor at `order = 2` would
+/// follow pencil at `order = 2`, where as a built-in it ran first. With it,
+/// a tie means what it did before the style left (ADR 0143 decision 4).
+pub fn unordered_place(rank: usize, descriptor: &StyleDescriptor) -> f32 {
+    descriptor.default_order.unwrap_or(rank as f32)
+}
+
+/// The chain's sort: by [`chain_order`], then [`unordered_place`], each
+/// key `(order, place)`. A stable sort keeps registration order past both.
+pub fn by_chain_key(a: (f32, f32), b: (f32, f32)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
+}
+
+/// Where game and user styles' ranks start ([`StyleRegistry::rank`]): the
+/// fifteen styles the kernel registered before Phase 4b (ADR 0143
+/// decision 4), whichever of them a game's packages still bring, so a
+/// game style's `order` means one thing in every build.
+pub const OPEN_RANK: usize = 15;
 
 /// Which view each style of a stage reads and writes: `Input` is what the
 /// stage starts from, `Ping(n)` the framework's two targets, `Final` the
@@ -930,23 +1035,6 @@ pub fn plan_textures(steps: &[(Slot, Slot)], owns_input: bool) -> usize {
     (owns_input && !steps.is_empty()) as usize + (0..2).filter(|n| used(Slot::Ping(*n))).count()
 }
 
-/// Ids of the views a style's input can be, for keying bind groups.
-pub(crate) mod input_id {
-    /// The scene's HDR buffer.
-    pub const HDR: u64 = 0;
-    /// The HDR stage's ping targets: `HDR_PING + n`.
-    pub const HDR_PING: u64 = 1;
-    /// What the composite writes when display styles follow it.
-    pub const DISPLAY_IN: u64 = 3;
-    /// The display stage's ping targets: `DISPLAY_PING + n`.
-    pub const DISPLAY_PING: u64 = 4;
-    /// FXAA's intermediate, when the display stage draws through it (#302).
-    pub const FXAA_IN: u64 = 6;
-}
-
-pub(super) const HDR_PINGS: [&str; 2] = ["style hdr ping 0", "style hdr ping 1"];
-pub(super) const DISPLAY_PINGS: [&str; 2] = ["style display ping 0", "style display ping 1"];
-
 /// A GPU-timer scope around one style: `(label, encoder, draw)`.
 pub(crate) type Scope<'s> = dyn FnMut(&'static str, &mut wgpu::CommandEncoder, &mut dyn FnMut(&mut wgpu::CommandEncoder))
     + 's;
@@ -974,9 +1062,10 @@ pub(crate) fn run_stage<'a>(
     scope: &mut Scope<'_>,
 ) -> Option<(Arc<StyleTexture>, u64)> {
     debug_assert_eq!(styles.len(), steps.len());
-    let (names, base) = match stage {
-        StyleStage::Hdr => (HDR_PINGS, input_id::HDR_PING),
-        StyleStage::Display => (DISPLAY_PINGS, input_id::DISPLAY_PING),
+    // The stage's ping-pong is the post chain's, borrowed (#1912)
+    let ping_of = |n: u8| match stage {
+        StyleStage::Hdr => crate::post_targets::StageTarget::HdrPing(n),
+        StyleStage::Display => crate::post_targets::StageTarget::DisplayPing(n),
     };
     let mut result = None;
     let pings: [Option<Arc<StyleTexture>>; 2] = std::array::from_fn(|n| {
@@ -984,7 +1073,15 @@ pub(crate) fn run_stage<'a>(
         steps
             .iter()
             .any(|(s, d)| *s == slot || *d == slot)
-            .then(|| frame.target(names[n], frame.format))
+            .then(|| {
+                frame.stage.get(
+                    frame.device,
+                    ping_of(n as u8),
+                    frame.format,
+                    frame.width,
+                    frame.height,
+                )
+            })
     });
     let ping = |n: u8| pings[n as usize].as_ref().expect("a ping the steps name");
     // A grid the ownership cut snaps to (#534), asked before any style of
@@ -1004,7 +1101,7 @@ pub(crate) fn run_stage<'a>(
             },
             Slot::Ping(n) => StyleInput {
                 view: &ping(n).view,
-                id: base + u64::from(n),
+                id: ping_of(n).id(),
             },
             Slot::Final => {
                 let to = to.as_ref().expect("planned with a final target");
@@ -1016,7 +1113,7 @@ pub(crate) fn run_stage<'a>(
         };
         let dst_view = match dst {
             Slot::Ping(n) => {
-                result = Some((ping(n).clone(), base + u64::from(n)));
+                result = Some((ping(n).clone(), ping_of(n).id()));
                 &ping(n).view
             }
             Slot::Final => {

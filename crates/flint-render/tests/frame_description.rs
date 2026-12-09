@@ -17,6 +17,17 @@ use flint_render::{
     SteppedPass, Vertex,
 };
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 64;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -84,7 +95,10 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            RendererConfig {
+                styles: Some(ascii_styles()),
+                ..Default::default()
+            },
         );
         let (vertices, indices) = square(1.0);
         renderer.load_procedural_mesh(
@@ -249,7 +263,8 @@ fn describe(gpu: &Gpu, renderer: &mut SceneRenderer, world: &FlintWorld) -> Fram
             .collect();
         let scopes: Vec<&str> = t.passes.iter().map(|p| p.label).collect();
         assert_eq!(timed, scopes, "described passes and GPU rows differ");
-        d.lay_gpu_times(&t);
+        let verdict = renderer.gpu_timestamps();
+        d.lay_gpu_times(&t, verdict);
     }
     d
 }
@@ -270,11 +285,11 @@ fn a_frame_is_described_pass_by_pass_and_draw_by_draw() {
             panic!("no {name} pass in {order:?}");
         })
     };
-    assert!(at("Grass") < at("Shadows") && at("Shadows") < at("Scene"));
+    assert!(at("Shadows") < at("Scene"));
     assert!(at("Scene") < at("SSAO") && at("SSAO") < at("Composite"));
-    let grass = d.pass("Grass").unwrap();
-    assert!(!grass.ran);
-    assert_eq!(grass.skipped.as_deref(), Some("no grass in the scene"));
+    // A renderer with no feature has no grass pass at all (#1742: the grass
+    // is the grass package's render feature, which says why it skipped)
+    assert!(d.pass("Grass").is_none(), "{order:?}");
     let volumetric = d.pass("Volumetric").unwrap();
     assert!(!volumetric.ran && volumetric.skipped.is_some());
     assert!(d.pass("Composite").unwrap().ran);
@@ -603,6 +618,8 @@ fn a_skipped_part_records_nothing_and_is_described_as_skipped() {
         Some("skip_pass names it (#1317)")
     );
     assert!(shadows.passes.is_empty(), "a skipped part drew its layers");
+    // The frame says what it was drawn with (#1412)
+    assert_eq!(d.frame.pass_knobs.as_deref(), Some("skipping shadows"));
     // Everything else ran as ever
     assert!(d.pass("Scene").unwrap().ran);
     assert!(d.pass("Composite").unwrap().ran);
@@ -631,6 +648,18 @@ fn a_repeated_part_draws_the_same_picture_and_is_described_once() {
     gpu.frame(&mut thrice, &world);
     assert_eq!(gpu.frame(&mut thrice, &world), once);
     let d = describe(&gpu, &mut thrice, &world);
+    // A knobbed frame names its knobs, a plain one has no key (#1412)
+    assert_eq!(
+        d.frame.pass_knobs.as_deref(),
+        Some("repeating Scene x3, Shadows x3, SSAO x3, Bloom x3, Composite x3")
+    );
+    assert!(d_once.frame.pass_knobs.is_none());
+    let plain_json = serde_json::to_value(&d_once).unwrap();
+    assert!(
+        plain_json["frame"].get("pass_knobs").is_none(),
+        "{}",
+        plain_json["frame"]
+    );
     let names = |d: &FrameDescription| -> Vec<String> {
         d.all_passes().into_iter().map(|p| p.name.clone()).collect()
     };
@@ -692,13 +721,8 @@ fn the_mask_veil_and_selection_passes_list_their_draws_by_entity() {
     let mut world = world();
     // The crate in glyphs, so the mask draws it and nothing else
     let crate_id = world.get_id("crate").unwrap();
-    flint_render::entity_style::set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        crate_id,
-        "ascii",
-    )
-    .unwrap();
+    flint_render::entity_style::set_entity_style(&mut world, &ascii_styles(), crate_id, "ascii")
+        .unwrap();
     // The tile translucent in fog, so the veil draws it again
     let tile = world.get_id("in_view").unwrap();
     let mut glass = toml::Table::new();

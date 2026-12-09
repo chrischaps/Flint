@@ -12,8 +12,13 @@
 # is the bone probes, then IK, at `Stage::Pose`) and fills the `StillPose`
 # point (a still's one IK solve), and whose `cli` feature is the model
 # previewer, `flint edit <model>.glb`, through the viewer's `ModelEditors`
-# point and the `ModelStill` point. GPU skinning stays in flint-render until
-# Phase 4, fed bone matrices as plain data.
+# point and the `ModelStill` point. Its `render` feature is GPU skinning
+# (ADR 0141, #1744): `render::RigFeature`, the skinned pipelines, each
+# entity's bones and echoes and the skinned draws, on the renderer's
+# render-feature seam, which the player part registers. flint-render keeps
+# only the skinned vertex stage and the bone layout every pass redraws
+# through, so a build without the package links no skinned pipeline and
+# draws no skinned mesh.
 
 [package]
 name = "rig"
@@ -34,10 +39,16 @@ cli = "flint-rig"
 
 [provides]
 crates = ["flint-rig"]
-components = ["skeleton", "ik_two_bone", "bone_probe"]
+# `bone` (#1625): a joint of a skeleton of entities, the rig a cutout
+# character is (bones.rs); rig-2d plays its clips
+components = ["skeleton", "ik_two_bone", "bone_probe", "bone"]
 # `flint edit` on a `.glb` / `.gltf` opens its previewer, the hidden alias
 # below
 commands = ["preview"]
+# A glTF model with skins draws only through GPU skinning, this package's
+# render feature (#1744): a scene or prefab that names one uses the rig
+# (`flint package used`, and where a golden case belongs, #1811)
+model_parts = ["skin"]
 
 # What a player built without it still knows (ADR 0137 decision 8).
 [without]

@@ -165,6 +165,8 @@ fn a_scripted_transition_and_a_chunk_each_print_their_own_table() {
             Stage::Scripts,
             Stage::ScriptInit,
             Stage::Physics,
+            // #1576: list_looks()'s read and F4's, 3-7 ms here unnamed
+            Stage::Looks,
             Stage::FirstFrame,
         ] {
             assert!(

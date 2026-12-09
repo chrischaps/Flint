@@ -1,0 +1,318 @@
+# The Range (#1893): 6 km of mountain baked whole and cut 3 x 3 into
+# 2048 m tiles, the terrain package's example at the game's scale. Its
+# scene streams the tiles in round the camera and keeps a coarse stand-in
+# of each one drawn past them, so the whole range is in view from anywhere.
+# From north (+Z, the top) to south:
+#
+#   - the summit ridge: the range's crest along its north edge, highest in
+#     the middle, where a spur runs down between the two bowls;
+#   - the bowls: two cirques under the crest, the west one and the east,
+#     each a headwall over a floor of powder that opens downhill;
+#   - the faces: the long open slopes below each bowl, either side of the
+#     spur's foot;
+#   - the valley: a broad trough along the south, east to west, its floor a
+#     flat of snow and its slopes the forest, which climbs both sides to the
+#     treeline.
+#
+# Map coordinates: u along +X, v along +Z, 0 to 1 over the 6 km; the scene
+# puts the range's corner at (-3072, 0, -3072), so the crest is z = +3072
+# and the valley floor about z = -2200. Heights here are shares of the
+# relief before the bake normalizes them; the comments' metres are after.
+
+[meta]
+name = "range"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1893
+
+[geometry]
+width = 6144.0
+depth = 6144.0
+height_scale = 1700.0
+# 2 m texels: 3,073 samples a side, 1,025 a tile, 16 x 16 chunks of 64 quads
+resolution = 3073
+chunk_resolution = 64
+tiles = 3
+
+[textures]
+texture_tile = 12.0
+roughness = 0.9
+metallic = 0.0
+
+# The Mountain's snow (#1826): powder, crust, ice and rock, by path
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+normal = "../../../../tests/fixtures/scenes/terrain/snow/ripples_normal.png"
+roughness = 0.95
+
+[textures.layers.layer1]
+path = "../mountain/textures/crust.png"
+normal = "../mountain/textures/crust_normal.png"
+roughness = 0.75
+
+[textures.layers.layer2]
+path = "../../../../tests/fixtures/scenes/terrain/snow/ice.png"
+roughness = 0.2
+
+[textures.layers.layer3]
+path = "../mountain/textures/granite.png"
+triplanar = true
+
+# --- the shape --------------------------------------------------------------
+
+# The long rise from the valley floor to the crest: v 0.2 to 1
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.2]
+direction = [0.0, 1.0]
+width = 0.8
+curve = 0.85
+blend = "add"
+amplitude = 0.55
+
+# The valley's far side, rising to the range's south edge
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.16]
+direction = [0.0, -1.0]
+width = 0.16
+curve = 0.8
+blend = "add"
+amplitude = 0.3
+
+# The headwalls: the top third standing up into the crest
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.66]
+direction = [0.0, 1.0]
+width = 0.34
+curve = 2.2
+blend = "add"
+amplitude = 0.4
+
+# The spur between the bowls: a chain of knolls down the middle, from the
+# summit on the crest to its foot above the valley
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 1.0]
+radius = 0.02
+width = 0.12
+blend = "add"
+amplitude = 0.22
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 0.86]
+radius = 0.015
+width = 0.1
+blend = "add"
+amplitude = 0.16
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 0.73]
+radius = 0.01
+width = 0.09
+blend = "add"
+amplitude = 0.11
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 0.61]
+radius = 0.01
+width = 0.1
+blend = "add"
+amplitude = 0.06
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.5, 0.5]
+radius = 0.0
+width = 0.09
+blend = "add"
+amplitude = 0.03
+
+# The bowls: two hollows scooped under the crest either side of the spur,
+# each carried on down the fall line by a shallower one below it, so it
+# opens downhill rather than holding a pit
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.27, 0.8]
+radius = 0.03
+width = 0.15
+blend = "add"
+amplitude = -0.13
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.29, 0.66]
+radius = 0.02
+width = 0.14
+blend = "add"
+amplitude = -0.06
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.73, 0.8]
+radius = 0.03
+width = 0.15
+blend = "add"
+amplitude = -0.13
+
+[[height_layers]]
+op = "falloff"
+shape = "radial"
+center = [0.71, 0.66]
+radius = 0.02
+width = 0.14
+blend = "add"
+amplitude = -0.06
+
+# The outer shoulders: the land rising toward each upper corner, so each
+# bowl is closed on its far side too
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.14, 0.62]
+direction = [-1.0, 0.7]
+width = 0.16
+blend = "add"
+amplitude = 0.16
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.86, 0.62]
+direction = [1.0, 0.7]
+width = 0.16
+blend = "add"
+amplitude = 0.16
+
+# Ridges and gullies: the shape so far times ridged noise, so they cut
+# deep where the land stands high and leave the valley floor flat
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 6
+frequency = 3.5
+lacunarity = 2.05
+persistence = 0.5
+range = [0.72, 1.12]
+amplitude = 1.0
+blend = "multiply"
+
+# Rolls, spurs and couloirs, small beside the shape
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 6
+frequency = 5.0
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.035
+blend = "add"
+
+[[height_layers]]
+op = "noise"
+noise_type = "ridged"
+octaves = 5
+frequency = 5.0
+lacunarity = 2.1
+persistence = 0.45
+amplitude = 0.06
+blend = "add"
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 10
+talus_angle = 0.7
+strength = 0.3
+
+# --- the snow ---------------------------------------------------------------
+
+# Powder wherever it lies
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 0.85
+slope_max = 0.75
+noise_amount = 0.15
+noise_scale = 6.0
+
+# Crust up high, in wind-packed patches
+[[splat_rules]]
+layer = 1
+height_min = 0.5
+height_max = 1.0
+slope_max = 0.9
+noise_amount = 0.45
+noise_scale = 2.5
+
+# Ice on the steep snow under the crest
+[[splat_rules]]
+layer = 2
+height_min = 0.3
+height_max = 1.0
+slope_min = 0.72
+slope_max = 1.1
+noise_amount = 0.7
+noise_scale = 7.0
+
+# Rock where nothing holds
+[[splat_rules]]
+layer = 3
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.95
+
+# --- the forest -------------------------------------------------------------
+#
+# The valley's slopes, both sides, below the treeline and off the flat of
+# its floor, as two rules over the same ground. The pines are the trees a
+# skier passes: meshes near, cards past 250 m (#1892), each with a trunk
+# that stops the playtest's ball. The stands fill the forest out between
+# them as cards alone: no entity, no mesh, no collider, so tens of
+# thousands cost one draw, thinned past 1.5 km where a card is a speck.
+[[scatter]]
+name = "pines"
+model = "../../../../tests/fixtures/scenes/models/pine.glb"
+density = 0.0018
+spacing = 9.0
+height_max = 0.13
+height_fade = 0.45
+slope_min = 0.08
+slope_max = 0.6
+noise_amount = 0.6
+noise_scale = 3.0
+scale = [2.0, 3.6]
+sink = 0.3
+collider = { radius = 0.25, height = 5.0 }
+impostor = { distance = 250.0, fade = 40.0 }
+
+[[scatter]]
+name = "stands"
+model = "../../../../tests/fixtures/scenes/models/pine.glb"
+density = 0.03
+spacing = 4.5
+height_max = 0.13
+height_fade = 0.45
+slope_min = 0.08
+slope_max = 0.6
+noise_amount = 0.6
+noise_scale = 3.0
+scale = [2.0, 3.6]
+impostor = { distance = 250.0, mesh = false, thin = 1500.0 }

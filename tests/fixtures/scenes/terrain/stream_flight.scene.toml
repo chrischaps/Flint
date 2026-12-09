@@ -1,0 +1,114 @@
+# A range that streams (#1889): `stream.terrain.toml`'s nine 256 m tiles,
+# each in while the camera is within 100 m of it and out past 125 m, and a
+# camera flown by `scripts/stream_flight.rhai` along the middle row at
+# 40 m/s, 30 m over the snow: it starts on the west tile and ends on the
+# east one, so every tile of the row comes in and the first goes out. A
+# ray is cast down from it each second (the heightfield under it) and the
+# trees with trunks counted (the forest comes and goes with its tiles).
+#
+#   flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml
+#   flint render tests/fixtures/scenes/terrain/stream_flight.scene.toml \
+#       --script-time 10 --output flight.png --no-grid
+
+[scene]
+name = "Stream Flight"
+version = "1.0"
+description = "A 3 x 3 range of tiles streamed in and out under a camera flying across it (#1889)"
+
+[camera]
+position = [40.0, 120.0, 384.0]
+target = [60.0, 100.0, 384.0]
+fov = 60.0
+far = 2000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.stream_0_0]
+archetype = "terrain"
+[entities.stream_0_0.transform]
+position = [0, 0, 0]
+[entities.stream_0_0.terrain]
+spec = "stream.terrain.toml"
+tile = [0, 0]
+load_radius = 100.0
+
+[entities.stream_1_0]
+archetype = "terrain"
+[entities.stream_1_0.transform]
+position = [0, 0, 0]
+[entities.stream_1_0.terrain]
+spec = "stream.terrain.toml"
+tile = [1, 0]
+load_radius = 100.0
+
+[entities.stream_2_0]
+archetype = "terrain"
+[entities.stream_2_0.transform]
+position = [0, 0, 0]
+[entities.stream_2_0.terrain]
+spec = "stream.terrain.toml"
+tile = [2, 0]
+load_radius = 100.0
+
+[entities.stream_0_1]
+archetype = "terrain"
+[entities.stream_0_1.transform]
+position = [0, 0, 0]
+[entities.stream_0_1.terrain]
+spec = "stream.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.stream_1_1]
+archetype = "terrain"
+[entities.stream_1_1.transform]
+position = [0, 0, 0]
+[entities.stream_1_1.terrain]
+spec = "stream.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+[entities.stream_2_1]
+archetype = "terrain"
+[entities.stream_2_1.transform]
+position = [0, 0, 0]
+[entities.stream_2_1.terrain]
+spec = "stream.terrain.toml"
+tile = [2, 1]
+load_radius = 100.0
+
+[entities.stream_0_2]
+archetype = "terrain"
+[entities.stream_0_2.transform]
+position = [0, 0, 0]
+[entities.stream_0_2.terrain]
+spec = "stream.terrain.toml"
+tile = [0, 2]
+load_radius = 100.0
+
+[entities.stream_1_2]
+archetype = "terrain"
+[entities.stream_1_2.transform]
+position = [0, 0, 0]
+[entities.stream_1_2.terrain]
+spec = "stream.terrain.toml"
+tile = [1, 2]
+load_radius = 100.0
+
+[entities.stream_2_2]
+archetype = "terrain"
+[entities.stream_2_2.transform]
+position = [0, 0, 0]
+[entities.stream_2_2.terrain]
+spec = "stream.terrain.toml"
+tile = [2, 2]
+load_radius = 100.0
+
+[entities.flyer]
+[entities.flyer.script]
+source = "stream_flight.rhai"

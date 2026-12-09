@@ -9,6 +9,8 @@
 //! in only when its launcher lists a debug HUD: `None` in a build without
 //! the debug-hud package, and in a capture.
 
+use flint_core::world_line::WorldLine;
+
 /// Where the host should dock a panel when rendering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PanelLayout {
@@ -26,6 +28,9 @@ pub enum PanelLayout {
 /// never asks a panel its name to know what to do with it.
 pub struct PanelCtx<'a> {
     pub world: &'a mut flint_ecs::FlintWorld,
+    /// The scene's file, which a panel's Commit writes (#1742: the grass
+    /// package's panel, made before it knows its grass).
+    pub scene_path: &'a str,
     pub renderer: &'a mut flint_render::SceneRenderer,
     pub device: &'a wgpu::Device,
     pub camera: &'a mut flint_render::Camera,
@@ -115,6 +120,13 @@ pub trait DebugPanel {
     /// nothing.
     fn paint_world(&mut self, _ctx: &egui::Context, _view_proj: &[[f32; 4]; 4]) {}
 
+    /// Lines the panel draws in the world this frame, added to `out` (the
+    /// ocean package's CPU/GPU parity probe, #749, #1837): drawn with the
+    /// scripts' world lines, depth-tested against the scene, where
+    /// [`paint_world`](Self::paint_world) paints flat over it. The default
+    /// draws none.
+    fn world_lines(&mut self, _view: &WorldView, _out: &mut Vec<WorldLine>) {}
+
     /// About how many widget rows tall the panel is, for balancing the F3
     /// columns.
     fn weight(&self) -> u32 {
@@ -132,9 +144,28 @@ pub trait DebugPanel {
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
 }
 
+/// The camera and clock a panel's [world lines](DebugPanel::world_lines)
+/// are drawn from.
+pub struct WorldView<'a> {
+    pub world: &'a flint_ecs::FlintWorld,
+    /// The clock the renderer's waves run on.
+    pub time: f64,
+    pub eye: [f32; 3],
+    pub forward: [f32; 3],
+}
+
+/// What a [`ScenePanel`] maker is lent (#1837): the scene as the player
+/// brought it up, and the file it was read from, which a panel's Save
+/// writes (the ocean package's Ocean Debug panel).
+#[derive(Clone, Copy)]
+pub struct PanelScene<'a> {
+    pub world: &'a flint_ecs::FlintWorld,
+    pub scene_path: &'a str,
+}
+
 /// A package's F3 panel for a scene that uses it (#1558, ADR 0137 section
 /// 4's "debug-hud's registration point"): `None` when the scene doesn't.
-pub type ScenePanel = fn(&flint_ecs::FlintWorld) -> Option<Box<dyn DebugPanel>>;
+pub type ScenePanel = fn(&PanelScene) -> Option<Box<dyn DebugPanel>>;
 
 /// The registration point packages add their scene panels to: the kernel
 /// inserts it, and the player makes each at a scene's panels, in the order

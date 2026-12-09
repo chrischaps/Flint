@@ -4,11 +4,13 @@
 //! The core plays property clips itself. A registered kind is the part that
 //! knows what its clips drive: the `rig` package's skeletal kind writes a
 //! skeleton's joints and its node kind a model's child nodes (#1621), the
-//! `flipbook` package's writes `sprite.source_rect` (#1620). Every kind
-//! follows the one `animator` rule set ([`crate::Animator::start`],
-//! [`crate::Animator::apply_to`], [`crate::animator::publish`]) on the one
-//! clock ([`crate::ClipPlaybackState::advance_time`]), so a sprite pauses,
-//! resumes, loops and replays as a skinned character does.
+//! `flipbook` package's writes `sprite.source_rect` (#1620). A kind holds no
+//! playback: the core keeps one [`ClipPlaybackState`] an animator entity and
+//! runs the one `animator` rule set on it ([`crate::playbacks`], #1671), on
+//! the one clock ([`ClipPlaybackState::advance_time`]), so a sprite pauses,
+//! resumes, loops and replays as a skinned character does. The kind says
+//! which clips it plays on an entity ([`ClipKind::duration_of`]), then
+//! samples its entities' states and writes ([`ClipKind::advance`]).
 //!
 //! Kinds run after the core's property clips and sequences at fixed slots
 //! ([`ClipKind::slot`]), whatever order their packages registered in, so a
@@ -17,6 +19,7 @@
 //! ([`SLOT_FLIPBOOK`]).
 
 use crate::playback_state::ClipPlaybackState;
+use crate::playbacks::Playing;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 
@@ -43,6 +46,53 @@ pub struct ClipEnd {
     pub clip_name: String,
 }
 
+/// A clip passed one of its events this frame, of any kind (a property
+/// clip's `events`, a flipbook frame's `event`): scripts hear it as
+/// `on_animation_event(clip, event)` on the entity's script (ADR 0139
+/// section 8, #1656).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipEvent {
+    pub entity_id: EntityId,
+    pub clip_name: String,
+    pub event: String,
+}
+
+/// What playback says while it moves the clock: the one stream every kind
+/// reports into (ADR 0139 section 8), drained by the host once a frame.
+/// Events come before ends: a one-shot passes its last event, then ends.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipNews {
+    /// One-shots that reached their end
+    pub ends: Vec<ClipEnd>,
+    /// Clip events passed, in the order they were passed
+    pub events: Vec<ClipEvent>,
+}
+
+impl ClipNews {
+    /// A one-shot of `clip` on `entity` ended.
+    pub fn ended(&mut self, entity_id: EntityId, clip: &str) {
+        self.ends.push(ClipEnd {
+            entity_id,
+            clip_name: clip.to_string(),
+        });
+    }
+
+    /// `clip` on `entity` passed its event `event`.
+    pub fn passed(&mut self, entity_id: EntityId, clip: &str, event: &str) {
+        self.events.push(ClipEvent {
+            entity_id,
+            clip_name: clip.to_string(),
+            event: event.to_string(),
+        });
+    }
+
+    /// Forget everything (a seek's replay says nothing).
+    pub fn clear(&mut self) {
+        self.ends.clear();
+        self.events.clear();
+    }
+}
+
 /// A kind of clip a package plays on the core's clock.
 pub trait ClipKind: Send + std::any::Any {
     /// For logs and the load line: `"flipbook"`.
@@ -56,21 +106,57 @@ pub trait ClipKind: Send + std::any::Any {
     /// Clips it has registered.
     fn clip_count(&self) -> usize;
 
-    /// Entities it plays.
-    fn active_count(&self) -> usize;
-
     /// Whether it knows a clip of this name.
     fn has_clip(&self, clip: &str) -> bool;
 
-    /// Follow the world's animators: start a playback for an entity whose
-    /// clip is one of this kind's and whose shape the kind drives (a sprite
-    /// for a flipbook), and apply each animator to the playbacks it holds.
-    fn sync_from_world(&mut self, world: &FlintWorld);
+    /// Take in entities it hasn't met, before the rules run: a cutout root's
+    /// bones and clip file. Nothing, by default.
+    fn meet(&mut self, _world: &FlintWorld) {}
 
-    /// Move every playback `dt` seconds on, write what the kind drives, tell
-    /// each animator what the runtime changed, and push each one-shot that
-    /// ended to `ends`.
-    fn advance(&mut self, world: &mut FlintWorld, dt: f64, ends: &mut Vec<ClipEnd>);
+    /// The length of `clip`, in seconds, if this kind plays it on `entity`:
+    /// the clip is one of its own, and the entity has what the kind writes
+    /// (a skeleton, a node map, a sprite). What decides which kind plays an
+    /// entity's clip, so it answers by the entity, not the name alone.
+    fn duration_of(&self, world: &FlintWorld, entity: EntityId, clip: &str) -> Option<f64>;
+
+    /// Whether `clip` may loop (a flipbook's `loop_mode = "once"` may not),
+    /// asked together with the animator's `loop`. It may, by default.
+    fn loops(&self, _clip: &str) -> bool {
+        true
+    }
+
+    /// Whether it composes an animator's layers over the base clip. A kind
+    /// that doesn't plays the base alone, and a layer written on an entity
+    /// it plays is reported once.
+    fn composes(&self) -> bool {
+        false
+    }
+
+    /// The rules have just run on an entity this kind plays: what the kind
+    /// itself reads from the animator, put on the state (the rig's layers; a
+    /// flipbook's cut for a crossfade). `started` is true when the kind
+    /// takes the entity up. Nothing, by default.
+    fn follow(
+        &mut self,
+        _world: &FlintWorld,
+        _entity: EntityId,
+        _state: &mut ClipPlaybackState,
+        _started: bool,
+    ) {
+    }
+
+    /// Move every playback of its own `dt` seconds on, write what the kind
+    /// drives, and report to `news` each clip event passed
+    /// ([`ClipNews::passed`]) and each one-shot that ended
+    /// ([`ClipNews::ended`]). The core then tells each animator what the
+    /// runtime changed.
+    fn advance(
+        &mut self,
+        world: &mut FlintWorld,
+        playing: Playing<'_>,
+        dt: f64,
+        news: &mut ClipNews,
+    );
 
     /// After every kind has advanced (the player's `Stage::Pose`, a
     /// capture's step): what reads the finished pose and writes the world.
@@ -83,13 +169,20 @@ pub trait ClipKind: Send + std::any::Any {
     /// default.
     fn skins(&self, _each: &mut EachSkin) {}
 
-    /// An entity's playback, if this kind plays it.
-    fn state(&self, entity: EntityId) -> Option<&ClipPlaybackState>;
+    /// Every texture its clips draw an entity from, once each: what the
+    /// host loads with the scene's own (a flipbook clip's sheet, which it
+    /// puts on the sprite when the clip starts, #1657), so a clip's first
+    /// frame draws from the sheet it names. None, by default.
+    fn textures(&self) -> Vec<String> {
+        Vec::new()
+    }
 
-    /// Forget one entity's playback: seeking replays it from the start.
-    fn reset(&mut self, entity: EntityId);
+    /// Let go of what it keeps beside an entity's playback (a weight fading,
+    /// a flipbook's place in its frames): another kind plays it now, a seek
+    /// replays it from the start, or it is gone.
+    fn forget(&mut self, entity: EntityId);
 
-    /// Forget every playback (its clips stay registered).
+    /// Let go of it for every entity (a scene transition).
     fn clear(&mut self);
 
     /// The kind itself, for its package's own calls

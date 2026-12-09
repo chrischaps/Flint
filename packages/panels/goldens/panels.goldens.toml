@@ -1,0 +1,42 @@
+# The panels package's goldens (#1898): its cases, their goldens and the
+# scene only they load, beside the package. The scene has a `[panels]`
+# table, which a build without the package draws as one view, so the
+# kernel's list can't hold it (crates/flint-cli/src/commands/golden_lists.rs
+# holds where each case belongs). Its props are the fixtures'
+# (tests/fixtures/scenes/models/), static, so no case draws the rig's YBot.
+#
+#   cargo run --bin flint -- goldens packages/panels/goldens/panels.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+
+[suite]
+name = "panels"
+package = "panels"
+root = "../../.."
+width = 640
+height = 360
+# The scene is written in the examples' room-builder archetypes
+# (`furniture`), as the kernel's list's are
+args = ["--schemas", "schemas", "--schemas", "schemas/examples"]
+
+# The kernel's list's tolerance (crates/flint-cli/tests/golden/stylize.goldens.toml)
+[tolerance]
+level = 48
+share = 0.02
+mean = 3.0
+
+# The page from the scene's [panels] table (#880, ADR 0120): a wide shot,
+# a rotoscoped close-up of the barrel framed from its origin, and a graphite
+# overhead inset drawn over the wide shot's corner, each inked round on the
+# paper gutter; the director's caption lettered over the page by the HUD
+[[case]]
+name = "panels-page"
+scene = "packages/panels/goldens/scenes/comic_page.scene.toml"
+args = ["--no-grid", "--script-time", "0.5"]
+
+# The page a script lays out (the `panels` module's set_panels): at 2 s
+# the director cuts to two panels, the wide shot and a dusk close-up of the
+# crate whose own post_process darkens it, and the caption changes
+[[case]]
+name = "panels-scripted-cut"
+scene = "packages/panels/goldens/scenes/comic_page.scene.toml"
+args = ["--no-grid", "--script-time", "3"]

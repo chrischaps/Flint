@@ -1,13 +1,14 @@
 //! Each scene draw's GPU time, on a replay (#1203).
 //!
 //! The frame's [`GpuTimer`](crate::gpu_timer::GpuTimer) times whole passes
-//! (32 scopes, from empty compute passes), so it can't see inside the scene
+//! (`MAX_SCOPES` of them, from empty compute passes), so it can't see inside the scene
 //! pass. A replay that asks ([`DrawControls::time_draws`](super::DrawControls))
 //! gets a query set of its own and a timestamp written inside the pass
 //! before and after each draw it names, counted as the frame's description
 //! lists the scene pass's draws (`log_scene_draws`: the list's items through
-//! the main pass's selector, grass after the terrain, each 2D sprite batch
-//! after the billboards). A draw's time is its second timestamp less its
+//! the main pass's selector, grass after the terrain, each draw a feature's
+//! band place lists, such as the sprite package's 2D batches after the
+//! billboards). A draw's time is its second timestamp less its
 //! first: on a GPU that writes a timestamp when the work before it is done,
 //! the time from the draws before it finishing to it finishing, so a draw
 //! overlapping the one before it is charged only for what it adds.
@@ -20,7 +21,7 @@
 //! No frame a game draws names any, and then nothing here runs but one
 //! `Option` check a pass.
 
-use crate::gpu_counts::CountedDevice;
+use crate::gpu_counts::{CountedBuffer, CountedDevice};
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -33,8 +34,8 @@ pub const FEATURES: wgpu::Features =
 
 struct Timer {
     queries: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    readback: wgpu::Buffer,
+    resolve: CountedBuffer,
+    readback: CountedBuffer,
 }
 
 /// What the last timed frame left, once read.
@@ -47,7 +48,7 @@ pub struct DrawTimesRead {
 }
 
 #[derive(Default)]
-pub(super) struct DrawTimes {
+pub(crate) struct DrawTimes {
     /// The draws this frame times, by their place in the scene pass's list.
     range: Option<Range<usize>>,
     timer: Option<Timer>,

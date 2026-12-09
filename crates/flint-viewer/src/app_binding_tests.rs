@@ -51,14 +51,34 @@ fn viewer_state(scene: &str) -> ViewerState {
     }
 }
 
-/// The renderer the viewer makes, its scene staged as the viewer stages it.
+/// The test run's points (`app::run_points`): ASCII's style and looks, the
+/// ascii package's since #1982, as the CLI's points hand the viewer a
+/// package's, so the commit and terrain-mask tests draw it and a reload
+/// keeps it.
+pub(super) fn run_points() -> flint_package::cli::Points {
+    let mut styles = flint_package::styles::PackageStyles::default();
+    styles.add(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE);
+    for (name, text) in flint_ascii::LOOKS {
+        styles.add_look(flint_ascii::PACKAGE_NAME, name, text);
+    }
+    let mut points = flint_package::cli::Points::new();
+    points.insert(styles);
+    points
+}
+
+/// The renderer the viewer makes, its scene staged as the viewer stages it:
+/// with the terrain package's render feature (#1740), as the editors' host
+/// makes it from the CLI's points (`Gpu::scene_renderer`).
 fn staged(
     state: &mut ViewerState,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> (SceneRenderer, Option<flint_package::bind::SceneGround>) {
-    let mut renderer =
-        SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, RendererConfig::default());
+    let config = RendererConfig {
+        features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+        ..Default::default()
+    };
+    let mut renderer = SceneRenderer::new_headless(device, queue, FORMAT, SIZE, SIZE, config);
     let config = ModelLoadConfig::from_scene_path(&state.scene_path);
     let binding = scene_binding(&state.scene_path);
     let (_, terrain) = stage_scene(
@@ -69,6 +89,7 @@ fn staged(
         binding,
         &config,
         &terrain_binder(),
+        None,
     );
     (renderer, terrain)
 }
@@ -76,7 +97,7 @@ fn staged(
 /// The terrain package's binder, as the CLI hands the viewer its packages'
 /// (#1623).
 fn terrain_binder() -> flint_package::bind::SceneBinders {
-    flint_package::bind::SceneBinders(vec![("terrain", flint_terrain::player::bind)])
+    flint_package::bind::SceneBinders(vec![("terrain", flint_terrain::player::bind)], Vec::new())
 }
 
 fn gpu_renderer(device: &wgpu::Device, queue: &wgpu::Queue) -> SceneRenderer {
@@ -188,11 +209,14 @@ fn the_viewer_draws_a_scenes_terrain_in_the_style_mask() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut state = viewer_state("style_terrain.scene.toml");
+    let mut state =
+        viewer_state("../../../packages/terrain/goldens/scenes/style_terrain.scene.toml");
     let (mut renderer, terrain) = staged(&mut state, device, queue);
     let terrain = terrain.expect("the viewer loaded the scene's terrain");
+    let terrain = terrain.first();
     assert_eq!(state.world.get_name(terrain.entity), Some("ground"));
-    assert_eq!(renderer.collect_stats().terrain_total_chunks, 16);
+    let feature = renderer.feature::<flint_terrain::render::TerrainFeature>();
+    assert_eq!(feature.map(|t| t.total_chunks()), Some(16));
 
     // Drawn and in the mask: its rows change when its style goes, as only a
     // masked entity's do (with no terrain, both frames show sky there)
@@ -225,7 +249,8 @@ fn the_viewer_sets_the_scenes_environment() {
         flint_render::gpu_select::skip_without_gpu("no GPU adapter");
         return;
     };
-    let mut state = viewer_state("style_terrain.scene.toml");
+    let mut state =
+        viewer_state("../../../packages/terrain/goldens/scenes/style_terrain.scene.toml");
     let (renderer, _) = staged(&mut state, device, queue);
     let built_in = gpu_renderer(device, queue).lighting_levers();
     assert_eq!(
@@ -248,8 +273,9 @@ fn the_viewer_sets_the_scenes_environment() {
 /// #1736 (ADR 0141 section 11): `flint edit` draws a render feature the
 /// run's packages registered, with no viewer code naming it. The points a
 /// package's CLI part fills (here flint-render's test swatch, a magenta
-/// square over the origin) make the viewer's renderer through
-/// `renderer_config`, as `run` does; without them the frame has none.
+/// square over the origin) make the viewer's renderer through the editors'
+/// host (`Gpu::scene_renderer`, #1785), as `run` does; without them the
+/// frame has none.
 #[test]
 fn the_viewer_draws_a_render_feature_its_packages_registered() {
     let Some((device, queue)) = gpu() else {
@@ -266,15 +292,15 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
     let mut magenta = Vec::new();
     let mut rows = Vec::new();
     for points in [&registered, &none] {
-        let mut state = viewer_state("selection_outline.scene.toml");
-        let mut renderer = SceneRenderer::new_headless(
-            device,
-            queue,
-            FORMAT,
-            SIZE,
-            SIZE,
-            renderer_config(points, false),
-        );
+        let mut state = viewer_state("pbr_test.scene.toml");
+        let host = crate::host::Gpu {
+            device: device.clone(),
+            queue: queue.clone(),
+            format: FORMAT,
+            width: SIZE,
+            height: SIZE,
+        };
+        let mut renderer = host.scene_renderer_with(renderer_config(false), points, None);
         let config = ModelLoadConfig::from_scene_path(&state.scene_path);
         let binding = scene_binding(&state.scene_path);
         stage_scene(
@@ -285,6 +311,7 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
             binding,
             &config,
             &terrain_binder(),
+            None,
         );
         let mut camera = Camera::new();
         camera.aspect = 1.0;
@@ -316,4 +343,183 @@ fn the_viewer_draws_a_render_feature_its_packages_registered() {
     );
     assert_eq!(rows[0], [("swatch", vec!["Shown"])]);
     assert!(rows[1].is_empty());
+}
+
+/// The Sweep Garden's six `spline_mesh` entities, each swept along `loop`.
+const SWEPT: [&str; 6] = ["path", "kerb_left", "kerb_right", "rail", "gutter", "beam"];
+
+/// The model an entity draws, if any.
+fn model_asset(world: &FlintWorld, name: &str) -> Option<String> {
+    let id = world.get_id(name)?;
+    world
+        .view(id, comp::MODEL)
+        .opt_str("asset")
+        .map(String::from)
+}
+
+/// Pixels (RGBA8) two frames differ in.
+fn pixels_apart(a: &[u8], b: &[u8]) -> usize {
+    a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count()
+}
+
+/// #1441: `flint edit` sweeps a scene's `spline_mesh`es at load, as the
+/// player and `flint render` do. Before, only the lawn drew: no entity had
+/// a model, so the track editor showed the centreline of a track it never
+/// drew. Each of the six is its own mesh, under its name, and the frame
+/// changes where they lie (the same world with them taken out is another
+/// picture).
+#[test]
+fn the_viewer_sweeps_a_scenes_spline_meshes() {
+    let Some((device, queue)) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut state = viewer_state("editors/sweep_garden.scene.toml");
+    let (mut renderer, _) = staged(&mut state, device, queue);
+    for name in SWEPT {
+        assert_eq!(
+            model_asset(&state.world, name).as_deref(),
+            Some(name),
+            "{name} draws its swept mesh"
+        );
+    }
+    let camera = scene_camera(&state);
+    let swept = frame(&mut renderer, device, queue, &state.world, &camera);
+    for name in SWEPT {
+        let id = state.world.get_id(name).unwrap();
+        state.world.despawn(id).unwrap();
+    }
+    let lawn = frame(&mut renderer, device, queue, &state.world, &camera);
+    let differ = pixels_apart(&swept, &lawn);
+    assert!(
+        differ > (SIZE * SIZE) as usize / 50,
+        "the track covers {differ} pixels of {}",
+        SIZE * SIZE
+    );
+}
+
+/// #1441: the track editor sweeps its spline again from the points it
+/// holds, so the road follows a dragged handle before anything is saved:
+/// the spline's `spline_data` and the picture both move, every mesh on it
+/// is swept again, a chunked mesh's chunks are made anew rather than
+/// piled up, and an undo puts the picture back byte for byte.
+#[test]
+fn a_moved_point_moves_the_swept_track() {
+    let Some((device, queue)) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let mut state = viewer_state("editors/sweep_garden.scene.toml");
+    // One mesh in chunks, so a sweep again has chunks to replace
+    let path = state.world.get_id("path").unwrap();
+    state.world.get_components_mut(path).unwrap().set_field(
+        "spline_mesh",
+        "chunk_size",
+        toml::Value::Integer(8),
+    );
+    let file_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/scenes/editors/splines/sweep_garden.spline.toml");
+    let file = flint_geometry::spline_file::SplineFile::read(&file_path).unwrap();
+    let mut editor = SplineEditor::from_config(SplineEditorConfig {
+        control_points: crate::spline_editor::ControlPoint::of_file(&file),
+        closed: file.closed,
+        spacing: file.spacing,
+        name: "Sweep Garden".into(),
+        file_path: file_path.to_string_lossy().into_owned(),
+        entity: "loop".into(),
+    });
+    assert_eq!(
+        editor.spline_file().gap_ranges(),
+        file.gap_ranges(),
+        "the editor keeps the file's gap"
+    );
+
+    let mut renderer = gpu_renderer(device, queue);
+    let config = ModelLoadConfig::from_scene_path(&state.scene_path);
+    let binding = scene_binding(&state.scene_path);
+    let held_file = editor.spline_file();
+    stage_scene(
+        &mut renderer,
+        device,
+        queue,
+        &mut state,
+        binding,
+        &config,
+        &terrain_binder(),
+        Some(flint_render::HeldSpline {
+            entity: "loop",
+            file: &held_file,
+        }),
+    );
+    let chunks = |world: &FlintWorld| {
+        world
+            .all_entities()
+            .iter()
+            .filter(|e| e.name.starts_with("path__chunk_"))
+            .count()
+    };
+    let first_chunks = chunks(&state.world);
+    assert!(first_chunks > 1, "the path is in {first_chunks} chunks");
+    let samples_x = |world: &FlintWorld| {
+        let id = world.get_id("loop").unwrap();
+        world
+            .get_component(id, "spline_data")
+            .and_then(|d| d.get("positions_x").cloned())
+    };
+    let before_x = samples_x(&state.world);
+    let camera = scene_camera(&state);
+    let before = frame(&mut renderer, device, queue, &state.world, &camera);
+
+    // The second point, the bend nearest the camera, dragged out and up
+    editor.push_undo();
+    editor.control_points[1].position[0] += 6.0;
+    editor.control_points[1].position[1] += 2.0;
+    editor.resample();
+    let sweep = |state: &mut ViewerState,
+                 renderer: &mut SceneRenderer,
+                 file: &flint_geometry::spline_file::SplineFile| {
+        flint_render::sweep_held_spline(
+            &state.scene_path,
+            &mut state.world,
+            renderer,
+            device,
+            queue,
+            flint_render::HeldSpline {
+                entity: "loop",
+                file,
+            },
+        )
+    };
+    let swept = sweep(&mut state, &mut renderer, &editor.spline_file());
+    assert_eq!(swept.meshes, SWEPT.len(), "every mesh on the loop, again");
+    assert_ne!(samples_x(&state.world), before_x, "spline_data follows");
+    // The longer path takes another chunk, and each draws its own mesh
+    // (a chunk's name is unique, so none could be there twice)
+    assert_eq!(
+        chunks(&state.world),
+        first_chunks + 1,
+        "the bend pulled out is longer"
+    );
+    for e in state.world.all_entities() {
+        if e.name.starts_with("path__chunk_") {
+            assert_eq!(model_asset(&state.world, &e.name), Some(e.name.clone()));
+        }
+    }
+    let after = frame(&mut renderer, device, queue, &state.world, &camera);
+    let moved = pixels_apart(&before, &after);
+    assert!(moved > 50, "the track moved {moved} pixels");
+
+    editor.undo();
+    sweep(&mut state, &mut renderer, &editor.spline_file());
+    assert_eq!(
+        chunks(&state.world),
+        first_chunks,
+        "the chunks are made anew: the one the longer path took is gone"
+    );
+    let undone = frame(&mut renderer, device, queue, &state.world, &camera);
+    assert_eq!(
+        pixels_apart(&undone, &before),
+        0,
+        "undo puts the track back"
+    );
 }

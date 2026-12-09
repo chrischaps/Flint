@@ -33,6 +33,19 @@ const MIN_TURN_SPEED: f32 = 2.5;
 const SLIP_HOLD: f32 = 4.0;
 /// The chassis' reach for a contact, m: a touch within this of a wall is one.
 const CONTACT_REACH: f32 = 0.02;
+/// How squarely a touch must hold the chassis up, against the direction its
+/// wheels stand on (a cosine), to be the ground under them rather than a
+/// wall: 45 degrees.
+const GROUND_FACING: f32 = 0.7;
+/// The speed under which the pivot assist is full, m/s; it eases out by
+/// `MIN_TURN_SPEED`.
+const PIVOT_FULL: f32 = 1.0;
+/// The steering from which the pivot assist is full, of full lock: the turn
+/// it makes way for is in proportion to the steering already.
+const PIVOT_STEER: f32 = 0.25;
+/// The least a surface's normal is along the vehicle's up for a wheel to
+/// stand on it while pivoting: 60 degrees off it and steeper is a wall.
+const WALL_UP: f32 = 0.5;
 /// The speed under the cap over which the engine eases off, m/s.
 const CAP_EASE: f32 = 0.5;
 /// The side friction of a handbrake wheel, against 1 for a rolling one.
@@ -60,6 +73,7 @@ pub struct Tuning {
     pub scrub: f32,
     pub air_control: f32,
     pub air_drag: f32,
+    pub pivot: f32,
     pub tyre_grip: f32,
     pub suspension_stiffness: f32,
     pub suspension_damping: f32,
@@ -91,6 +105,7 @@ impl Tuning {
             scrub: v.f32("scrub", 0.0),
             air_control: v.f32("air_control", 0.0).clamp(0.0, 1.0),
             air_drag: v.f32("air_drag", 1.0).clamp(0.0, 1.0),
+            pivot: v.f32("pivot", 0.0).clamp(0.0, 1.0),
             tyre_grip: v.f32("tyre_grip", 1.8),
             suspension_stiffness: v.f32("suspension_stiffness", 40.0),
             suspension_damping: v.f32("suspension_damping", 3.5),
@@ -272,8 +287,14 @@ pub struct Vehicle {
     prev_velocity: Option<V3>,
     pub snapshot: Snapshot,
     pub wheel_seen: Vec<WheelSeen>,
-    /// A `vehicle_place` the next step carries out: position and yaw.
-    pub place: Option<([f32; 3], f32)>,
+    /// What the step before the last saw of each wheel, which a frame
+    /// between steps poses the wheels from (#1683); empty before a vehicle's
+    /// second step
+    pub wheel_was: Vec<WheelSeen>,
+    /// A `vehicle_place` since the last step: the body was put there at
+    /// rest by physics (#1650), and the next step starts the controller
+    /// afresh (no acceleration from the jump, the wheels straight).
+    pub placed: bool,
     /// The steps this vehicle has been driven.
     pub steps: u64,
 }
@@ -308,7 +329,8 @@ impl Vehicle {
                 ..Snapshot::default()
             },
             wheel_seen: vec![WheelSeen::default(); n],
-            place: None,
+            wheel_was: Vec::new(),
+            placed: false,
             steps: 0,
         }
     }
@@ -375,7 +397,9 @@ impl Vehicle {
         self.steps += 1;
 
         // The mass, its centre and the box's inertia (`rigidbody` has none
-        // of them), set again when the tuning moves
+        // of them), set again when the tuning moves. They are the body's
+        // whole mass: physics' colliders carry none (#1762, #1654; test
+        // `vehicle_mass_is_the_bodys_whole_mass_whatever_its_chassis_box`)
         let mass_key = (tuning.mass, tuning.center_of_mass, chassis_size);
         if self.mass_set != Some(mass_key) {
             let body = &mut physics.bodies_mut()[handle];
@@ -384,15 +408,9 @@ impl Vehicle {
             self.mass_set = Some(mass_key);
         }
 
-        // A `vehicle_place`: there, at rest
-        if let Some(([x, y, z], yaw)) = self.place.take() {
-            let body = &mut physics.bodies_mut()[handle];
-            body.set_position(
-                Isometry::from_parts(vector![x, y, z].into(), rotation_of_yaw(yaw)),
-                true,
-            );
-            body.set_linvel(V3::zeros(), true);
-            body.set_angvel(V3::zeros(), true);
+        // A `vehicle_place`: physics has put the body there at rest
+        // this step (#1650); the controller starts from it
+        if std::mem::take(&mut self.placed) {
             self.prev_velocity = None;
             self.steer = 0.0;
         }
@@ -454,6 +472,20 @@ impl Vehicle {
         let rate = tuning.yaw_rate(speed, input.turn_scale).to_radians();
         let radius = speed.abs().max(MIN_TURN_SPEED) / rate.max(1e-4);
         let max_angle = (self.wheelbase() / radius).atan();
+        // The pivot assist (#1675): near a standstill the tyres give up the
+        // side friction that holds the nose where it is, and the engine the
+        // share of its push that goes into what the chassis is against
+        let pivot = pivot_share(tuning, throttle, steer, vel.norm());
+        // Asked here rather than read from the snapshot: that is the nearest
+        // touch alone, less the ground's. The ground itself takes no push,
+        // its normal being square to the nose.
+        let into = if pivot > 0.0 {
+            let mut into = 0.0f32;
+            each_touch(physics, handle, |_, n, _| into = into.max(-fwd.dot(&n)));
+            into.min(1.0)
+        } else {
+            0.0
+        };
         let drive_wheels = self.wheels.iter().filter(|w| w.drive).count().max(1) as f32;
         let brake_wheels = self.wheels.iter().filter(|w| w.brake).count().max(1) as f32;
         let hand_wheels = self.wheels.iter().filter(|w| w.handbrake).count().max(1) as f32;
@@ -470,7 +502,7 @@ impl Vehicle {
             cap + speed
         };
         let ease = (under / CAP_EASE).clamp(0.0, 1.0);
-        let engine = throttle * mass * accel_now * ease / drive_wheels;
+        let engine = throttle * mass * accel_now * ease * (1.0 - pivot * into) / drive_wheels;
         let wheel_tuning = wheel_tuning(tuning);
         let controller = self.controller.as_mut().expect("made above");
         for (spec, wheel) in self.wheels.iter().zip(controller.wheels_mut()) {
@@ -501,6 +533,9 @@ impl Vehicle {
             } else {
                 1.0
             };
+            // A pivoting vehicle's tyres slide too, on every wheel: each
+            // one is off the axis it turns about
+            let side = side.min(1.0 - pivot);
             wheel.side_friction_stiffness = if locked {
                 HANDBRAKE_SIDE_FRICTION.min(side)
             } else {
@@ -509,16 +544,34 @@ impl Vehicle {
         }
 
         // Rapier's raycast wheels, against the last step's colliders, the
-        // vehicle's own body and every sensor left out
+        // vehicle's own body and every sensor left out, and the walls a
+        // pivoting vehicle's wheels swing into
         let filter = QueryFilter::default()
             .exclude_rigid_body(handle)
             .exclude_sensors();
+        let walls = if pivot > 0.0 {
+            walls_under_wheels(physics, handle, &self.wheels, filter)
+        } else {
+            Vec::new()
+        };
+        let not_a_wall = |c: ColliderHandle, _: &Collider| !walls.contains(&c);
+        let filter = if walls.is_empty() {
+            filter
+        } else {
+            filter.predicate(&not_a_wall)
+        };
         {
             let sets = physics.rapier_mut();
             controller.update_vehicle(dt, sets.bodies, sets.colliders, sets.queries, filter);
         }
 
-        // What each wheel saw
+        // What each wheel saw, the last step's kept for the frames between
+        // this step and the next
+        self.wheel_was = if self.steps > 1 {
+            self.wheel_seen.clone()
+        } else {
+            Vec::new()
+        };
         let mut ground_colliders = Vec::new();
         let mut contacts = Vec::new();
         for (i, (spec, wheel)) in self.wheels.iter().zip(controller.wheels()).enumerate() {
@@ -669,7 +722,12 @@ impl Vehicle {
         }
 
         // The chassis against anything but the ground under its wheels
-        let contact = chassis_contact(physics, handle, &ground_colliders);
+        let stands_on = contacts
+            .iter()
+            .fold(V3::zeros(), |a, c| a + c)
+            .try_normalize(1e-4)
+            .unwrap_or(up);
+        let contact = chassis_contact(physics, handle, &ground_colliders, &stands_on);
         let was = self.snapshot.contact;
         let impact = match (&contact, was) {
             (Some((n, other)), false) => {
@@ -705,6 +763,22 @@ impl Vehicle {
         };
         true
     }
+}
+
+/// How far the pivot assist (#1675) has let the tyres go, 0 to 1: `pivot`
+/// near a standstill, easing to nothing at the slowest speed the turn-rate
+/// curve's radius is taken at. Below that speed rolling wheels turn the
+/// vehicle at less than the rate the curve asks for, and the rest can only
+/// come from the tyres sliding. Only with the throttle on: a parked vehicle
+/// stays put when its wheel is turned, and one reversing off a wall is on
+/// its way already.
+fn pivot_share(tuning: &Tuning, throttle: f32, steer: f32, travel: f32) -> f32 {
+    if tuning.pivot <= 0.0 || throttle <= 0.0 {
+        return 0.0;
+    }
+    let slow = (MIN_TURN_SPEED - travel) / (MIN_TURN_SPEED - PIVOT_FULL);
+    let turned = steer.abs() / PIVOT_STEER;
+    tuning.pivot * slow.clamp(0.0, 1.0) * turned.min(1.0)
 }
 
 /// The yaw assist: the yaw rate about `n` pulled toward the turn-rate
@@ -777,17 +851,84 @@ fn other_velocity(physics: &PhysicsSystem, collider: ColliderHandle) -> V3 {
 
 /// The nearest touch between the vehicle's colliders and any other solid
 /// collider that isn't the ground under its wheels: its normal (pointing
-/// at the chassis) and the collider touched. From the last step's
-/// colliders, as the wheels' rays are: Rapier's narrow phase isn't lent to
-/// a package (#1649).
+/// at the chassis) and the collider touched.
+///
+/// The ground is a touch, not a collider: one of a collider under a wheel
+/// (`ground`) that faces the way the wheels stand (`stands_on`). A wheel
+/// beside a wall can find the wall with its ray (its hub is out at the
+/// chassis' side, and on a banked bend's inside it leans in), and a level
+/// that is one mesh is ground and walls at once; neither makes the wall the
+/// chassis then hits ground (#1674).
 fn chassis_contact(
     physics: &PhysicsSystem,
     handle: RigidBodyHandle,
     ground: &[ColliderHandle],
+    stands_on: &V3,
 ) -> Option<(V3, ColliderHandle)> {
-    let body = physics.bodies().get(handle)?;
-    let colliders = physics.colliders();
     let mut best: Option<(f32, V3, ColliderHandle)> = None;
+    each_touch(physics, handle, |dist, normal, other| {
+        if ground.contains(&other) && normal.dot(stands_on) > GROUND_FACING {
+            return;
+        }
+        if best.is_none_or(|(d, _, _)| dist < d) {
+            best = Some((dist, normal, other));
+        }
+    });
+    best.map(|(_, n, c)| (n, c))
+}
+
+/// The colliders the wheels' rays would stand on that are walls to them: a
+/// ray that meets a face steeper than `WALL_UP`, or that starts inside (a
+/// wheel outside its chassis swings into a wall as the vehicle turns against
+/// it, and its spring, pressed to its stop there, would throw the vehicle
+/// back). Not one that another wheel stands on, such as a level that is one
+/// mesh.
+fn walls_under_wheels(
+    physics: &PhysicsSystem,
+    handle: RigidBodyHandle,
+    wheels: &[WheelSpec],
+    filter: QueryFilter,
+) -> Vec<ColliderHandle> {
+    let (bodies, colliders) = (physics.bodies(), physics.colliders());
+    let Some(body) = bodies.get(handle) else {
+        return Vec::new();
+    };
+    let up = body.rotation() * V3::y();
+    let (mut walls, mut stood_on) = (Vec::new(), Vec::new());
+    for w in wheels {
+        let [x, y, z] = w.attach;
+        let ray = Ray::new(body.position() * point![x, y, z], -up);
+        let longest = w.rest_length + w.radius;
+        let hit = physics
+            .queries()
+            .cast_ray_and_get_normal(bodies, colliders, &ray, longest, true, filter);
+        if let Some((collider, hit)) = hit {
+            if hit.time_of_impact > 0.0 && hit.normal.dot(&up) > WALL_UP {
+                stood_on.push(collider);
+            } else {
+                walls.push(collider);
+            }
+        }
+    }
+    walls.retain(|c| !stood_on.contains(c));
+    walls
+}
+
+/// Each solid collider of another body the vehicle's colliders touch: how
+/// far off it is, the normal there (pointing at the chassis) and which.
+/// From the last step's colliders, as the wheels' rays are, by a query of
+/// its own within `CONTACT_REACH`; written before
+/// `PhysicsSystem::contacts_of` (#1649), which lists only the pairs Rapier
+/// holds an active contact for.
+fn each_touch(
+    physics: &PhysicsSystem,
+    handle: RigidBodyHandle,
+    mut touch: impl FnMut(f32, V3, ColliderHandle),
+) {
+    let Some(body) = physics.bodies().get(handle) else {
+        return;
+    };
+    let colliders = physics.colliders();
     for own in body.colliders() {
         let Some(mine) = colliders.get(*own) else {
             continue;
@@ -802,7 +943,7 @@ fn chassis_contact(
                 let Some(theirs) = colliders.get(*other) else {
                     return true;
                 };
-                if theirs.parent() == Some(handle) || theirs.is_sensor() || ground.contains(other) {
+                if theirs.parent() == Some(handle) || theirs.is_sensor() {
                     return true;
                 }
                 if let Ok(Some(c)) = parry_query::contact(
@@ -812,28 +953,53 @@ fn chassis_contact(
                     theirs.shape(),
                     CONTACT_REACH,
                 ) {
-                    let normal = -c.normal1.into_inner();
-                    if best.is_none_or(|(d, _, _)| c.dist < d) {
-                        best = Some((c.dist, normal, *other));
-                    }
+                    touch(c.dist, -c.normal1.into_inner(), *other);
                 }
                 true
             });
     }
-    best.map(|(_, n, c)| (n, c))
 }
 
 /// A wheel child's local pose for its spring, steering and spin, in the
 /// vehicle's frame: position, and rotation as `[x, y, z, w]`.
 pub fn wheel_pose(spec: &WheelSpec, seen: &WheelSeen) -> ([f32; 3], [f32; 4]) {
+    wheel_pose_between(spec, None, seen, 1.0)
+}
+
+/// [`wheel_pose`] for a frame drawn `alpha` of a step after the last step
+/// (#1683): the spring's length, the steering and the spin blended from
+/// what the step before saw (`was`), as physics draws the chassis between
+/// its steps, so a wheel turns and travels on every frame at 144 Hz. Rapier's
+/// spin is an angle it keeps adding to, so the blend never turns the long
+/// way round.
+pub fn wheel_pose_between(
+    spec: &WheelSpec,
+    was: Option<&WheelSeen>,
+    seen: &WheelSeen,
+    alpha: f32,
+) -> ([f32; 3], [f32; 4]) {
     let [x, y, z] = spec.attach;
-    let length = if seen.length > 0.0 {
-        seen.length
-    } else {
-        spec.rest_length
+    let length_of = |s: &WheelSeen| {
+        if s.length > 0.0 {
+            s.length
+        } else {
+            spec.rest_length
+        }
     };
-    let steer = UnitQuaternion::from_axis_angle(&Vector::y_axis(), seen.steering);
-    let spin = UnitQuaternion::from_axis_angle(&Vector::x_axis(), seen.rotation);
+    let (length, steering, rotation) = match was {
+        Some(was) if alpha < 1.0 => {
+            let t = alpha.clamp(0.0, 1.0);
+            let mix = |a: f32, b: f32| a + (b - a) * t;
+            (
+                mix(length_of(was), length_of(seen)),
+                mix(was.steering, seen.steering),
+                mix(was.rotation, seen.rotation),
+            )
+        }
+        _ => (length_of(seen), seen.steering, seen.rotation),
+    };
+    let steer = UnitQuaternion::from_axis_angle(&Vector::y_axis(), steering);
+    let spin = UnitQuaternion::from_axis_angle(&Vector::x_axis(), rotation);
     let q = steer * spin;
     ([x, y - length, z], [q.i, q.j, q.k, q.w])
 }

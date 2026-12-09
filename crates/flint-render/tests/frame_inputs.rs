@@ -15,6 +15,17 @@ use flint_ecs::FlintWorld;
 use flint_render::{Camera, FrameInputs, RendererConfig, SceneBinding, SceneRenderer};
 use std::path::PathBuf;
 
+/// The kernel's styles and ASCII, the per-entity style these tests draw
+/// the mask with, the ascii package's since #1982, as a host that lists
+/// the package registers it.
+fn ascii_styles() -> flint_render::stylize::StyleRegistry {
+    let mut styles = flint_render::stylize::StyleRegistry::new();
+    styles
+        .register_from(flint_ascii::PACKAGE_NAME, &flint_ascii::STYLE)
+        .unwrap();
+    styles
+}
+
 const SIZE: u32 = 96;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
@@ -65,6 +76,8 @@ fn gpu() -> Option<Gpu> {
 }
 
 impl Gpu {
+    /// A renderer with the terrain package's feature (#1740), which draws
+    /// the terrain the package's binder builds, as every host's does.
     fn renderer(&self) -> SceneRenderer {
         SceneRenderer::new_headless(
             self.device,
@@ -72,7 +85,27 @@ impl Gpu {
             FORMAT,
             SIZE,
             SIZE,
-            RendererConfig::default(),
+            RendererConfig {
+                features: vec![Box::new(flint_terrain::render::TerrainFeature::new())],
+                styles: Some(ascii_styles()),
+                ..Default::default()
+            },
+        )
+    }
+
+    /// A renderer with the sprite package's feature, which reads a scene's
+    /// sprites and their 2D UI (#1665), as a host gives it one.
+    fn renderer_with_sprites(&self) -> SceneRenderer {
+        SceneRenderer::new_headless(
+            self.device,
+            self.queue,
+            FORMAT,
+            SIZE,
+            SIZE,
+            RendererConfig {
+                features: vec![Box::new(flint_sprite::SpriteFeature::new())],
+                ..Default::default()
+            },
         )
     }
 
@@ -160,7 +193,7 @@ fn boxed(world: &mut FlintWorld, name: &str, half: f64) {
 /// The fixture scene whose folder the terrain's heightmap is found from.
 fn fixture_scene() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/scenes/style_terrain.scene.toml")
+        .join("../../tests/fixtures/scenes/terrain_grass.scene.toml")
 }
 
 /// A world with one heightmap terrain, 80 m square around the origin,
@@ -197,7 +230,10 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     };
     use flint_render::entity_style::set_entity_style;
     let (mut world, ground) = terrain_world();
-    let binding = SceneBinding::for_scene(&fixture_scene());
+    let binding = SceneBinding::over(
+        flint_core::project::AssetScope::for_scene(&fixture_scene()),
+        &ascii_styles(),
+    );
     let mut renderer = gpu.renderer();
     // The terrain package builds the terrain after the bind (#1615), as
     // every host does
@@ -206,21 +242,18 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
         &mut renderer,
         gpu.device,
         gpu.queue,
-        &world,
+        &mut world,
         &mut bound,
+        None,
     )
+    .into_iter()
+    .next()
     .expect("the scene's terrain loaded");
     assert_eq!(terrain.entity, ground);
     assert_eq!(terrain.heightmap_size, (257, 257));
     let plain = gpu.frame(&mut renderer, &world, &FrameInputs::default());
 
-    set_entity_style(
-        &mut world,
-        &flint_render::stylize::StyleRegistry::new(),
-        ground,
-        "ascii",
-    )
-    .unwrap();
+    set_entity_style(&mut world, &ascii_styles(), ground, "ascii").unwrap();
     let styled = gpu.frame(&mut renderer, &world, &FrameInputs::default());
     // The bottom rows are all ground: glyphs there, since the binding named
     // the terrain's entity for the mask
@@ -232,16 +265,17 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     );
 
     // The next scene has no terrain: nothing of this one's is drawn
-    let empty = FlintWorld::new();
+    let mut empty = FlintWorld::new();
     let mut bound = renderer.bind_scene(gpu.device, gpu.queue, &empty, &binding);
     let terrain = flint_terrain::scene::bind_terrain(
         &mut renderer,
         gpu.device,
         gpu.queue,
-        &empty,
+        &mut empty,
         &mut bound,
+        None,
     );
-    assert!(terrain.is_none() && bound.grass.is_none());
+    assert!(terrain.is_empty());
     let after = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
     let mut fresh = gpu.renderer();
     fresh.bind_scene(gpu.device, gpu.queue, &empty, &binding);
@@ -252,8 +286,243 @@ fn a_bound_scene_draws_its_terrain_masked_and_the_next_forgets_it() {
     );
 }
 
-/// #802: the renderer reads sprites, their 2D UI and materials, and the
-/// terrain package the terrain (#1615), through the typed view, so a wrong
+/// #1889: a terrain streamed in draws nothing while its chunks are staged
+/// a share at a time, then, committed, the pixels the scene's bind draws of
+/// it; removed, the frame is the empty scene's again.
+#[test]
+fn a_staged_terrain_draws_once_committed_as_the_bind_draws_it_and_goes_when_removed() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    use flint_terrain::render::{TerrainFeature, TerrainSplat};
+    let (mut world, ground) = terrain_world();
+    let binding = SceneBinding::for_scene(&fixture_scene());
+
+    // What the bind draws of it
+    let mut bound_renderer = gpu.renderer();
+    let mut bound = bound_renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
+    flint_terrain::scene::bind_terrain(
+        &mut bound_renderer,
+        gpu.device,
+        gpu.queue,
+        &mut world,
+        &mut bound,
+        None,
+    );
+    let bound_frame = gpu.frame(&mut bound_renderer, &world, &FrameInputs::default());
+
+    // The same terrain, its work done as a streamed tile's, into a renderer
+    // whose bind built nothing of it
+    let mut renderer = gpu.renderer();
+    let mut empty = FlintWorld::new();
+    renderer.bind_scene(gpu.device, gpu.queue, &empty, &binding);
+    let empty_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    let scene_dir = fixture_scene().parent().unwrap().to_path_buf();
+    let mut bake = flint_terrain::stream::TileWork::run(flint_terrain::stream::TileOrder {
+        entity: ground,
+        name: "ground".into(),
+        component: world.get_component(ground, "terrain").unwrap().clone(),
+        position: [-40.0, -1.0, -40.0],
+        project: flint_core::project::Project::for_scene(&fixture_scene()),
+        scene_dir: scene_dir.clone(),
+    })
+    .expect("the terrain's work");
+    let scope = renderer.asset_scope();
+    let config = bake.made.config.clone();
+    let count = bake.terrain.chunks.len();
+    let transform = flint_core::Transform {
+        position: flint_core::Vec3::new(-40.0, -1.0, -40.0),
+        ..Default::default()
+    };
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.stage(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &bake.terrain.chunks,
+        0,
+        config.lod_distance,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    ));
+    // One chunk a call, whatever the budget, until all are up
+    let mut next = 0;
+    let mut calls = 0;
+    while next < count {
+        next = feature.stage_chunks(
+            gpu.device,
+            ground,
+            &mut bake.terrain.chunks,
+            bake.levels.as_deref_mut(),
+            &transform,
+            next,
+            Some(0.0),
+            &mut |_, _| {},
+        );
+        calls += 1;
+    }
+    assert_eq!(calls, count);
+    // Each chunk's vertices freed once up
+    assert!(bake.terrain.chunks.iter().all(|c| c.positions.is_empty()));
+    assert!(!feature.has(ground));
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        empty_frame,
+        "a staged terrain is drawn before it is committed"
+    );
+
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.commit(ground));
+    assert!(feature.has(ground));
+    assert!(
+        gpu.frame(&mut renderer, &world, &FrameInputs::default()) == bound_frame,
+        "the streamed terrain draws other pixels than the bind's"
+    );
+
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.remove(ground));
+    assert!(!feature.remove(ground));
+    empty = FlintWorld::new();
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        empty_frame,
+        "a removed terrain is still drawn"
+    );
+}
+
+/// #1893: a streamed tile's stand-in draws while the tile isn't in; once the
+/// tile commits only the tile draws (the bind's pixels, to the byte), and
+/// once it is removed the stand-in draws again.
+#[test]
+fn a_stand_in_draws_until_its_tile_is_in_and_again_once_it_goes() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    use flint_terrain::render::{TerrainFeature, TerrainSplat};
+    let (mut world, ground) = terrain_world();
+    let binding = SceneBinding::for_scene(&fixture_scene());
+
+    let mut bound_renderer = gpu.renderer();
+    let mut bound = bound_renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
+    flint_terrain::scene::bind_terrain(
+        &mut bound_renderer,
+        gpu.device,
+        gpu.queue,
+        &mut world,
+        &mut bound,
+        None,
+    );
+    let bound_frame = gpu.frame(&mut bound_renderer, &world, &FrameInputs::default());
+
+    let mut renderer = gpu.renderer();
+    let empty = FlintWorld::new();
+    renderer.bind_scene(gpu.device, gpu.queue, &empty, &binding);
+    let empty_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    let scene_dir = fixture_scene().parent().unwrap().to_path_buf();
+    let mut bake = flint_terrain::stream::TileWork::run(flint_terrain::stream::TileOrder {
+        entity: ground,
+        name: "ground".into(),
+        component: world.get_component(ground, "terrain").unwrap().clone(),
+        position: [-40.0, -1.0, -40.0],
+        project: flint_core::project::Project::for_scene(&fixture_scene()),
+        scene_dir: scene_dir.clone(),
+    })
+    .expect("the terrain's work");
+    let scope = renderer.asset_scope();
+    let config = bake.made.config.clone();
+    let transform = flint_core::Transform {
+        position: flint_core::Vec3::new(-40.0, -1.0, -40.0),
+        ..Default::default()
+    };
+    let stand = flint_terrain::stand_in::stand_in(&bake.made.heightmap, &config, None);
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    feature.put_stand_in(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &stand,
+        &transform,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    );
+    assert_eq!(
+        (feature.stand_in_count(), feature.stand_ins_drawn()),
+        (1, 1)
+    );
+    let stand_frame = gpu.frame(&mut renderer, &empty, &FrameInputs::default());
+    assert!(stand_frame != empty_frame, "a stand-in drew nothing");
+
+    // The tile in: its own chunks, the stand-in gone
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.stage(
+        gpu.device,
+        gpu.queue,
+        &scope,
+        ground,
+        &bake.terrain.chunks,
+        0,
+        config.lod_distance,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        TerrainSplat::None,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        &scene_dir,
+    ));
+    let count = bake.terrain.chunks.len();
+    let next = feature.stage_chunks(
+        gpu.device,
+        ground,
+        &mut bake.terrain.chunks,
+        bake.levels.as_deref_mut(),
+        &transform,
+        0,
+        None,
+        &mut |_, _| {},
+    );
+    assert_eq!(next, count);
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        stand_frame,
+        "a staged tile hid its stand-in before it was in"
+    );
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.commit(ground));
+    assert_eq!(feature.stand_ins_drawn(), 0);
+    assert!(
+        gpu.frame(&mut renderer, &world, &FrameInputs::default()) == bound_frame,
+        "with its tile in, a stand-in still drew"
+    );
+
+    // Gone again: the stand-in again
+    let feature = renderer.feature_mut::<TerrainFeature>().unwrap();
+    assert!(feature.remove(ground));
+    assert_eq!(feature.stand_ins_drawn(), 1);
+    assert_eq!(
+        gpu.frame(&mut renderer, &empty, &FrameInputs::default()),
+        stand_frame,
+        "a tile streamed out left no stand-in"
+    );
+}
+
+/// #802: the renderer reads materials, the sprite package's feature sprites
+/// and their 2D UI (#1665), and the terrain package the terrain (#1615),
+/// through the typed view, so a wrong
 /// type or an unknown choice is reported once by entity, component and field,
 /// however many frames read it.
 #[test]
@@ -293,9 +562,16 @@ fn a_mistake_in_a_sprite_its_ui_a_material_or_the_terrain_is_said_once() {
     );
 
     let binding = SceneBinding::for_scene(&fixture_scene());
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.renderer_with_sprites();
     let mut bound = renderer.bind_scene(gpu.device, gpu.queue, &world, &binding);
-    flint_terrain::scene::bind_terrain(&mut renderer, gpu.device, gpu.queue, &world, &mut bound);
+    flint_terrain::scene::bind_terrain(
+        &mut renderer,
+        gpu.device,
+        gpu.queue,
+        &mut world,
+        &mut bound,
+        None,
+    );
     for _ in 0..3 {
         gpu.frame(&mut renderer, &world, &FrameInputs::default());
     }

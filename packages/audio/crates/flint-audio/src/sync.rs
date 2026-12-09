@@ -3,9 +3,18 @@
 //! Follows the same pattern as PhysicsSync: discovers entities with audio components,
 //! starts their sounds, and steers placed ones to the listener each frame.
 //! Also propagates per-frame pitch/volume changes from ECS to Kira sound handles.
+//! A source with a `send` plays a second voice on that bus (#2102), as a
+//! script's sound does (#2077): paused, stopped and pitched with it, and
+//! steered each frame by [`AudioSync::steer_sends`].
 
 use crate::clock::{Observation, PlayClock};
-use crate::engine::{amplitude_to_db, AudioEngine, Bus, SoundHandle, SpatialTrack, FRAME_TWEEN};
+use crate::engine::account::{Asker, Playing};
+use crate::engine::Reading;
+use crate::engine::{
+    amplitude_to_db, AudioEngine, Bus, SendTo, Sent, SoundHandle, SpatialTrack, DEFAULT_ROLLOFF,
+    FRAME_TWEEN, MIN_FADE,
+};
+use crate::level::Level;
 use crate::pan::{volume_and_pan, Ears, Falloff};
 use crate::remote::protocol::state;
 use flint_core::components as comp;
@@ -22,6 +31,8 @@ struct SpatialEntry {
     /// Its own kira spatial track (`?mix=old`). Without one, its sounds are
     /// panned voices on the bus that [`AudioSync::pan_sources`] steers.
     track: Option<SpatialTrack>,
+    /// The sound it plays (#2076)
+    file: String,
     handles: Vec<SoundHandle>,
     last_volume: f64,
     last_pitch: f64,
@@ -37,10 +48,23 @@ struct SpatialEntry {
     clock: PlayClock,
     /// Its bus, and when a one-shot will have played out (#1218)
     sounding: Sounding,
+    /// Its Doppler factor (#2075): `audio_source.doppler`, else the
+    /// project's default
+    doppler: f64,
+    /// How it moves, for its Doppler shift
+    motion: crate::doppler::Motion,
+    /// The Doppler shift its rate was last sent with: 1 is none
+    shift: f64,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
+    /// Its send's voice (#2102)
+    send: Option<Sent>,
 }
 
 /// Non-spatial entry: sound handles + cached parameters
 struct NonSpatialEntry {
+    /// The sound it plays (#2076)
+    file: String,
     handles: Vec<SoundHandle>,
     last_volume: f64,
     last_pitch: f64,
@@ -51,6 +75,31 @@ struct NonSpatialEntry {
     clock: PlayClock,
     /// Its bus, and when a one-shot will have played out (#1218)
     sounding: Sounding,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
+    /// Its send's voice (#2102)
+    send: Option<Sent>,
+}
+
+/// Every voice an entry plays: its own, then its send's. What is done to
+/// the sound (pause, resume, stop, a new rate) is done to both; its volume
+/// and pan are the sound's alone.
+fn voices<'a>(
+    handles: &'a mut [SoundHandle],
+    send: &'a mut Option<Sent>,
+) -> impl Iterator<Item = &'a mut SoundHandle> {
+    handles
+        .iter_mut()
+        .chain(send.iter_mut().map(|s| &mut s.handle))
+}
+
+/// The send `audio_source.send` names, `None` for none or a name that is no
+/// bus (reported once by the view, played unsent as a script's is).
+fn read_send(source: &flint_ecs::ComponentView<'_>, engine: &AudioEngine) -> Option<SendTo> {
+    let names: Vec<&str> = engine.buses().names().collect();
+    let bus = engine.bus(source.opt_choice("send", &names)?)?;
+    let volume = source.f64("send_volume", 1.0).max(0.0);
+    (volume > 0.0).then_some(SendTo { bus, volume })
 }
 
 /// What a source needs to say whether it is sounding on its bus (#1218):
@@ -104,6 +153,10 @@ const CULL_TWEEN: Tween = Tween {
 /// A panned voice's amplitude or pan has to move this much to be sent again.
 const PAN_EPSILON: f32 = 1e-3;
 
+/// A Doppler shift has to move this much to be sent again: about a sixth
+/// of a cent (#2075).
+const SHIFT_STEP: f64 = 1e-4;
+
 /// Tracks which entities have been synced to Kira and holds their sound handles
 #[derive(Default)]
 pub struct AudioSync {
@@ -115,13 +168,17 @@ pub struct AudioSync {
     synced_entities: HashSet<EntityId>,
     /// Autoplay sources that found their sound not yet loaded (a late
     /// bundle, a decode queue) and are waiting for it.
-    waiting: HashSet<EntityId>,
+    waiting: HashMap<EntityId, String>,
     /// Mix as before #138 (the web's `?mix=old`): every loop on, heard or
     /// not, and new placed sources on kira spatial tracks
     old_mix: bool,
     /// Seconds into its sound for each source whose sound is playing, as
     /// of the last [`sample_positions`](Self::sample_positions) (#658).
     positions: HashMap<EntityId, f64>,
+    /// Sources a script's `play_audio` asked to start that haven't yet
+    /// (#2069): no sound until the web's Begin, a sound still loading, an
+    /// entity spawned this frame. Each starts as `autoplay` would.
+    cued: HashSet<EntityId>,
 }
 
 /// How far a desktop source's clock follows each new kira position: those
@@ -141,9 +198,10 @@ impl AudioSync {
             spatial_map: HashMap::new(),
             non_spatial_map: HashMap::new(),
             synced_entities: HashSet::new(),
-            waiting: HashSet::new(),
+            waiting: HashMap::new(),
             old_mix: false,
             positions: HashMap::new(),
+            cued: HashSet::new(),
         }
     }
 
@@ -163,12 +221,12 @@ impl AudioSync {
             ..Default::default()
         };
         for entry in self.spatial_map.values_mut() {
-            for handle in &mut entry.handles {
+            for handle in voices(&mut entry.handles, &mut entry.send) {
                 handle.stop(stop_tween);
             }
         }
         for entry in self.non_spatial_map.values_mut() {
-            for handle in &mut entry.handles {
+            for handle in voices(&mut entry.handles, &mut entry.send) {
                 handle.stop(stop_tween);
             }
         }
@@ -177,6 +235,7 @@ impl AudioSync {
         self.synced_entities.clear();
         self.waiting.clear();
         self.positions.clear();
+        self.cued.clear();
     }
 
     /// Discover entities with `audio_source` components and start their sounds
@@ -186,159 +245,264 @@ impl AudioSync {
         }
 
         for &entity_id in world.entities_with_component(comp::AUDIO_SOURCE) {
-            if self.synced_entities.contains(&entity_id) {
-                continue;
+            if !self.synced_entities.contains(&entity_id) {
+                self.sync_source(world, engine, entity_id);
             }
+        }
+    }
 
-            // Read audio_source fields through the typed view (ADR 0115): a
-            // wrong type or an unknown bus is reported once and reads as the
-            // default (an unknown bus used to be sfx in silence)
-            let source = world.view(entity_id, comp::AUDIO_SOURCE);
-            if !source.exists() {
-                continue;
-            }
+    /// Start `entity_id`'s source: read it, start its sound if it plays
+    /// now (`autoplay`, or cued by [`play`](Self::play)) and keep its
+    /// entry. A source whose sound hasn't loaded waits, unsynced.
+    fn sync_source(&mut self, world: &FlintWorld, engine: &mut AudioEngine, entity_id: EntityId) {
+        // Read audio_source fields through the typed view (ADR 0115): a
+        // wrong type or an unknown bus is reported once and reads as the
+        // default (an unknown bus used to be sfx in silence)
+        let source = world.view(entity_id, comp::AUDIO_SOURCE);
+        if !source.exists() {
+            return;
+        }
 
-            let spatial = source.bool("spatial", true);
-            let autoplay = source.bool("autoplay", true);
-            let looping = source.bool("loop", false);
-            let volume = source.f64("volume", 1.0);
-            let pitch = source.f64("pitch", 1.0);
-            let file = source.str("file", "");
-            // One of the engine's buses: the built-in two and the game's (#730)
-            let bus = {
-                let names: Vec<&str> = engine.buses().names().collect();
-                let name = source.choice("bus", &names, "sfx");
-                engine.bus(name).unwrap_or(Bus::SFX)
+        let spatial = source.bool("spatial", true);
+        // A script's `play_audio` cues a source as if it played on load
+        let autoplay = source.bool("autoplay", true) || self.cued.contains(&entity_id);
+        let looping = source.bool("loop", false);
+        let volume = source.f64("volume", 1.0);
+        let pitch = source.f64("pitch", 1.0);
+        let file = source.str("file", "");
+        // One of the engine's buses: the built-in two and the game's (#730)
+        let bus = {
+            let names: Vec<&str> = engine.buses().names().collect();
+            let name = source.choice("bus", &names, "sfx");
+            engine.bus(name).unwrap_or(Bus::SFX)
+        };
+        let send = read_send(&source, engine);
+        let no_bus = source
+            .raw("bus")
+            .and_then(|v| v.as_str())
+            .filter(|name| engine.bus(name).is_none());
+
+        if file.is_empty() {
+            self.cued.remove(&entity_id);
+            self.synced_entities.insert(entity_id);
+            return;
+        }
+
+        // An autoplay source whose sound isn't loaded yet waits, unsynced,
+        // and starts once it is: on the web the audio arrives in a late
+        // bundle after the first frame (#98).
+        if autoplay && !engine.has_sound(file) {
+            self.waiting
+                .entry(entity_id)
+                .or_insert_with(|| file.to_string());
+            return;
+        }
+        if let Some(name) = no_bus {
+            engine.count_unknown_bus(name);
+        }
+        if self.waiting.remove(&entity_id).is_some() {
+            tracing::info!("audio_source {file} starts: its sound has loaded");
+        }
+        let sounding = Sounding {
+            bus,
+            ends_at: (!looping)
+                .then(|| engine.sound_length(file))
+                .flatten()
+                .map(|secs| engine.now() + Duration::from_secs_f64(secs / pitch.abs().max(1e-3))),
+        };
+        let clock = PlayClock::new(
+            if looping {
+                engine.sound_length(file).unwrap_or(0.0)
+            } else {
+                0.0
+            },
+            if engine.is_remote() {
+                1.0
+            } else {
+                LOCAL_CLOCK_GAIN
+            },
+        );
+
+        if spatial {
+            let doppler = source
+                .opt_f64("doppler")
+                .map(crate::doppler::factor)
+                .unwrap_or(engine.default_doppler());
+            let position = world
+                .get_world_position(entity_id)
+                .unwrap_or_else(|| world.get_transform(entity_id).unwrap_or_default().position);
+
+            let min_distance = source.f32("min_distance", 1.0);
+            let max_distance = source.f32("max_distance", 25.0);
+
+            // The curve between them, as `play_sound_at`'s (#2069)
+            let falloff = Falloff {
+                min: min_distance,
+                max: max_distance,
+                rolloff: source.f32("rolloff", DEFAULT_ROLLOFF),
             };
-
-            if file.is_empty() {
-                self.synced_entities.insert(entity_id);
-                continue;
-            }
-
-            // An autoplay source whose sound isn't loaded yet waits, unsynced,
-            // and starts once it is: on the web the audio arrives in a late
-            // bundle after the first frame (#98).
-            if autoplay && !engine.has_sound(file) {
-                self.waiting.insert(entity_id);
-                continue;
-            }
-            if self.waiting.remove(&entity_id) {
-                tracing::info!("audio_source {file} starts: its sound has loaded");
-            }
-            let sounding = Sounding {
-                bus,
-                ends_at: (!looping)
-                    .then(|| engine.sound_length(file))
-                    .flatten()
-                    .map(|secs| {
-                        Instant::now() + Duration::from_secs_f64(secs / pitch.abs().max(1e-3))
-                    }),
+            let mut entry = SpatialEntry {
+                track: None,
+                file: file.to_string(),
+                handles: Vec::new(),
+                last_volume: volume,
+                last_pitch: pitch,
+                looping,
+                position,
+                falloff,
+                sent: (0.0, 0.0),
+                culled: false,
+                clock,
+                sounding,
+                doppler,
+                motion: Default::default(),
+                shift: 1.0,
+                level: Level::SILENCE,
+                send: None,
             };
-            let clock = PlayClock::new(
-                if looping {
-                    engine.sound_length(file).unwrap_or(0.0)
-                } else {
-                    0.0
-                },
-                if engine.is_remote() {
-                    1.0
-                } else {
-                    LOCAL_CLOCK_GAIN
-                },
-            );
-
-            if spatial {
-                let position = world
-                    .get_world_position(entity_id)
-                    .unwrap_or_else(|| world.get_transform(entity_id).unwrap_or_default().position);
-
-                let min_distance = source.f32("min_distance", 1.0);
-                let max_distance = source.f32("max_distance", 25.0);
-
-                let falloff = Falloff {
-                    min: min_distance,
-                    max: max_distance,
-                    rolloff: crate::engine::DEFAULT_ROLLOFF,
-                };
-                let mut entry = SpatialEntry {
-                    track: None,
-                    handles: Vec::new(),
+            if self.old_mix {
+                match engine.create_spatial_track_with(
+                    position,
+                    (min_distance, max_distance),
+                    falloff.rolloff,
+                    bus,
+                ) {
+                    Ok(mut track) => {
+                        if autoplay {
+                            match engine
+                                .play_on_spatial_track(file, &mut track, volume, pitch, looping)
+                            {
+                                Ok(mut handle) => {
+                                    handle.watch();
+                                    handle.meter();
+                                    entry.handles.push(handle);
+                                }
+                                Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
+                            }
+                        }
+                        entry.track = Some(track);
+                        if !entry.handles.is_empty() {
+                            let there = volume * engine.send_falloff(position, &falloff);
+                            entry.send = send.and_then(|to| {
+                                engine.start_send(file, there, pitch, looping, bus, to)
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to create spatial track: {:?}", e);
+                        return;
+                    }
+                }
+            } else if autoplay {
+                let (gain, pan) =
+                    volume_and_pan(engine.ears().gains(to_glam_vec3(position), &falloff));
+                let amplitude = volume as f32 * gain;
+                match engine.start_panned(file, amplitude as f64, pan, pitch, looping, bus) {
+                    Ok(mut handle) => {
+                        handle.watch();
+                        handle.meter();
+                        entry.handles.push(handle);
+                        entry.sent = (amplitude, pan);
+                        // Heard from everywhere, at half the falloff's dB
+                        let there = volume * engine.send_falloff(position, &falloff);
+                        entry.send = send
+                            .and_then(|to| engine.start_send(file, there, pitch, looping, bus, to));
+                    }
+                    Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
+                }
+            }
+            self.spatial_map.insert(entity_id, entry);
+        } else {
+            // Non-spatial: play directly on the main track
+            let mut handles = Vec::new();
+            let mut sent = None;
+            if autoplay && engine.has_sound(file) {
+                match engine.start_panned(file, volume, 0.0, pitch, looping, bus) {
+                    Ok(mut handle) => {
+                        handle.watch();
+                        handle.meter();
+                        handles.push(handle);
+                        sent = send.and_then(|to| {
+                            engine.start_send(file, volume, pitch, looping, bus, to)
+                        });
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to play non-spatial '{}': {:?}", file, e)
+                    }
+                }
+            }
+            self.non_spatial_map.insert(
+                entity_id,
+                NonSpatialEntry {
+                    file: file.to_string(),
+                    handles,
                     last_volume: volume,
                     last_pitch: pitch,
                     looping,
-                    position,
-                    falloff,
-                    sent: (0.0, 0.0),
                     culled: false,
                     clock,
                     sounding,
-                };
-                if self.old_mix {
-                    match engine.create_spatial_track(position, min_distance, max_distance, bus) {
-                        Ok(mut track) => {
-                            if autoplay {
-                                match engine
-                                    .play_on_spatial_track(file, &mut track, volume, pitch, looping)
-                                {
-                                    Ok(mut handle) => {
-                                        handle.watch();
-                                        entry.handles.push(handle);
-                                    }
-                                    Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
-                                }
-                            }
-                            entry.track = Some(track);
-                        }
-                        Err(e) => {
-                            tracing::warn!("Failed to create spatial track: {:?}", e);
-                            continue;
-                        }
-                    }
-                } else if autoplay {
-                    let (gain, pan) =
-                        volume_and_pan(engine.ears().gains(to_glam_vec3(position), &falloff));
-                    let amplitude = volume as f32 * gain;
-                    match engine.start_panned(file, amplitude as f64, pan, pitch, looping, bus) {
-                        Ok(mut handle) => {
-                            handle.watch();
-                            entry.handles.push(handle);
-                            entry.sent = (amplitude, pan);
-                        }
-                        Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
-                    }
-                }
-                self.spatial_map.insert(entity_id, entry);
-            } else {
-                // Non-spatial: play directly on the main track
-                let mut handles = Vec::new();
-                if autoplay && engine.has_sound(file) {
-                    match engine.start_panned(file, volume, 0.0, pitch, looping, bus) {
-                        Ok(mut handle) => {
-                            handle.watch();
-                            handles.push(handle);
-                        }
-                        Err(e) => {
-                            tracing::warn!("Failed to play non-spatial '{}': {:?}", file, e)
-                        }
-                    }
-                }
-                self.non_spatial_map.insert(
-                    entity_id,
-                    NonSpatialEntry {
-                        handles,
-                        last_volume: volume,
-                        last_pitch: pitch,
-                        looping,
-                        culled: false,
-                        clock,
-                        sounding,
-                    },
-                );
-            }
-
-            self.synced_entities.insert(entity_id);
+                    level: Level::SILENCE,
+                    send: sent,
+                },
+            );
         }
+
+        self.cued.remove(&entity_id);
+        self.synced_entities.insert(entity_id);
+    }
+
+    /// Start `entity`'s `audio_source` from its beginning (#2069), a loop
+    /// or a one-shot, `autoplay` or not: one already playing fades out
+    /// over [`MIN_FADE`] and a new sound starts at 0, so
+    /// [`position`](Self::position) counts up from there. The source is read
+    /// afresh, as when the scene loaded. One not started yet (no sound
+    /// device until the web's Begin, a sound still loading, an entity
+    /// spawned this frame) is cued and starts when it can. Under `?mix=old`
+    /// its spatial track is made again, which cuts the old sound's fade.
+    pub fn play(&mut self, entity: EntityId, world: &FlintWorld, engine: &mut AudioEngine) {
+        self.stop_handles(entity, MIN_FADE);
+        self.spatial_map.remove(&entity);
+        self.non_spatial_map.remove(&entity);
+        self.synced_entities.remove(&entity);
+        self.positions.remove(&entity);
+        self.cued.insert(entity);
+        if engine.is_available() {
+            self.sync_source(world, engine, entity);
+        }
+    }
+
+    /// Stop `entity`'s `audio_source`, fading over `fade` (at least
+    /// [`MIN_FADE`]), until [`play`](Self::play) starts it again (#2069).
+    /// Its entry stays, so a later `play` starts it at once; a cue not yet
+    /// started is dropped. An `autoplay` source still waiting for its sound
+    /// to load starts once it has.
+    pub fn stop(&mut self, entity: EntityId, fade: Duration) {
+        self.cued.remove(&entity);
+        self.stop_handles(entity, fade.max(MIN_FADE));
+        self.positions.remove(&entity);
+    }
+
+    /// Stop and let go of `entity`'s sounds, fading over `fade`. kira (and
+    /// the worklet) play a stop's fade out after the handle is gone.
+    fn stop_handles(&mut self, entity: EntityId, fade: Duration) {
+        let tween = Tween {
+            duration: fade,
+            ..Default::default()
+        };
+        let (handles, send, culled) = if let Some(e) = self.spatial_map.get_mut(&entity) {
+            (&mut e.handles, &mut e.send, &mut e.culled)
+        } else if let Some(e) = self.non_spatial_map.get_mut(&entity) {
+            (&mut e.handles, &mut e.send, &mut e.culled)
+        } else {
+            return;
+        };
+        for handle in voices(handles, send) {
+            handle.stop(tween);
+        }
+        handles.clear();
+        *send = None;
+        *culled = false;
     }
 
     /// Update spatial positions for entities that have moved
@@ -359,6 +523,38 @@ impl AudioSync {
             if let Some(track) = &mut entry.track {
                 track.set_position(to_glam_vec3(position), tween);
             }
+        }
+    }
+
+    /// Step each placed source's motion by `dt` seconds of game time, from
+    /// where [`update_positions`](Self::update_positions) last put it, and
+    /// send each with a Doppler factor the pitch its motion and the
+    /// listener's (`ear`, moving at `ear_v`) make (#2075): `audio_source.pitch`
+    /// times the shift. A culled loop's shift waits until it is heard again.
+    pub fn move_sources(&mut self, dt: f64, ear: glam::Vec3, ear_v: glam::Vec3) {
+        for entry in self.spatial_map.values_mut() {
+            let at = to_glam_vec3(entry.position);
+            entry.motion.step(at, dt as f32);
+            if entry.handles.is_empty() || entry.culled {
+                continue;
+            }
+            let shift =
+                crate::doppler::ratio(entry.doppler, at, entry.motion.velocity(), ear, ear_v);
+            if (shift - entry.shift).abs() < SHIFT_STEP {
+                continue;
+            }
+            let rate = kira::PlaybackRate(entry.last_pitch * shift);
+            for handle in voices(&mut entry.handles, &mut entry.send) {
+                handle.set_playback_rate(rate, FRAME_TWEEN);
+            }
+            entry.shift = shift;
+        }
+    }
+
+    /// Forget how every source moved: across a camera cut (#2075).
+    pub fn reset_motion(&mut self) {
+        for entry in self.spatial_map.values_mut() {
+            entry.motion.reset();
         }
     }
 
@@ -388,6 +584,29 @@ impl AudioSync {
         }
     }
 
+    /// Steer each source's send to what it should play at now (#2102): its
+    /// volume, a placed one's falloff at half the decibels, under the buses
+    /// its sound goes through and its send doesn't, as a script's send is
+    /// steered ([`AudioEngine::steer_sends`]). A culled source's send is
+    /// paused with it. Call once a frame, after
+    /// [`pan_sources`](Self::pan_sources).
+    pub fn steer_sends(&mut self, engine: &AudioEngine) {
+        let now = engine.now();
+        for e in self.spatial_map.values_mut() {
+            let Some(send) = e.send.as_mut().filter(|_| !e.culled) else {
+                continue;
+            };
+            let off = engine.send_falloff(e.position, &e.falloff);
+            engine.steer_send(send, e.last_volume * off, e.sounding.bus, now);
+        }
+        for e in self.non_spatial_map.values_mut() {
+            let Some(send) = e.send.as_mut().filter(|_| !e.culled) else {
+                continue;
+            };
+            engine.steer_send(send, e.last_volume, e.sounding.bus, now);
+        }
+    }
+
     /// Pause looping sources nobody can hear, and resume them when someone
     /// can (#138): a spatial loop past its `max_distance` from `listener`,
     /// and any loop at volume 0 (Float starts its songs, weather beds and
@@ -409,7 +628,7 @@ impl AudioSync {
                 listener.is_some_and(|l| (l - entry.position).length() > entry.falloff.max * reach);
             let cull = !self.old_mix && (far || entry.last_volume <= SILENT_VOLUME);
             if cull != entry.culled {
-                for handle in &mut entry.handles {
+                for handle in voices(&mut entry.handles, &mut entry.send) {
                     if cull {
                         handle.pause(CULL_TWEEN);
                     } else {
@@ -425,7 +644,7 @@ impl AudioSync {
             }
             let cull = !self.old_mix && entry.last_volume <= SILENT_VOLUME;
             if cull != entry.culled {
-                for handle in &mut entry.handles {
+                for handle in voices(&mut entry.handles, &mut entry.send) {
                     if cull {
                         handle.pause(CULL_TWEEN);
                     } else {
@@ -447,6 +666,8 @@ impl AudioSync {
             if remote || entry.track.is_some() {
                 counts.voices += entry.handles.len();
             }
+            // A send is a voice on a bus, which the engine doesn't hold
+            counts.voices += usize::from(entry.send.is_some());
             if remote {
                 counts.tracks += usize::from(entry.track.is_some());
             }
@@ -458,6 +679,7 @@ impl AudioSync {
             if remote {
                 counts.voices += entry.handles.len();
             }
+            counts.voices += usize::from(entry.send.is_some());
             if entry.culled {
                 counts.paused_voices += entry.handles.len();
             }
@@ -476,19 +698,31 @@ impl AudioSync {
     pub fn update_parameters(&mut self, world: &FlintWorld) {
         // Update spatial entries
         for (entity_id, entry) in &mut self.spatial_map {
-            let (volume, pitch) = read_audio_params(world, *entity_id);
+            let (volume, pitch, rolloff) = read_audio_params(world, *entity_id);
+            // Read live as volume is (#2069); `pan_sources` sends it. A
+            // kira spatial track (`?mix=old`) keeps the curve it was made with.
+            entry.falloff.rolloff = rolloff;
+            // A Doppler factor a script sets takes from the next frame (#2075)
+            if let Some(d) = world
+                .view(*entity_id, comp::AUDIO_SOURCE)
+                .opt_f64("doppler")
+            {
+                entry.doppler = crate::doppler::factor(d);
+            }
 
             let vol_changed = entry.track.is_some() && (volume - entry.last_volume).abs() > 0.001;
             let pitch_changed = (pitch - entry.last_pitch).abs() > 0.001;
 
-            if vol_changed || pitch_changed {
+            if vol_changed {
                 for handle in &mut entry.handles {
-                    if vol_changed {
-                        handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
-                    }
-                    if pitch_changed {
-                        handle.set_playback_rate(kira::PlaybackRate(pitch), PARAM_TWEEN);
-                    }
+                    handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
+                }
+            }
+            if pitch_changed {
+                // Heard times its Doppler shift (#2075)
+                let rate = kira::PlaybackRate(pitch * entry.shift);
+                for handle in voices(&mut entry.handles, &mut entry.send) {
+                    handle.set_playback_rate(rate, PARAM_TWEEN);
                 }
             }
             entry.last_volume = volume;
@@ -497,17 +731,19 @@ impl AudioSync {
 
         // Update non-spatial entries
         for (entity_id, entry) in &mut self.non_spatial_map {
-            let (volume, pitch) = read_audio_params(world, *entity_id);
+            let (volume, pitch, _) = read_audio_params(world, *entity_id);
 
             let vol_changed = (volume - entry.last_volume).abs() > 0.001;
             let pitch_changed = (pitch - entry.last_pitch).abs() > 0.001;
 
             if vol_changed || pitch_changed {
-                for handle in &mut entry.handles {
-                    if vol_changed {
+                if vol_changed {
+                    for handle in &mut entry.handles {
                         handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
                     }
-                    if pitch_changed {
+                }
+                if pitch_changed {
+                    for handle in voices(&mut entry.handles, &mut entry.send) {
                         handle.set_playback_rate(kira::PlaybackRate(pitch), PARAM_TWEEN);
                     }
                 }
@@ -527,7 +763,8 @@ impl AudioSync {
         let entries = self
             .spatial_map
             .iter_mut()
-            .map(|(id, e)| (*id, &e.handles, &mut e.clock, e.last_pitch))
+            // Played at its pitch times its Doppler shift (#2075)
+            .map(|(id, e)| (*id, &e.handles, &mut e.clock, e.last_pitch * e.shift))
             .chain(
                 self.non_spatial_map
                     .iter_mut()
@@ -561,6 +798,105 @@ impl AudioSync {
         }
     }
 
+    /// Once a frame, after [`AudioEngine::update_levels`]: take what the
+    /// mixer measured of each source's sound since the last call (#2101);
+    /// a source that isn't sounding (culled, stopped, played out) is
+    /// silence.
+    pub fn update_levels(&mut self, now: Instant) {
+        let entries = self
+            .spatial_map
+            .values_mut()
+            .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled))
+            .chain(
+                self.non_spatial_map
+                    .values_mut()
+                    .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled)),
+            );
+        for (handles, level, sounding, culled) in entries {
+            let taken = handles.first().and_then(|h| h.take_level());
+            if !sounding.now(handles, culled, now) {
+                *level = Level::SILENCE;
+            } else if let Some(l) = taken {
+                *level = l;
+            }
+        }
+    }
+
+    /// The entities whose `audio_source` has a sound started (#2101), in id
+    /// order.
+    pub fn started(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .spatial_map
+            .iter()
+            .filter(|(_, e)| !e.handles.is_empty())
+            .map(|(id, _)| *id)
+            .chain(
+                self.non_spatial_map
+                    .iter()
+                    .filter(|(_, e)| !e.handles.is_empty())
+                    .map(|(id, _)| *id),
+            )
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// What a script reads back of `entity`'s `audio_source` (#2101), as of
+    /// the last [`update_levels`](Self::update_levels) and
+    /// [`sample_positions`](Self::sample_positions): the mixer's level of
+    /// its sound, its level at the source, its volume and pitch as set, the
+    /// rate it is heard at (its Doppler shift in it) and where it is. `None`
+    /// for an entity with no sound started.
+    pub fn reading(&self, entity: EntityId, engine: &AudioEngine) -> Option<Reading> {
+        let now = engine.now();
+        let (file, handles, level, volume, pitch, shift, looping, sounding, culled) = match (
+            self.spatial_map.get(&entity),
+            self.non_spatial_map.get(&entity),
+        ) {
+            (Some(e), _) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                e.shift,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, Some(e)) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                1.0,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, None) => return None,
+        };
+        if handles.is_empty() {
+            return None;
+        }
+        let heard_pitch = pitch * shift;
+        let position = self.position(entity);
+        let source = if sounding.now(handles, culled, now) {
+            engine.source_level(file, position, heard_pitch, looping, volume)
+        } else {
+            Level::SILENCE
+        };
+        Some(Reading {
+            level,
+            source,
+            volume,
+            pitch,
+            heard_pitch,
+            position,
+        })
+    }
+
     /// Seconds into the sound `entity`'s `audio_source` is playing (wrapped,
     /// for a loop), as of the last [`sample_positions`](Self::sample_positions);
     /// `None` until that sound has started (on the web, until the late
@@ -572,9 +908,9 @@ impl AudioSync {
     /// The bus of every source sounding now (#1218): started, not paused
     /// for being out of earshot or at volume 0, not played out. A bus
     /// appears once a source. [`AudioEngine::update_ducks`] takes them
-    /// beside the sounds it holds itself.
-    pub fn sounding_buses(&self) -> Vec<Bus> {
-        let now = Instant::now();
+    /// beside the sounds it holds itself. `now` on the engine's clock
+    /// ([`AudioEngine::sound_now`]).
+    pub fn sounding_buses(&self, now: Instant) -> Vec<Bus> {
         self.spatial_map
             .values()
             .filter(|e| e.sounding.now(&e.handles, e.culled, now))
@@ -586,6 +922,73 @@ impl AudioSync {
                     .map(|e| e.sounding.bus),
             )
             .collect()
+    }
+
+    /// How many sources are sounding now, by the rule of
+    /// [`sounding_buses`](Self::sounding_buses) (#2070).
+    pub fn sounding_count(&self, now: Instant) -> usize {
+        self.spatial_map
+            .values()
+            .filter(|e| e.sounding.now(&e.handles, e.culled, now))
+            .count()
+            + self
+                .non_spatial_map
+                .values()
+                .filter(|e| e.sounding.now(&e.handles, e.culled, now))
+                .count()
+    }
+
+    /// Every source playing now (#2076), by entity: started and not played
+    /// out, the culled ones said so.
+    pub fn playing(&self, engine: &AudioEngine) -> Vec<Playing> {
+        let now = engine.now();
+        let heard = |s: &Sounding, handles: &[SoundHandle], culled: bool| {
+            !handles.is_empty() && (culled || s.now(handles, culled, now))
+        };
+        let placed = self
+            .spatial_map
+            .iter()
+            .filter(|(_, e)| heard(&e.sounding, &e.handles, e.culled))
+            .map(|(id, e)| Playing {
+                sound: e.file.clone(),
+                bus: e.sounding.bus,
+                volume: e.last_volume,
+                pitch: e.last_pitch,
+                placed: Some(engine.placed(e.position, e.falloff)),
+                asker: Asker::Source,
+                entity: Some(*id),
+                looping: e.looping,
+                culled: e.culled,
+            });
+        let flat = self
+            .non_spatial_map
+            .iter()
+            .filter(|(_, e)| heard(&e.sounding, &e.handles, e.culled))
+            .map(|(id, e)| Playing {
+                sound: e.file.clone(),
+                bus: e.sounding.bus,
+                volume: e.last_volume,
+                pitch: e.last_pitch,
+                placed: None,
+                asker: Asker::Source,
+                entity: Some(*id),
+                looping: e.looping,
+                culled: e.culled,
+            });
+        let mut playing: Vec<Playing> = placed.chain(flat).collect();
+        playing.sort_by_key(|p| p.entity);
+        playing
+    }
+
+    /// The sound of each autoplay source still waiting for it.
+    pub fn waiting_for(&self) -> impl Iterator<Item = &str> {
+        self.waiting.values().map(String::as_str)
+    }
+
+    /// Whether `entity`'s sound is paused because nobody can hear it.
+    pub fn is_culled(&self, entity: EntityId) -> bool {
+        self.spatial_map.get(&entity).is_some_and(|e| e.culled)
+            || self.non_spatial_map.get(&entity).is_some_and(|e| e.culled)
     }
 
     /// Every source [`position`](Self::position) knows.
@@ -604,10 +1007,14 @@ impl AudioSync {
     }
 }
 
-/// Read volume and pitch from an entity's audio_source component
-fn read_audio_params(world: &FlintWorld, entity_id: EntityId) -> (f64, f64) {
+/// Read volume, pitch and rolloff from an entity's audio_source component
+fn read_audio_params(world: &FlintWorld, entity_id: EntityId) -> (f64, f64, f32) {
     let source = world.view(entity_id, comp::AUDIO_SOURCE);
-    (source.f64("volume", 1.0), source.f64("pitch", 1.0))
+    (
+        source.f64("volume", 1.0),
+        source.f64("pitch", 1.0),
+        source.f32("rolloff", DEFAULT_ROLLOFF),
+    )
 }
 
 /// Convert Flint Vec3 to glam Vec3
@@ -890,9 +1297,10 @@ mod tests {
     #[test]
     fn test_read_audio_params_defaults() {
         let world = FlintWorld::new();
-        let (vol, pitch) = read_audio_params(&world, EntityId::from_raw(1));
+        let (vol, pitch, rolloff) = read_audio_params(&world, EntityId::from_raw(1));
         assert_eq!(vol, 1.0);
         assert_eq!(pitch, 1.0);
+        assert_eq!(rolloff, DEFAULT_ROLLOFF);
     }
 
     /// #685: an unknown bus was sfx in silence, and a wrong-typed volume 1.0.
@@ -946,3 +1354,8 @@ mod tests {
         );
     }
 }
+
+/// rolloff, play_audio and stop_audio through the worklet (#2069)
+#[cfg(test)]
+#[path = "sync_source_tests.rs"]
+mod source_tests;

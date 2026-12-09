@@ -1,0 +1,50 @@
+# Sprites (#1665, ADR 0141 section 14; ADR 0139 sections 11-13): a
+# `sprite` drawn as a camera-facing billboard (the default mode) or as a
+# flat 2D quad, and the 2D UI that draws through the same pass: `ui_text`
+# (bitmap-font text), `screen_anchor` (pinned to the screen), `ui_fill` (a
+# bar's fill) and `parallax` (scrolling and tiling with the camera). A
+# standard package: on unless a game writes `sprite = false`, and then the
+# game links no sprite pipeline and its renderer draws no sprite.
+#
+# Its crate is in this folder: crates/flint-sprite. Its render half is the
+# whole crate (`flint_sprite::SpriteFeature`, ADR 0141's first feature with
+# no draw kind): the 2D pipeline and shader, the batches at the scene
+# pass's `Sprites` band, listed there as the frame's description and a
+# replay's draw limit count them, and each entity read in the renderer's
+# walk of the world (`RenderFeature::entity`). A billboard goes back to the
+# kernel as its `Billboard` draw kind, which the style mask, the veils and
+# the selection outline already draw. Its `player` part registers the
+# feature for every host's renderer and declares the `sprite` and
+# `screen_ui` script modules. The kernel keeps the 2D camera (`camera_2d`,
+# the frame's `view_2d`), the textures and the `ui_text` fonts' glyph
+# atlases, which it loads with a scene's assets.
+
+[package]
+name = "sprite"
+version = "0.1.0"
+tier = "standard"
+summary = "Sprites as billboards and 2D quads, with their 2D text, anchors, fills and parallax"
+engine = "^0.1"
+
+[build]
+features = ["sprite"]
+
+[rust]
+player = "flint-sprite"
+
+[provides]
+crates = ["flint-sprite"]
+components = ["sprite", "parallax", "screen_anchor", "ui_fill", "ui_text"]
+archetypes = ["sprite"]
+script_modules = ["sprite", "screen_ui"]
+# Every function those modules declare (#1641)
+script_functions = [
+    "get_sprite_layer", "set_anchor", "set_anchor_offset", "set_fill", "set_sprite_flip",
+    "set_sprite_layer", "set_sprite_source_rect", "set_sprite_tint", "set_sprite_visible",
+    "set_text", "set_text_color", "ui_set_value"
+]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with the components above hears once that its sprites `does`.
+[without]
+does = "draw nothing"

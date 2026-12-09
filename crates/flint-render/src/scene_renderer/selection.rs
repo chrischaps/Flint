@@ -101,11 +101,7 @@ impl SceneRenderer {
                     device,
                     &OutlineLayouts {
                         transform: &self.layouts.transform_bind_group_layout,
-                        bones: self
-                            .pipelines
-                            .skinned
-                            .as_ref()
-                            .map(|s| &s.bone_bind_group_layout),
+                        bones: Some(&self.layouts.bone_bind_group_layout),
                         billboard: self.pipelines.billboard.as_deref().map(|b| {
                             (&b.billboard_bind_group_layout, &b.texture_bind_group_layout)
                         }),
@@ -163,30 +159,6 @@ impl SceneRenderer {
                         );
                         pass.draw_indexed(0..draw.index_count, 0, 0..1);
                     }
-                    Draw::Terrain(n) => {
-                        let Some(draw) = self.terrain.draws.get(*n as usize) else {
-                            continue;
-                        };
-                        pass.set_bind_group(1, &depth_bind, &[]);
-                        pass.set_bind_group(0, &draw.transform_bind_group, &[]);
-                        pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            draw.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..draw.index_count, 0, 0..1);
-                    }
-                    Draw::Skinned(draw) => {
-                        pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
-                        pass.set_bind_group(1, &depth_bind, &[]);
-                        pass.set_bind_group(2, &*draw.bone_bind_group, &[]);
-                        pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
-                        pass.set_index_buffer(
-                            draw.index_buffer.slice(..),
-                            wgpu::IndexFormat::Uint32,
-                        );
-                        pass.draw_indexed(0..draw.index_count, 0, 0..1);
-                    }
                     Draw::Billboard(draw) => {
                         // selection_draws kept it only with the quad
                         let Some(bp) = &self.pipelines.billboard else {
@@ -201,20 +173,25 @@ impl SceneRenderer {
                         );
                         pass.draw_indexed(0..6, 0, 0..1);
                     }
-                    // A feature's item, as a mesh (ADR 0141: its kind's
-                    // `geometry` answer; selection_draws kept it only so)
+                    // A feature's item, as a mesh, posed when its kind
+                    // answers `AsSkinned` (ADR 0141: its `geometry` answer;
+                    // selection_draws kept it only so)
                     Draw::Feature(d) => {
                         let Some(m) = &d.mesh else {
                             continue;
                         };
                         pass.set_bind_group(0, &*m.transform, &[]);
                         pass.set_bind_group(1, &depth_bind, &[]);
+                        if d.answers.geometry == crate::feature::Redraw::AsSkinned {
+                            let Some(bones) = &m.bones else {
+                                continue;
+                            };
+                            pass.set_bind_group(2, &**bones, &[]);
+                        }
                         pass.set_vertex_buffer(0, m.vertex.slice(..));
                         pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.index_count, 0, 0..1);
                     }
-                    // selection_draws keeps neither
-                    Draw::Echo(_) | Draw::Particles(_) => continue,
                 }
                 draws += 1;
             }
@@ -227,7 +204,7 @@ impl SceneRenderer {
     /// The selection mask's draws (#602, #1151): every item of `selection`
     /// this camera draws, with what it's drawn as and the mask pipeline
     /// that is: meshes (wireframes as lines, woozy ones through their own
-    /// stage), terrain chunks in view, skinned meshes as posed, billboards
+    /// stage), a feature's meshes in view, skinned meshes as posed, billboards
     /// cut out by their alpha. A translucent copy or a particle isn't the
     /// thing picked. The encode and the description both walk this.
     fn selection_draws<'a>(
@@ -236,7 +213,6 @@ impl SceneRenderer {
         selection: &'a HashSet<EntityId>,
     ) -> impl Iterator<Item = (&'a super::DrawItem, SelectionPipe, &'a wgpu::RenderPipeline)> + 'a
     {
-        let frustum = self.camera_frustum.as_ref();
         self.draws
             .drawn()
             .filter(|i| i.entity.is_some_and(|id| selection.contains(&id)))
@@ -249,19 +225,6 @@ impl SceneRenderer {
                         SelectionPipe::WoozyTris
                     }
                     Draw::Static(_) => SelectionPipe::Tris,
-                    Draw::Terrain(n) => {
-                        let d = self.terrain.draws.get(*n as usize)?;
-                        if frustum.is_some_and(|f| !f.aabb_visible(d.aabb_min, d.aabb_max)) {
-                            return None;
-                        }
-                        SelectionPipe::Tris
-                    }
-                    Draw::Skinned(_)
-                        if item.wooze().is_some() && self.pipelines.wooze_skinned.is_some() =>
-                    {
-                        SelectionPipe::WoozySkinned
-                    }
-                    Draw::Skinned(_) => SelectionPipe::Skinned,
                     Draw::Billboard(_) => {
                         self.pipelines.billboard.as_ref()?;
                         SelectionPipe::Billboard
@@ -274,7 +237,19 @@ impl SceneRenderer {
                     {
                         SelectionPipe::Tris
                     }
-                    Draw::Feature(_) | Draw::Echo(_) | Draw::Particles(_) => return None,
+                    // Posed by its bones (#1744: rig's skinned meshes)
+                    Draw::Feature(d)
+                        if d.answers.selectable
+                            && d.answers.geometry == crate::feature::Redraw::AsSkinned
+                            && d.mesh.as_ref().is_some_and(|m| m.bones.is_some()) =>
+                    {
+                        if d.woozy {
+                            SelectionPipe::WoozySkinned
+                        } else {
+                            SelectionPipe::Skinned
+                        }
+                    }
+                    Draw::Feature(_) => return None,
                 };
                 Some((item, pipe, pipe.pipeline(mask)?))
             })

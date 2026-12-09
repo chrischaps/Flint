@@ -491,6 +491,59 @@ fn ttf_names_the_glyphs_it_lacks() {
     assert!(GlyphAtlas::from_ttf(HACK, 1.0, "a".chars()).is_err());
 }
 
+#[test]
+fn a_ttf_cell_is_the_line_by_the_widest_advance_as_ab_glyph_made_it() {
+    // #1359: skrifa + vello_cpu took over from ab_glyph with the cell kept.
+    // Hack's line is 2384 units (ascent 1901, descent -483) and its advance
+    // 1233 of 2048 em units: at 16 px, 1233 * 16 / 2384 = 8.27, so 9 x 16.
+    let atlas = GlyphAtlas::from_ttf(HACK, 16.0, printable_ascii()).unwrap();
+    assert_eq!(atlas.cell_size(), [9, 16]);
+    let atlas = GlyphAtlas::from_ttf(HACK, 20.0, printable_ascii()).unwrap();
+    assert_eq!(atlas.cell_size(), [11, 20]);
+    // The same bytes every time (vello_cpu at its target's baseline SIMD level, no threads)
+    let again = GlyphAtlas::from_ttf(HACK, 20.0, printable_ascii()).unwrap();
+    assert_eq!(atlas.pixels(), again.pixels());
+}
+
+#[test]
+fn hinting_keeps_the_cell_and_moves_the_ink() {
+    let options = TtfOptions {
+        hinting: true,
+        ..TtfOptions::default()
+    };
+    let plain = GlyphAtlas::from_ttf(HACK, 12.0, printable_ascii()).unwrap();
+    let hinted = GlyphAtlas::from_ttf_with(HACK, 12.0, printable_ascii(), options).unwrap();
+    assert_eq!(plain.cell_size(), hinted.cell_size());
+    assert_ne!(plain.pixels(), hinted.pixels(), "hinting did nothing");
+    let (a, b) = (plain.coverage('H').unwrap(), hinted.coverage('H').unwrap());
+    assert!((a - b).abs() < 0.1, "'H' inks {a} plain, {b} hinted");
+}
+
+#[test]
+fn a_weight_needs_a_variable_font_and_a_value_on_its_axis() {
+    // Hack is one static weight: no `wght` axis.
+    let options = TtfOptions {
+        weight: Some(700.0),
+        ..TtfOptions::default()
+    };
+    let err = GlyphAtlas::from_ttf_with(HACK, 16.0, "a".chars(), options).unwrap_err();
+    assert!(
+        matches!(&err, GlyphError::Font(m) if m.contains("no `wght` axis")),
+        "{err}"
+    );
+    // A set says it through `[font] weight`
+    let mut src = MemorySource::new();
+    src.insert("fonts/Hack-Regular.ttf", HACK.to_vec());
+    let toml = "[font]\nfile = \"Hack-Regular.ttf\"\nweight = 700\nhinting = true\n";
+    let set = vfs::scoped(Arc::new(src), || {
+        GlyphSet::from_toml("bold", toml, Path::new("fonts"))
+    });
+    assert!(
+        matches!(&set, Err(GlyphError::Font(m)) if m.contains("weight = 700")),
+        "{set:?}"
+    );
+}
+
 const TERMINAL: &str = r#"
 default_ramp = "rain"
 
@@ -633,8 +686,8 @@ fn a_ttf_with_no_letters_loads_with_the_ascii_it_has() {
     // Noto Emoji has digits and a few signs but no letters (#935): the set
     // takes the ASCII it has, and its own ramps and edges must be there.
     let emoji = epaint_default_fonts::NOTO_EMOJI_REGULAR;
-    let font = ab_glyph::FontRef::try_from_slice(emoji).unwrap();
-    assert_eq!(ab_glyph::Font::glyph_id(&font, 'A').0, 0, "no letters");
+    let has = super::font_chars(emoji).unwrap();
+    assert!(!has('A'), "no letters");
     let mut src = MemorySource::new();
     src.insert("fonts/emoji.ttf", emoji.to_vec());
     let toml = "[font]\nfile = \"emoji.ttf\"\n[ramps.moon]\nglyphs = \" 🌕🌓🌑\"\nsort = \"coverage\"\n\

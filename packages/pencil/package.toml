@@ -1,0 +1,48 @@
+# Pencil (#273; a package since #1980, epic #1909, ADR 0143): the frame as
+# a pencil sketch on paper (hatching that follows the form, contours from
+# the shared edges, paper grain), its per-entity component `pencil_style`
+# and its five looks (`graphite`, `coloured_pencil`, `blueprint`, `charcoal`,
+# `rotoscope`). A standard package, on unless a game writes `pencil =
+# false`, and then the game links no pencil pipeline, its scenes'
+# `[post_process.styles.pencil]`, `pencil_style` entities and `style_mask`s
+# naming pencil draw unsketched, and the five looks are gone.
+#
+# Its crate is in this folder: crates/flint-pencil. Its style
+# (`flint_pencil::STYLE`) is a value the style frame draws (ADR 0141
+# section 15): no render feature and no subsystem. Its shaders are the
+# frame's public prelude and its own six files; it reads the frame's shared
+# edges, style albedo, variant table and style images (ADR 0143 decision
+# 1); and it keeps the chain place it had as a built-in
+# (`default_order(3.0)`), so a scene's `order` means what it did.
+#
+# Its component's schema is `schemas/components/pencil_style.toml` here,
+# made from the descriptor at run time too (`component_schema`) and held to
+# it by the crate's `tests/schema.rs`. Its looks are `styles/*.look.toml`
+# here, registered with `Registry::look`.
+
+[package]
+name = "pencil"
+version = "0.1.0"
+tier = "standard"
+summary = "The pencil style: hatching and contours on paper, per entity with pencil_style, and five looks"
+engine = "^0.1"
+
+[build]
+features = ["pencil"]
+
+[rust]
+player = "flint-pencil"
+
+[provides]
+crates = ["flint-pencil"]
+components = ["pencil_style"]
+# A scene's `[post_process.styles.pencil]` table is a field of the kernel's
+# `post_process` table that this package gives its meaning: `flint package
+# used` names pencil for it, and `flint check` says `unlisted-package` when
+# [packages] leaves it out
+fields = ["post_process.styles.pencil"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# that sketches with it hears once that it draws unsketched.
+[without]
+does = "draws unsketched"

@@ -26,6 +26,13 @@ links = "flint_dxcompiler"
 [lib]
 path = "src/lib.rs"
 
+# The DXIL cache (#1355, src/cache.rs) answers wgpu-hal's IDxcCompiler3
+# calls with COM objects of its own: the same windows 0.62 wgpu-hal 30 uses.
+[dependencies]
+windows = { version = "0.62", default-features = false, features = ["Win32_Graphics_Direct3D_Dxc"] }
+windows-core = { version = "0.62", default-features = false }
+sha2 = "0.10"
+
 [build-dependencies]
 sha2 = "0.10"
 cc = "1.2"

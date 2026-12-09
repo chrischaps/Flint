@@ -19,7 +19,7 @@
 //! kernel's plain data, as ADR 0138 decision 5 says. [`SceneGround`] is the
 //! other half: the ground a package built for a scene, handed to the host.
 
-use crate::heightmap::{HeightGrid, Heightmap};
+use crate::heightmap::{HeightGrid, HeightRing, Heightmap};
 use flint_core::EntityId;
 
 /// A [`Heightmap`] placed in the world. Build it once (it scans the samples
@@ -150,13 +150,28 @@ impl GroundField {
 }
 
 /// A scene's ground as the package that built it hands it to the host
-/// (#1623, ADR 0138 decision 5): the terrain's, made when the renderer binds
-/// the scene. The player registers physics' static heightfield over
-/// [`grid`](Self::grid) where [`origin`](Self::origin) puts it (#1219), and
-/// the terrain package's `terrain_height` samples
-/// [`heightmap`](Self::heightmap); `flint render` says its size.
+/// (#1623, ADR 0138 decision 5): the terrains', made when the renderer
+/// binds the scene, one [`GroundTile`] each (#1888: a range is several,
+/// side by side). The player registers physics' static heightfield over
+/// each tile's [`grid`](GroundTile::grid) where its
+/// [`origin`](GroundTile::origin) puts it (#1219), and the terrain
+/// package's `terrain_height` asks [`height`](Self::height); `flint
+/// render` says its size. What the ground is at a point (#1819) is
+/// [`at`](Self::at), answered by whichever tile the point is on: a package
+/// reads it from the run's resources, the `terrain` script module from its
+/// own copy.
 #[derive(Debug, Clone)]
 pub struct SceneGround {
+    /// Its terrains, in the order the scene names them (a streamed range,
+    /// #1889: in the order they came in); never empty. Each is shared, so a
+    /// copy of the ground (the `terrain` module's) costs no heights.
+    pub tiles: Vec<std::sync::Arc<GroundTile>>,
+}
+
+/// One terrain of a scene's ground: its heights, where it lies, and what
+/// paints it.
+#[derive(Debug, Clone)]
+pub struct GroundTile {
     /// The entity it was built from.
     pub entity: EntityId,
     pub name: String,
@@ -172,6 +187,334 @@ pub struct SceneGround {
     pub height_scale: f32,
     /// How many chunks it is drawn in.
     pub chunks: usize,
+    /// The splat map the surface is painted with (#1819): what its four
+    /// layers weigh at each texel. `None`: the terrain names none, and
+    /// [`weights`](Self::weights) reads all layer 0.
+    pub splat: Option<SplatWeights>,
+    /// Where it lies in the range it was cut from (#1888), `None` for a
+    /// terrain of its own.
+    pub range: Option<RangeTile>,
+}
+
+/// A tile's place in the range its recipe was baked as (#1888): what makes
+/// two tiles that share an edge one surface there.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeTile {
+    /// Its column (along x) and row (along z) in the range.
+    pub tile: [u32; 2],
+    /// The range's tiles a side.
+    pub tiles: u32,
+    /// The samples just outside it, its neighbours': its normals read them.
+    pub ring: HeightRing,
+    /// Where its (u, v) reads its splat map, a window cut from the range's:
+    /// `[u scale, u offset, v scale, v offset]`.
+    pub splat_window: [f32; 4],
+}
+
+impl RangeTile {
+    /// The tile's (u, v) in its splat map's window.
+    pub fn splat_uv(&self, u: f32, v: f32) -> (f32, f32) {
+        let [su, ou, sv, ov] = self.splat_window;
+        (u * su + ou, v * sv + ov)
+    }
+
+    /// Which of its edges another tile of the range lies beyond, a bit
+    /// each in the chunks' order: -z, +z, -x, +x.
+    pub fn neighbours(&self) -> u8 {
+        let [c, r] = self.tile;
+        let last = self.tiles.saturating_sub(1);
+        (r > 0) as u8 | ((r < last) as u8) << 1 | ((c > 0) as u8) << 2 | ((c < last) as u8) << 3
+    }
+}
+
+/// A splat map's four layer weights, as the file or the bake stores them:
+/// RGBA8, row by row, red the first layer. Spread over the terrain as the
+/// renderer spreads it: texel centres at `(i + 0.5) / width` of the map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SplatWeights {
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes.
+    pub rgba: Vec<u8>,
+}
+
+impl SplatWeights {
+    /// The weights `rgba` holds, or `None` when its length isn't
+    /// `width * height * 4` or the map is empty.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Self> {
+        (width > 0 && height > 0 && rgba.len() == width as usize * height as usize * 4).then_some(
+            Self {
+                width,
+                height,
+                rgba,
+            },
+        )
+    }
+
+    /// The four weights at map coordinates (u, v), each 0..1: bilinear
+    /// between texel centres, as a linear sampler reads them, and held at
+    /// the edge's texels outside them (the map doesn't wrap).
+    pub fn sample(&self, u: f32, v: f32) -> [f32; 4] {
+        let axis = |t: f32, n: u32| -> (usize, usize, f32) {
+            let f = (t.clamp(0.0, 1.0) * n as f32 - 0.5).clamp(0.0, (n - 1) as f32);
+            let i0 = f.floor() as usize;
+            let i1 = (i0 + 1).min(n as usize - 1);
+            (i0, i1, f - i0 as f32)
+        };
+        let (x0, x1, tx) = axis(u, self.width);
+        let (z0, z1, tz) = axis(v, self.height);
+        let texel = |x: usize, z: usize| {
+            let at = (z * self.width as usize + x) * 4;
+            let p = &self.rgba[at..at + 4];
+            [p[0], p[1], p[2], p[3]].map(|b| b as f32 / 255.0)
+        };
+        let (a, b, c, d) = (texel(x0, z0), texel(x1, z0), texel(x0, z1), texel(x1, z1));
+        std::array::from_fn(|k| {
+            let top = a[k] + (b[k] - a[k]) * tx;
+            let bottom = c[k] + (d[k] - c[k]) * tx;
+            top + (bottom - top) * tz
+        })
+    }
+}
+
+/// What the ground is at a point (#1819): what a ski reads each step for its
+/// edge angle and its snow, and a footstep for its sound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundPoint {
+    /// World y of the surface, as `terrain_height` reads it.
+    pub height: f32,
+    /// The surface's unit normal, pointing up: the drawn mesh's
+    /// interpolated vertex normal there.
+    pub normal: [f32; 3],
+    /// The four layers' weights, each 0..1 (a painted or baked map's sum to
+    /// about 1).
+    pub weights: [f32; 4],
+}
+
+impl GroundPoint {
+    /// The slope, in degrees from level: the angle between the normal and
+    /// straight up. 0 on flat ground, 45 where it rises a metre a metre.
+    pub fn slope_degrees(&self) -> f32 {
+        self.normal[1].clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// The layer that weighs most (the first of a tie): the surface's kind.
+    pub fn layer(&self) -> usize {
+        dominant(&self.weights)
+    }
+}
+
+/// The index of the largest of `weights`, the first of a tie.
+pub fn dominant(weights: &[f32; 4]) -> usize {
+    (1..4).fold(
+        0,
+        |best, i| if weights[i] > weights[best] { i } else { best },
+    )
+}
+
+impl SceneGround {
+    /// A ground of one terrain.
+    pub fn one(tile: GroundTile) -> Self {
+        Self::of(std::iter::once(tile))
+    }
+
+    /// A ground of `tiles`, in their order: `None` for none.
+    pub fn new(tiles: impl IntoIterator<Item = GroundTile>) -> Option<Self> {
+        let ground = Self::of(tiles);
+        (!ground.tiles.is_empty()).then_some(ground)
+    }
+
+    fn of(tiles: impl IntoIterator<Item = GroundTile>) -> Self {
+        Self {
+            tiles: tiles.into_iter().map(std::sync::Arc::new).collect(),
+        }
+    }
+
+    /// `tile` in place of the one of its entity, else after the others
+    /// (#1889: a tile streamed in, or rebuilt).
+    pub fn put(&mut self, tile: impl Into<std::sync::Arc<GroundTile>>) {
+        let tile = tile.into();
+        match self.tiles.iter_mut().find(|t| t.entity == tile.entity) {
+            Some(old) => *old = tile,
+            None => self.tiles.push(tile),
+        }
+    }
+
+    /// The tile of `entity` taken out (#1889: streamed out), handed back
+    /// for the caller to free where it likes. A ground with none left is
+    /// the caller's to drop.
+    pub fn take(&mut self, entity: EntityId) -> Option<std::sync::Arc<GroundTile>> {
+        let at = self.tiles.iter().position(|t| t.entity == entity)?;
+        Some(self.tiles.remove(at))
+    }
+
+    /// Its first terrain: the scene's only one, unless it lays a range.
+    pub fn first(&self) -> &GroundTile {
+        &self.tiles[0]
+    }
+
+    /// The tile of `entity`, if it is one.
+    pub fn tile_of(&self, entity: EntityId) -> Option<&GroundTile> {
+        self.tiles.iter().find(|t| t.entity == entity).map(|t| &**t)
+    }
+
+    /// The tile world (x, z) is on: the first whose map holds it (two that
+    /// share an edge agree on it), else the nearest, whose edge answers.
+    pub fn tile_at(&self, x: f32, z: f32) -> &GroundTile {
+        let mut best = (f32::INFINITY, 0);
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let away = tile.distance(x, z);
+            if away <= 0.0 {
+                return tile;
+            }
+            if away < best.0 {
+                best = (away, i);
+            }
+        }
+        &self.tiles[best.1]
+    }
+
+    /// Height, normal and layer weights at world (x, z), in one call: what a
+    /// package asks from its fixed step (`ctx.resources.get::<SceneGround>()`),
+    /// answered by the tile the point is on. A point off every map reads the
+    /// nearest edge's.
+    pub fn at(&self, x: f32, z: f32) -> GroundPoint {
+        self.tile_at(x, z).at(x, z)
+    }
+
+    /// World y of the drawn surface at world (x, z).
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        self.tile_at(x, z).height(x, z)
+    }
+
+    /// The surface's unit normal at world (x, z).
+    pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
+        self.tile_at(x, z).normal(x, z)
+    }
+
+    /// The four layers' weights at world (x, z).
+    pub fn weights(&self, x: f32, z: f32) -> [f32; 4] {
+        self.tile_at(x, z).weights(x, z)
+    }
+
+    /// The chunks every tile is drawn in.
+    pub fn chunks(&self) -> usize {
+        self.tiles.iter().map(|t| t.chunks).sum()
+    }
+}
+
+impl GroundTile {
+    /// How far world (x, z) is from the tile's map in x and z: 0 on it.
+    pub fn distance(&self, x: f32, z: f32) -> f32 {
+        let dx = (self.origin[0] - x)
+            .max(x - (self.origin[0] + self.size[0]))
+            .max(0.0);
+        let dz = (self.origin[2] - z)
+            .max(z - (self.origin[2] + self.size[1]))
+            .max(0.0);
+        dx.hypot(dz)
+    }
+
+    /// Height, normal and layer weights at world (x, z), in one call. A
+    /// point off the map reads the nearest edge's.
+    pub fn at(&self, x: f32, z: f32) -> GroundPoint {
+        GroundPoint {
+            height: self.height(x, z),
+            normal: self.normal(x, z),
+            weights: self.weights(x, z),
+        }
+    }
+
+    /// The ground's map coordinates of world (x, z): 0..1 across it.
+    fn uv(&self, x: f32, z: f32) -> (f32, f32) {
+        (
+            (x - self.origin[0]) / self.size[0],
+            (z - self.origin[2]) / self.size[1],
+        )
+    }
+
+    /// World y of the drawn surface at world (x, z) (#1691): the heightmap
+    /// bilinear in the terrain's frame, the transform's y added.
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let (u, v) = self.uv(x, z);
+        self.heightmap.sample(u, v) * self.height_scale + self.origin[1]
+    }
+
+    /// The surface's unit normal at world (x, z): the drawn mesh's vertex
+    /// normals, blended across the triangle (x, z) is in as the GPU blends
+    /// them, then normalized as the terrain's shader does. Each quad of the
+    /// vertex grid is split from its (x0, z0) corner to its (x1, z1) corner,
+    /// as the chunks are.
+    pub fn normal(&self, x: f32, z: f32) -> [f32; 3] {
+        let (u, v) = self.uv(x, z);
+        let (columns, rows) = if self.grid.columns >= 2 && self.grid.rows >= 2 {
+            (self.grid.columns, self.grid.rows)
+        } else {
+            (self.heightmap.width as usize, self.heightmap.depth as usize)
+        };
+        let cell = |t: f32, n: usize| -> (usize, f32) {
+            let f = t.clamp(0.0, 1.0) * (n - 1) as f32;
+            let i = (f.floor() as usize).min(n - 2);
+            (i, f - i as f32)
+        };
+        let (i, fx) = cell(u, columns);
+        let (j, fz) = cell(v, rows);
+        let vertex = |i: usize, j: usize| {
+            let (u, v) = (
+                i as f32 / (columns - 1) as f32,
+                j as f32 / (rows - 1) as f32,
+            );
+            match &self.range {
+                // A tile's edge reads its neighbours, as its chunks do (#1888)
+                Some(range) => self.heightmap.ringed_normal(
+                    &range.ring,
+                    u,
+                    v,
+                    self.size[0],
+                    self.size[1],
+                    self.height_scale,
+                ),
+                None => self.heightmap.compute_normal(
+                    u,
+                    v,
+                    self.size[0],
+                    self.size[1],
+                    self.height_scale,
+                ),
+            }
+        };
+        // Barycentric weights in the triangle holding (fx, fz): (tl, bl, br)
+        // below the diagonal (fz >= fx), (tl, br, tr) above it
+        let tl = vertex(i, j);
+        let br = vertex(i + 1, j + 1);
+        let (other, w_tl, w_other, w_br) = if fz >= fx {
+            (vertex(i, j + 1), 1.0 - fz, fz - fx, fx)
+        } else {
+            (vertex(i + 1, j), 1.0 - fx, fx - fz, fz)
+        };
+        let n: [f32; 3] = std::array::from_fn(|k| tl[k] * w_tl + other[k] * w_other + br[k] * w_br);
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if len > 1e-12 {
+            n.map(|c| c / len)
+        } else {
+            [0.0, 1.0, 0.0]
+        }
+    }
+
+    /// The four layers' weights at world (x, z), as the splat map holds
+    /// them; with no splat map, all layer 0.
+    pub fn weights(&self, x: f32, z: f32) -> [f32; 4] {
+        let (u, v) = self.uv(x, z);
+        // A tile's map is a window of its range's (#1888)
+        let (u, v) = match &self.range {
+            Some(range) => range.splat_uv(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)),
+            None => (u, v),
+        };
+        match &self.splat {
+            Some(splat) => splat.sample(u, v),
+            None => [1.0, 0.0, 0.0, 0.0],
+        }
+    }
 }
 
 /// The first point where a ray comes down onto the ground `height(x, z)`,

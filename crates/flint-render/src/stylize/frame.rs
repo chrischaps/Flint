@@ -88,6 +88,34 @@ pub trait StylePass: Send + Sync {
         let line = format!("{}: keeps no history to take back", history.state.style);
         history.say(line);
     }
+
+    /// Trade the state this style keeps from frame to frame (its history,
+    /// and what it keeps at the view's size) with `view`'s (#1913). The
+    /// frame may be drawn as several views (ADR 0120's comic panels), each
+    /// with its own targets and frame count but these same passes; the
+    /// renderer calls this around each view's draw, twice, so each view
+    /// keeps one history and the frame's own view gets its own back. `None`
+    /// is a view that hasn't drawn yet: leave a fresh state in it to start
+    /// from. A style that keeps nothing (the default) does nothing. A
+    /// style that [`keeps_history`](Self::keeps_history) implements it, or
+    /// its views take turns with one history.
+    fn swap_view(&mut self, _view: &mut Option<Box<dyn std::any::Any + Send>>) {}
+}
+
+/// Trade `pass`'s per-view state `T` with `view`'s (#1913,
+/// [`StylePass::swap_view`]): `swap(pass, &mut theirs)` trades the fields,
+/// and a view with nothing yet (or another style's) starts from `T`'s
+/// default.
+pub fn swap_view_state<T: Default + Send + 'static>(
+    view: &mut Option<Box<dyn std::any::Any + Send>>,
+    swap: impl FnOnce(&mut T),
+) {
+    let mut theirs: Box<T> = view
+        .take()
+        .and_then(|held| held.downcast::<T>().ok())
+        .unwrap_or_default();
+    swap(&mut theirs);
+    *view = Some(theirs);
 }
 
 /// A whole-frame grid the [`ownership`] cut snaps to (#534), in output
@@ -116,11 +144,9 @@ pub(crate) struct SnappedOwnership {
 }
 
 /// The view a style reads, with an id that's stable for as long as the
-/// chain's bind groups are.
-pub struct StyleInput<'a> {
-    pub view: &'a wgpu::TextureView,
-    pub id: u64,
-}
+/// chain's bind groups are: the post chain's
+/// [`PostInput`](crate::post_targets::PostInput) (#1912).
+pub type StyleInput<'a> = crate::post_targets::PostInput<'a>;
 
 /// The camera, for styles that read depth (edges, fog-aware washes).
 #[derive(Clone, Copy, Debug)]
@@ -210,15 +236,21 @@ pub struct StyleFrame<'a> {
     /// Read it through [`per_60hz`] to turn a per-60 Hz-frame weight into
     /// this frame's.
     pub dt: f32,
-    /// This frame's number: one more than the last frame the renderer drew
+    /// This frame's number: one more than the last frame this view drew
     /// through the post chain. A style that keeps history from frame to
     /// frame (ASCII's temporal stability, #277) trusts it only when the
     /// last frame it drew is `frame - 1`, so a frame drawn without it (the
-    /// style switched off a while) starts it over.
+    /// style switched off a while) starts it over. Each view of the frame
+    /// (a comic panel) counts its own, with its own state from
+    /// [`StylePass::swap_view`] (#1913).
     pub frame: u64,
+    /// Every run of the post chain, whichever view's: what a ring of
+    /// uniform slots reset once a run keys on (the tear's blend and the
+    /// reveal, which each view draws again).
+    pub(crate) run: u64,
     /// Bumped by [`SceneRenderer::reset_style_history`](crate::SceneRenderer::reset_style_history)
-    /// (a new scene, a camera cut): history from another epoch is not
-    /// this picture's past.
+    /// (a new scene, a camera cut), for every view at once: history from
+    /// another epoch is not this picture's past.
     pub history_epoch: u64,
     /// Physical pixels per logical point of the window (the OS scale
     /// factor). A style sized in points multiplies by it, so its cells keep
@@ -236,7 +268,11 @@ pub struct StyleFrame<'a> {
     /// [`DebugMode::StyleEdges`](crate::DebugMode::StyleEdges), #349).
     pub debug_mode: crate::DebugMode,
     pub(crate) binds: &'a BindCache,
+    /// The styles' own textures, the style frame's for this view.
     pub(crate) targets: &'a StyleTargets,
+    /// The stage ping-pong the styles draw through: the post chain's,
+    /// borrowed (#1912).
+    pub(crate) stage: &'a crate::post_targets::StageTargets,
     /// The grid the stage's ownership cut snaps to (#534), set by
     /// [`run_stage`] from [`StylePass::ownership_cells`]; `None` cuts to
     /// the mask's pixel.
@@ -733,14 +769,19 @@ impl StyleFrame<'_> {
         ])
     }
 
-    /// A kept bind group of one uniform buffer at binding 0.
+    /// A kept bind group of one uniform buffer at binding 0, kept over that
+    /// buffer (#1538): a group of this name made over another buffer is
+    /// made again, so a name two styles share costs a group each time the
+    /// other draws but never lends one style's numbers to the other. Give
+    /// each style its own name, so it costs nothing.
     pub fn uniform(
         &self,
         name: &'static str,
         layout: &wgpu::BindGroupLayout,
         buffer: &wgpu::Buffer,
     ) -> Arc<wgpu::BindGroup> {
-        self.bind(name, 0, || {
+        let over = [crate::bind_cache::Bound::Buffer(buffer)];
+        self.bind_over(name, 0, &over, || {
             self.device
                 .create_bind_group_counted(&wgpu::BindGroupDescriptor {
                     label: Some(name),

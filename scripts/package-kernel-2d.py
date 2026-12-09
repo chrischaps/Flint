@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Epic #1611's gate the way a game meets it (#1624): the 2d template builds
-and plays on the kernel alone. CI's `kernel 2d` job runs it.
+and plays on the kernel and the one package it lists, `sprite`, which draws
+its scene (#1665: sprites left the kernel in Phase 4). CI's `kernel 2d` job
+runs it.
 
 scripts/package-deps-check.py holds the crate graph to the rule. This is the
-promise the rule is for: a game can leave every package out. A flint with no
-package makes a project with `flint init --template 2d`, which writes its
-own five `= false` lines (ADR 0138 decision 7); this sets every other
-standard package `false` too, so `[packages]` drops the whole standard tier
-and lists no feature package. Then:
+promise the rule is for: a game can leave every package out but those it
+draws with. A flint with no package makes a project with `flint init
+--template 2d`, which writes its own eight `= false` lines and `sprite = "*"`
+(ADR 0138 decision 7); this sets every other standard package `false` too,
+so `[packages]` drops the rest of the standard tier and lists no feature
+package. Then:
 
   1. `flint build --json` builds the project's flint-player and flint; its
-     plan puts no package in, the cargo tree of its own command holds no
-     package's crate at all, and the built flint says it has no package;
+     plan puts only `sprite` in, the cargo tree of its own command holds no
+     other package's crate, and the built flint says it has `sprite` alone;
   2. the built flint's `check` passes on the project;
   3. the built flint's `playtest` plays the template's scene headless with
      an input script: D moves the player right, W up, the HUD draws its help
@@ -41,8 +44,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 EXE = ".exe" if os.name == "nt" else ""
 PLAYTEST = REPO / "tests" / "fixtures" / "packages" / "kernel-2d.playtest.txt"
-# What the 2d template writes itself (ADR 0138 decision 7)
-TEMPLATE_FALSE = ["physics", "first-person", "rig", "particles", "terrain"]
+# What the 2d template writes itself (ADR 0138 decision 7): out, and in
+TEMPLATE_FALSE = [
+    "physics", "first-person", "rig", "particles", "terrain", "grass", "panels", "ocean", "invert",
+    "palette-style", "contour", "kuwahara", "display-bloom", "reality",
+    "watercolor", "pencil", "ascii",
+]
+TEMPLATE_IN = ["sprite"]
 
 failures = []
 
@@ -124,17 +132,18 @@ def make_game(flint, scratch, packages):
         fail(f"the 2d template set {wrote} false; ADR 0138 decision 7 says {sorted(TEMPLATE_FALSE)}")
     else:
         say(f"flint init --template 2d: [packages] sets {wrote} false")
-    if any(v is not False for v in listed.values()):
-        fail(f"the 2d template lists a package in: {listed}")
+    listed_in = sorted(n for n, v in listed.items() if v is not False)
+    if listed_in != sorted(TEMPLATE_IN):
+        fail(f"the 2d template lists {listed_in} in; #1665 says {sorted(TEMPLATE_IN)}")
     standard = sorted(n for n, m in packages.items() if m["package"]["tier"] == "standard")
     more = [n for n in standard if n not in listed]
     text = path.read_text(encoding="utf-8")
     if not text.endswith("\n"):
         text += "\n"
-    text += "# The gate (#1624): the rest of the standard tier, so the game is the kernel alone\n"
+    text += "# The gate (#1624): the rest of the standard tier, so the game is the kernel and sprite\n"
     text += "".join(f"{n} = false\n" for n in more)
     path.write_text(text, encoding="utf-8")
-    say(f"and the gate sets {more} false: the kernel alone")
+    say(f"and the gate sets {more} false: the kernel and {TEMPLATE_IN}")
     return game
 
 
@@ -147,14 +156,16 @@ def build(flint, game, packages):
         sys.exit(f"kernel-2d: flint build failed: {doc.get('error')}")
     included = sorted(p["name"] for p in doc["packages"] if packages.get(p["name"], {}).get("package", {}).get("tier") != "kernel")
     say(f"flint build: {doc['seconds']:.0f} s; packages in {included or 'none but the kernel'}")
-    if included:
-        fail(f"flint build put packages in a kernel-only game: {included}")
-    others = sorted(n for n, m in packages.items() if m["package"]["tier"] != "kernel")
+    if included != sorted(TEMPLATE_IN):
+        fail(f"flint build put {included} in the 2d game, which lists {TEMPLATE_IN}")
+    others = sorted(
+        n for n, m in packages.items() if m["package"]["tier"] != "kernel" and n not in TEMPLATE_IN
+    )
     missing = [n for n in others if n not in doc["left_out"]]
     if missing:
         fail(f"flint build doesn't say it left out {missing}")
 
-    # What the build's own cargo command links: no package's crate at all
+    # What the build's own cargo command links: no crate of a package left out
     tree = set()
     for argv in doc["argv"]:
         words = ["cargo", "tree"]
@@ -171,18 +182,18 @@ def build(flint, game, packages):
         f"{c} ({n})" for n in others for c in packages[n].get("provides", {}).get("crates", []) if c in tree
     )
     if linked:
-        fail(f"the kernel-only binaries link package crates: {linked}")
+        fail(f"the 2d game's binaries link left-out package crates: {linked}")
     else:
-        say(f"tree: {len(tree)} crates, none of any package's")
+        say(f"tree: {len(tree)} crates, none of a left-out package's")
 
     built = {b: Path(p) if Path(p).is_absolute() else game / p for b, p in doc["binaries"].items()}
     words = [built["flint"], "package", "list", "--built", "--json"]
     has = document(run(words, game), words)
     have = sorted(p["name"] for p in has["packages"] if p["tier"] != "kernel")
-    if have:
-        fail(f"the built flint says it has {have}")
+    if have != sorted(TEMPLATE_IN):
+        fail(f"the built flint says it has {have}, not {TEMPLATE_IN}")
     else:
-        say("the built flint has no package but the kernel")
+        say(f"the built flint has the kernel and {have}")
     return built, len(tree)
 
 
@@ -192,7 +203,7 @@ def check(flint, game):
     doc = document(out, words)
     if out.returncode != 0 or not doc.get("valid"):
         shown = [f"{d['code']}: {d['message']}" for d in doc.get("diagnostics", [])]
-        fail(f"flint check on the kernel-only 2d game exited {out.returncode}: {shown}")
+        fail(f"flint check on the 2d game exited {out.returncode}: {shown}")
     else:
         say(f"flint check: {doc['summary']}")
 
@@ -209,7 +220,7 @@ def playtest(flint, game):
     held = sum(1 for c in checks if c.get("passed"))
     if out.returncode != 0 or not doc.get("passed"):
         shown = [f.get("message") or f if isinstance(f, dict) else f for f in doc.get("failures", [])]
-        fail(f"flint playtest of the kernel-only 2d game failed (exit {out.returncode}): {shown}")
+        fail(f"flint playtest of the 2d game failed (exit {out.returncode}): {shown}")
     elif not checks or held != len(checks):
         fail(f"flint playtest passed but held {held} of {len(checks)} checks")
     else:
@@ -248,7 +259,7 @@ def main(args):
         for f in failures:
             print(f"  {f}", file=sys.stderr)
         return 1
-    print("package-kernel-2d: ok: the 2d template builds and plays on the kernel alone")
+    print("package-kernel-2d: ok: the 2d template builds and plays on the kernel and sprite")
     return 0
 
 

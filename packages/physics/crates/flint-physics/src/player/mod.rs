@@ -12,7 +12,6 @@
 //! | `Stage::Scripts` | the made and runtime meshes' triangles, the frame's span for kinematic bodies (`begin_frame`) |
 //! | step `SyncIn` | new bodies and joints, kinematic poses, colliders, joint targets |
 //! | step `Integrate` | Rapier's step, the contacts onto the bus, poses back |
-//! | `Stage::MadeAssets` | the ocean hulls' velocities, for the frame's foam |
 //! | `scene_unloading` | everything cleared |
 //!
 //! A capture (`flint render --scripts`) steps no physics: its subsystem
@@ -29,15 +28,19 @@ mod module_tests;
 mod nav_module;
 #[cfg(test)]
 mod nav_module_tests;
+mod panel;
 mod subsystem;
+mod view;
 
 pub use colliders::Colliders;
-pub use module::{BodyPush, PHYSICS, PHYSICS_2D};
+pub use module::{BodyPush, SetGravity, PHYSICS, PHYSICS_2D};
 pub use nav_module::NAV;
+pub use panel::{PhysicsDebugPanel, PHYSICS_DEBUG_PANEL};
 pub use subsystem::PhysicsSubsystem;
+pub use view::VIEW;
 
+use crate::components;
 use crate::PhysicsSystem;
-use flint_core::components as comp;
 use flint_package::{Package, Registry, Resources, SceneCtx};
 
 /// The package's name, as its manifest says it.
@@ -54,8 +57,10 @@ impl Package for PhysicsPackage {
     }
 
     /// Its state, its look at a scene before the models, its subsystem
-    /// and the line for a project that leaves it out, its policy name and
-    /// its three modules.
+    /// and the line for a project that leaves it out, its policy name, its
+    /// three modules, its debug view (`--debug-mode physics`, #1770) and
+    /// its F3 panel at the kernel's point for a scene's panels (made only
+    /// where the player has the debug HUD).
     fn register(&self, registry: &mut Registry) {
         registry
             .run_resources(put)
@@ -67,7 +72,11 @@ impl Package for PhysicsPackage {
                 &module::PHYSICS_MODULE,
                 &module::PHYSICS_2D_MODULE,
                 &nav_module::NAV_MODULE,
-            ]);
+            ])
+            .debug_view(view::VIEW, view::DOES, view::draw);
+        if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
+            panels.0.push((PACKAGE_NAME, panel::for_scene));
+        }
     }
 }
 
@@ -76,16 +85,23 @@ impl Package for PhysicsPackage {
 fn put(resources: &mut Resources) {
     resources.insert(PhysicsSystem::new());
     resources.insert(Colliders::default());
+    // A grid's heightfield made where its grid is made (#1889: a streamed
+    // terrain tile's worker thread), not on the frame
+    resources.insert(flint_package::surfaces::ShapeMaker(subsystem::grid_shape));
 }
 
 /// What a scene with bodies hears when the project's `[packages]` leaves
 /// `physics` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::COLLIDER, comp::RIGIDBODY, comp::JOINT]
-        .into_iter()
-        .filter(|c| !ctx.world.entities_with_component(c).is_empty())
-        .collect();
+    let uses: Vec<&str> = [
+        components::COLLIDER,
+        components::RIGIDBODY,
+        components::JOINT,
+    ]
+    .into_iter()
+    .filter(|c| !ctx.world.entities_with_component(c).is_empty())
+    .collect();
     flint_package::left_out_line(
         in_use,
         PACKAGE_NAME,

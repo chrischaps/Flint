@@ -268,7 +268,7 @@ fn sample(kind: &str, live: i64) -> String {
         "num" | "float" => "1.0".into(),
         "int" | "any" => "0".into(),
         "bool" => "true".into(),
-        "entity" | "entity?" => live.to_string(),
+        "entity" | "entity?" | "entity or ()" => live.to_string(),
         "str" => "\"x\"".into(),
         "map" => "#{}".into(),
         "array" => "[]".into(),
@@ -290,7 +290,7 @@ fn every_function_taking_an_entity_warns_once_on_a_dead_id() {
     let mut checked = Vec::new();
     for e in &entries {
         for (i, p) in e.params.iter().enumerate() {
-            if p.kind != "entity" {
+            if p.kind != "entity" && p.kind != "entity or ()" {
                 continue;
             }
             for dead in [-1, gone.raw() as i64] {
@@ -333,11 +333,8 @@ fn every_function_taking_an_entity_warns_once_on_a_dead_id() {
     }
     // The ported modules' entity functions are all here
     for name in [
+        // (the sprite and screen_ui modules are the sprite package's, #1665)
         "set_position",
-        "set_sprite_tint",
-        "get_sprite_layer",
-        "set_text",
-        "set_text_color",
         "follow_with_camera",
         "camera_follow",
         "set_entity_style",
@@ -515,9 +512,8 @@ fn the_last_modules_take_ints_for_numbers_and_whole_floats_for_ints() {
     // #1622 (its module's own tests hold them)
     assert_eq!(ints.len(), 3, "{ints:?}");
     assert_eq!(ints, floats);
-    // Pure reads take ints too
-    let h: f64 = eval(&engine, &mut world, "ocean_height(0, 0)").unwrap();
-    assert_eq!(h, 0.0);
+    // Pure reads take ints too (`ocean_height` was the case until it moved
+    // to the ocean package, #1741)
     let gap: rhai::Dynamic = eval(
         &engine,
         &mut world,
@@ -668,7 +664,6 @@ fn the_last_modules_are_declared_under_their_subsystems() {
     for (module, name, arity) in [
         ("quality", "set_quality", 1),
         ("quality", "set_quality", 2),
-        ("ocean", "ocean_normal", 2),
         ("spline", "spline_sample_at", 2),
         ("style", "tween_style_param", 5),
         ("style", "set_look", 1),
@@ -804,7 +799,6 @@ fn the_draw_and_ui_modules_are_declared() {
         ("draw_world", "draw_world_text", 6),
         ("view", "world_to_screen", 3),
         ("ui", "load_ui", 1),
-        ("screen_ui", "set_text", 2),
         ("camera_2d", "follow_with_camera", 6),
         ("touch", "touch_x", 1),
         ("touch", "touch_id", 1),
@@ -817,4 +811,82 @@ fn the_draw_and_ui_modules_are_declared() {
             .unwrap_or_else(|| panic!("{name}/{arity} not declared"));
         assert_eq!(e.module, module, "{name}");
     }
+}
+
+/// #1667: `set_player` is heard at once by the rest of its batch, and the
+/// host takes it; `()` is no player, and a name nobody has is neither.
+#[test]
+fn a_script_says_who_the_player_is() {
+    use crate::context::PlayerRequest;
+    let (engine, mut world, cube) = engine_and_world();
+    let player = |engine: &ScriptEngine, world: &mut FlintWorld| -> i64 {
+        eval(engine, world, "player()").unwrap()
+    };
+    let taken = |engine: &ScriptEngine| {
+        std::mem::take(&mut crate::lock_or_recover(&engine.ctx).player_request)
+    };
+    assert_eq!(player(&engine, &mut world), -1, "nobody yet");
+    assert_eq!(taken(&engine), PlayerRequest::default(), "nothing asked");
+
+    let door = world.spawn("door").unwrap();
+    let position = toml::Value::Array(vec![1.0.into(), 0.0.into(), 0.0.into()]);
+    world
+        .set_field(door, "transform", "position", position)
+        .unwrap();
+    world
+        .set_field(door, "interactable", "range", 2.0.into())
+        .unwrap();
+    // In one batch: said, read back, measured from
+    let nearest: i64 = eval(
+        &engine,
+        &mut world,
+        &format!("set_player({cube}); let player = player(); if player == {cube} {{ find_nearest_interactable().entity }} else {{ -2 }}"),
+    )
+    .unwrap();
+    assert_eq!(nearest, door.raw() as i64);
+    let cube_id = flint_core::EntityId::from_raw(cube as u64);
+    assert_eq!(taken(&engine).player, Some(Some(cube_id)));
+
+    // A name nobody has warns and leaves the player be
+    eval::<()>(&engine, &mut world, "set_player(get_entity(\"cueb\"))").unwrap();
+    assert_eq!(player(&engine, &mut world), cube);
+    assert_eq!(taken(&engine), PlayerRequest::default());
+    assert!(crate::lock_or_recover(&engine.ctx)
+        .bad_target_warned
+        .iter()
+        .any(|(_, f)| *f == "set_player"));
+
+    // () is no player
+    eval::<()>(&engine, &mut world, "set_player(())").unwrap();
+    assert_eq!(player(&engine, &mut world), -1);
+    assert_eq!(taken(&engine).player, Some(None));
+
+    // What is neither an id nor () is an error
+    let err = eval::<()>(&engine, &mut world, "set_player(\"cube\")").unwrap_err();
+    assert!(err.contains("set_player") && err.contains("()"), "{err}");
+
+    // A player that is gone is nobody
+    eval::<()>(&engine, &mut world, &format!("set_player({cube})")).unwrap();
+    world.despawn(cube_id).unwrap();
+    assert_eq!(player(&engine, &mut world), -1);
+
+    eval::<()>(&engine, &mut world, "set_mouse_look(true)").unwrap();
+    assert_eq!(taken(&engine).mouse_look, Some(true));
+}
+
+/// #1667: all three are the kernel's, in its `camera` module, gated by none.
+#[test]
+fn the_players_functions_are_the_camera_modules() {
+    let engine = ScriptEngine::new();
+    let reg = engine.api_registry();
+    for name in ["set_player", "player", "set_mouse_look"] {
+        let modules: Vec<&str> = reg
+            .entries()
+            .iter()
+            .filter(|e| e.name == name)
+            .map(|e| e.module)
+            .collect();
+        assert_eq!(modules, ["camera"], "{name}");
+    }
+    assert!(reg.gates().iter().all(|g| g.module != "camera"));
 }

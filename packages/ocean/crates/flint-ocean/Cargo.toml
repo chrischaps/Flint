@@ -1,0 +1,60 @@
+[package]
+name = "flint-ocean"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The ocean package (#1741): the sea, lakes and rivers and the contact foam, drawn by its own render feature, and the ocean script module"
+publish = false
+
+[features]
+default = []
+# Its render half (ADR 0141, #1741, `render`): the renderer's ocean feature,
+# its pipelines, shader, refraction grab and water bodies, over
+# flint-render's seam. The `player` part turns it on; without it the crate
+# is the components' names, the sea's look and the frame's input, and links
+# no renderer.
+render = ["dep:flint-render", "dep:wgpu", "dep:serde_json"]
+# Its player part (`player::PACKAGE`): the render feature registered for
+# every host's renderer, the subsystem (every scene has one) that lends the
+# frame's input, the `ocean` script module, and the F3 Ocean Debug panel at
+# the kernel's `ScenePanels` point (#1837). flint-player's generated
+# `ocean` feature turns it on.
+player = [
+    "render", "dep:flint-package", "dep:flint-script", "dep:rhai", "dep:flint-widgets",
+    "dep:flint-scene", "dep:egui",
+]
+# With the physics package too (the manifest's `[with.physics]`): an
+# `ocean_contact` on a dynamic body foams with the solver's velocity
+# (#749). The launchers turn it on when a game lists both.
+physics = ["player", "dep:flint-physics", "flint-physics?/player"]
+
+# The kernel only (#1624's rule), and physics' crate in its `[with]` part
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+# The waves and a water body's mesh: flint-geometry's plain data
+flint-geometry = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+bytemuck = { workspace = true }
+flint-render = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
+# The Ocean Debug panel's widgets and its Save into the scene file (#1837)
+flint-widgets = { workspace = true, optional = true }
+flint-scene = { workspace = true, optional = true }
+egui = { workspace = true, optional = true }
+flint-physics = { workspace = true, optional = true }
+
+[dev-dependencies]
+flint-scene = { workspace = true }
+flint-schema = { workspace = true }
+flint-runtime = { workspace = true }
+# The render half's shader tests (`render::pipeline`)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

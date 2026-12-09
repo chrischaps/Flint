@@ -20,14 +20,17 @@
 //! (and `flint`, and the web player) list [`stock`]: every package this
 //! build has, as "no `[packages]` key means every package" says (ADR 0136
 //! decision 3). A host that never calls [`launch`] (a test, a game binary
-//! that hasn't yet) gets the stock list.
+//! that hasn't yet) gets the stock list. A game's own binary with packages
+//! of the game's own calls [`launch_with`] with them (#1607): the stock
+//! list, then the game's.
 //!
 //! Also here: the binaries `flint build` set aside on Windows
 //! ([`sweep_set_aside`]).
 
-use flint_core::package::{Package as Manifest, Packages};
+use flint_core::package::{InUse, Package as Manifest, Packages, Tier};
 use flint_core::project::{shown, SchemaDirs};
 pub use flint_package::{Package, Registry};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -65,10 +68,16 @@ pub struct Without {
     pub scene_tables: &'static [&'static str],
     /// `[provides] archetypes` (#1618).
     pub archetypes: &'static [&'static str],
+    /// `[provides] fields` (#1896): another package's component's fields
+    /// it reads, a family as one entry (grass's `terrain.grass.*`).
+    pub fields: &'static [&'static str],
     /// `[without] does`: what the scene's parts do in a build without it.
     pub does: Option<&'static str>,
     /// `[without] policies`: names a game state may give in every build.
     pub policies: &'static [&'static str],
+    /// Its looks (`styles/<name>.look.toml` in its folder, #2017): what a
+    /// build without it names as its when a script or scene asks for one.
+    pub looks: &'static [&'static str],
 }
 
 /// [`Without`] of every package in [`PLAYER_PACKAGES`], in that order.
@@ -172,11 +181,85 @@ pub fn launch(packages: &[&dyn Package]) -> bool {
     set
 }
 
+/// [`launch`] with the [`stock`] list, then `own`: what a game's own
+/// binary calls first in `main` with its game packages' parts (#1607), as
+/// the launcher `flint build` writes does.
+///
+/// ```ignore
+/// flint_player::packages::launch_with(&[&toy_package::player::PACKAGE]);
+/// ```
+pub fn launch_with(own: &[&dyn Package]) -> bool {
+    let mut packages: Vec<&dyn Package> = stock();
+    packages.extend_from_slice(own);
+    launch(&packages)
+}
+
 /// The run's registry: the launcher's list, or [`stock`] when no launcher
 /// named one.
 pub fn registry() -> &'static Registry {
     RUN.get_or_init(|| compose(&stock()))
 }
+
+/// The run's base style registry (ADR 0143 decision 5, #1915): the
+/// kernel's styles, then each style package's the run registered
+/// (`Registry::style`), with their looks handed to the look search. What
+/// the player draws with before a scene's user styles go over it, and what
+/// a `--style` word is read against. `packages` leaves out a package a
+/// project's `[packages]` leaves out (`None`: every one).
+pub fn base_styles(packages: Option<&InUse>) -> flint_render::stylize::StyleRegistry {
+    let styles = registry().styles();
+    static LOOKS: std::sync::Once = std::sync::Once::new();
+    LOOKS.call_once(|| styles.install_looks());
+    let mut base = styles.base(packages);
+    note_unbuilt_styles(&mut base);
+    base
+}
+
+/// Note in `styles` each style a package this run lacks brings (its
+/// manifest's `[provides] fields` under `post_process.styles`, #1915), so
+/// a scene's table or a `--style` naming one is told which package it is
+/// and to build one with it, rather than that the style is unknown. Its
+/// looks likewise go to the look search (`look::note_missing_look`, #2017),
+/// so a `set_look`, `--look` or scene `look` naming one says whose it is.
+pub fn note_unbuilt_styles(styles: &mut flint_render::stylize::StyleRegistry) {
+    const WHY: &str = "this build has none of it (`flint build` makes one that does)";
+    for without in WITHOUT {
+        if registry().has(without.package) {
+            continue;
+        }
+        for look in without.looks {
+            flint_render::look::note_missing_look(look, without.package, WHY);
+        }
+        for field in without.fields {
+            if let Some(style) = field.strip_prefix(STYLE_FIELDS) {
+                if !style.contains('*') {
+                    styles.note_missing(style, without.package, WHY);
+                }
+            }
+        }
+    }
+}
+
+/// Leave out of the look search of the scene at `scene`'s project the
+/// looks of each package its `[packages]` leaves out (`dirs.packages`,
+/// #2017), so a `set_look`, `--look` or scene `look` naming one says
+/// whose it is rather than that no file was found. Called wherever a host
+/// learns the list (`prepare`, a playtest, `set_schemas`, a transition's
+/// settings): what a list leaves out is the list's alone, so asking twice
+/// changes nothing.
+pub fn leave_out_looks(scene: &std::path::Path, dirs: &flint_core::project::SchemaDirs) {
+    let Some(in_use) = dirs.packages.as_ref() else {
+        return;
+    };
+    let Ok(project) = flint_core::project::Project::for_path(scene) else {
+        return;
+    };
+    flint_render::look::leave_out_package_looks(&project, |p| !in_use.is_on(p));
+}
+
+/// Where a style package's `[provides] fields` name its styles' tables:
+/// `post_process.styles.<style>` (#1915).
+const STYLE_FIELDS: &str = "post_process.styles.";
 
 /// `command` with the run's packages' own flags (living's `--compare` and
 /// `--split`, `Registry::player_args`, #1585): what `flint-player` and
@@ -253,6 +336,13 @@ pub struct Unbuilt {
     pub unsynced: Vec<String>,
     /// The engine those launchers are in, where the sync runs.
     pub engine: PathBuf,
+    /// Those of [`packages`](Self::packages) that are the game's own (`tier
+    /// = "game"`) with a player part, each with that part's crate: what a
+    /// game's own binary hands [`launch_with`] (#1607).
+    pub own: Vec<(String, String)>,
+    /// Each of [`packages`](Self::packages)' `[provides] script_functions`
+    /// (#1641), so a script check can name a call of one as the package's.
+    pub script_functions: BTreeMap<String, Vec<String>>,
 }
 
 impl Unbuilt {
@@ -263,6 +353,21 @@ impl Unbuilt {
         let build = "run `flint build` in the project: it builds a flint, a flint-player and \
              the game's own binary with the packages flint.toml lists (`flint build \
              --dry-run` shows the cargo commands)";
+        // A game's own binary is the game's code: `flint build` can't hand
+        // its packages over for it (#1607)
+        let stock = ["flint", "flint-player"].contains(&self.binary.as_str());
+        if !stock && !self.own.is_empty() && self.unsynced.is_empty() {
+            let parts: Vec<String> = self
+                .own
+                .iter()
+                .map(|(_, krate)| format!("&{}::player::PACKAGE", krate.replace('-', "_")))
+                .collect();
+            return format!(
+                "this binary's `main` hands the kernel its packages: call \
+                 `flint_player::packages::launch_with(&[{}])` first in it, then {build}",
+                parts.join(", ")
+            );
+        }
         if self.unsynced.is_empty() {
             return build.to_string();
         }
@@ -396,9 +501,24 @@ pub fn unbuilt(
             .collect(),
         None => Vec::new(),
     };
+    let own = packages
+        .iter()
+        .filter_map(|name| {
+            let m = manifests.get(name)?;
+            let krate = m.player.as_ref().filter(|_| m.tier == Tier::Game)?;
+            Some((name.clone(), krate.clone()))
+        })
+        .collect();
+    let script_functions = packages
+        .iter()
+        .filter_map(|name| manifests.get(name))
+        .map(|m| (m.name.clone(), m.provides.script_functions.clone()))
+        .collect();
     Some(Unbuilt {
         binary: binary.to_string(),
+        own,
         packages,
+        script_functions,
         manifest: in_use.manifest.clone(),
         unsynced,
         engine,
@@ -515,6 +635,8 @@ mod tests {
             manifest: PathBuf::from("game/flint.toml"),
             unsynced: Vec::new(),
             engine: PathBuf::from("engine"),
+            own: Vec::new(),
+            script_functions: BTreeMap::new(),
         };
         let one = u.to_string();
         assert!(
@@ -528,6 +650,33 @@ mod tests {
                 .contains("without the `living`, `music` and `rhythm` packages"),
             "{u}"
         );
+    }
+
+    /// #1607: a game's own binary lacking a game package is told the call
+    /// its `main` makes, since `flint build` can't make it for it; the
+    /// stock binaries still hear `flint build` alone.
+    #[test]
+    fn a_games_own_binary_lacking_its_package_is_told_the_call_to_make() {
+        let mut u = Unbuilt {
+            binary: "spin-game".into(),
+            packages: vec!["toy".into()],
+            manifest: PathBuf::from("game/flint.toml"),
+            unsynced: Vec::new(),
+            engine: PathBuf::from("engine"),
+            own: vec![("toy".into(), "toy-package".into())],
+            script_functions: BTreeMap::new(),
+        };
+        let hint = u.hint();
+        assert!(
+            hint.starts_with(
+                "this binary's `main` hands the kernel its packages: call \
+                 `flint_player::packages::launch_with(&[&toy_package::player::PACKAGE])`"
+            ),
+            "{hint}"
+        );
+        assert!(hint.contains("then run `flint build`"), "{hint}");
+        u.binary = "flint-player".into();
+        assert!(u.hint().starts_with("run `flint build`"), "{}", u.hint());
     }
 
     /// A copy of this tree's engine as far as [`unbuilt`] reads it: its
@@ -697,26 +846,42 @@ mod tests {
         // The order the stock list had by hand before the build script
         // wrote it (#1555): a moved package registers where it always did,
         // so its subsystem runs and tears down in the same place
-        // Animation and flipbook (#1620) are standard packages whose names
-        // sort them in before and after debug-hud; flipbook requires
-        // animation, which comes first; first-person requires physics and
-        // comes straight after it (#1618)
+        // Animation and flipbook (#1620) are standard packages; flipbook
+        // requires animation and sprite (#1665), so it comes straight after
+        // sprite; first-person requires physics and comes straight after it
+        // (#1618)
         let before = [
             "engine",
             "animation",
             // Its own package since #1619
+            "ascii",
             "audio",
+            "contour",
             "debug-hud",
-            "flipbook",
+            "display-bloom",
+            "grass",
+            "invert",
+            "kuwahara",
+            // Its own package since #1739
+            "ocean",
+            "palette-style",
+            "panels",
             "particles",
+            "pencil",
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
+            // Its own package since #1665
+            "sprite",
+            "flipbook",
             "terrain",
+            "watercolor",
             "living",
             "music",
             "rhythm",
+            "rig-2d",
             "vehicle",
             "toy",
         ];
@@ -736,18 +901,32 @@ mod tests {
         // own folder when the build has it
         let expected: Vec<&str> = [
             "animation",
+            "ascii",
             "audio",
+            "contour",
             "debug-hud",
-            "flipbook",
+            "display-bloom",
+            "grass",
+            "invert",
+            "kuwahara",
+            "ocean",
+            "palette-style",
+            "panels",
             "particles",
+            "pencil",
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
+            "sprite",
+            "flipbook",
             "terrain",
+            "watercolor",
             "living",
             "music",
             "rhythm",
+            "rig-2d",
             "vehicle",
         ]
         .into_iter()
@@ -756,18 +935,32 @@ mod tests {
         assert_eq!(moved, expected);
         for name in [
             "animation",
+            "ascii",
             "audio",
+            "contour",
             "debug-hud",
-            "flipbook",
+            "display-bloom",
+            "grass",
+            "invert",
+            "kuwahara",
+            "ocean",
+            "palette-style",
+            "panels",
             "particles",
+            "pencil",
             "physics",
             "first-person",
             "procgen",
+            "reality",
             "rig",
+            "sprite",
+            "flipbook",
             "terrain",
+            "watercolor",
             "living",
             "music",
             "rhythm",
+            "rig-2d",
             "vehicle",
         ] {
             assert!(PLAYER_PACKAGES.contains(&name), "{name}");

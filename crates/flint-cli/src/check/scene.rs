@@ -5,14 +5,16 @@
 //! `flint_core::vfs`, so a scene inside a packed bundle is checked as one on
 //! the disk is.
 
+use super::timing::{self, Pass};
 use super::{Checks, SceneSchemas};
 use flint_asset::HeldAssets;
 use flint_constraint::{ConstraintEvaluator, BAD_CONSTRAINT};
 use flint_core::diagnostic::{self, codes, Diagnostic, Severity};
 use flint_core::project::{shown, AssetKind, Project};
-use flint_core::vfs;
+use flint_core::vfs::{self, normalize};
 use flint_ecs::FlintWorld;
-use flint_scene::{load_scene_diagnosed, SceneFile};
+use flint_scene::{load_scene_diagnosed, EntityDef, SceneFile};
+use flint_schema::{ReferenceKind, SchemaRegistry};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -21,55 +23,148 @@ use std::path::{Path, PathBuf};
 ///
 /// `flint_scene::diagnose` follows the fields a schema types `asset` (#684);
 /// this pass asks more of these, as the player does (the asset catalog and a
-/// procgen spec first, `model.runtime`, one diagnostic a name), so the
-/// scene pass's `missing-asset` for one of them is left to it.
+/// procgen spec first, `model.runtime`, a spline file that must parse), so
+/// the scene pass's `missing-asset` for one of them is left to it. A field
+/// that asks no more than that its file is there is no row: its schema says
+/// it (`kind = "files"`, [`schema_references`], #1680). Nor is a package's
+/// texture (`sprite.texture`, rig-2d's `sprite_mesh.texture`): its schema's
+/// `kind` includes `textures`, and it is asked as `material.texture` is
+/// (#1852), so no row names a package's component.
 pub(super) const ASSET_FIELDS: &[(&str, &str, AssetKind)] = &[
     ("model", "asset", AssetKind::Models),
     ("material", "texture", AssetKind::Textures),
-    ("sprite", "texture", AssetKind::Textures),
     ("audio_source", "file", AssetKind::Audio),
     ("script", "source", AssetKind::Scripts),
-    // The terrain package's component (#1623), by the kernel's name for it
-    (
-        flint_core::components::TERRAIN,
-        "heightmap",
-        AssetKind::Files,
-    ),
-    (
-        flint_core::components::TERRAIN,
-        "splat_map",
-        AssetKind::Files,
-    ),
-    // The recipe a terrain is made from (#1697)
-    (flint_core::components::TERRAIN, "spec", AssetKind::Files),
-    ("grass_ground", "mask", AssetKind::Files),
     ("spline", "file", AssetKind::Files),
     ("particle_emitter", "texture", AssetKind::ParticleTextures),
 ];
+
+/// The fields of a scene's entities this run asks the resolver about because
+/// their schemas say they name a file, by where each is written: the entity,
+/// the component, and the field's keys joined with dots and no array index.
+pub(super) type Asked = BTreeSet<(String, String, String)>;
+
+/// `layers[1].mask` as `layers.mask`: the keys down to a value, as the
+/// bare-string pass walks them.
+fn keys_of(field: &str) -> String {
+    let mut out = String::with_capacity(field.len());
+    let mut index = false;
+    for c in field.chars() {
+        match c {
+            '[' => index = true,
+            ']' => index = false,
+            c if !index => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One value [`schema_references`] found: `component.field` names `name`,
+/// an asset of `kind`.
+struct SchemaReference {
+    component: String,
+    field: String,
+    name: String,
+    kind: AssetKind,
+}
+
+/// Every asset an entity names in a field its schema types for this pass,
+/// whichever package's component it is: an `asset` of `kind = "files"` and
+/// nothing else (a terrain's maps, a grass ground's mask; #1680), and a
+/// component's own field whose kinds include `textures` (the sprite
+/// package's `sprite.texture`, rig-2d's `sprite_mesh.texture`; #1852), which
+/// is asked as a texture, a spec or a catalog entry as `material.texture`
+/// is, since the kernel loads it so (`FlintWorld::asset_names`). The list is
+/// the schemas' own, so this names no component, and a new field is in it
+/// with no change here. The rows of [`ASSET_FIELDS`] are not.
+fn schema_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<SchemaReference> {
+    let mut components: Vec<&String> = def.components.keys().collect();
+    components.sort_unstable();
+    let mut found = Vec::new();
+    for component in components {
+        let Some(schema) = registry.get_component(component) else {
+            continue;
+        };
+        for reference in flint_schema::references(schema, &def.components[component]) {
+            let ReferenceKind::Asset(kinds) = &reference.kind else {
+                continue;
+            };
+            let kind = if kinds.as_slice() == [AssetKind::Files] {
+                AssetKind::Files
+            } else if kinds.contains(&AssetKind::Textures)
+                && schema.get_field(&reference.field).is_some()
+            {
+                // A component's own field, as the kernel's loads read it
+                AssetKind::Textures
+            } else {
+                continue;
+            };
+            let row = ASSET_FIELDS
+                .iter()
+                .any(|(c, f, _)| c == component && *f == reference.field);
+            if !row {
+                found.push(SchemaReference {
+                    component: component.clone(),
+                    field: reference.field,
+                    name: reference.name,
+                    kind,
+                });
+            }
+        }
+    }
+    found
+}
+
+/// [`Asked`] of a scene: every [`schema_references`] of the entities it
+/// writes. A prefab's are not here, since the pass asks nothing of an
+/// instance: what the scene pass says of one stands.
+fn asked_of(file: &SceneFile, registry: &SchemaRegistry) -> Asked {
+    let mut asked = Asked::new();
+    for (entity, def) in &file.entities {
+        for reference in schema_references(def, registry) {
+            asked.insert((
+                entity.clone(),
+                reference.component,
+                keys_of(&reference.field),
+            ));
+        }
+    }
+    asked
+}
 
 /// The scene tables' own keys that name a file found the same way.
 const SCENE_FILES: &[(&str, &str)] = &[("environment", "skybox"), ("scene", "input_config")];
 
 /// Whether the key path `at` of a scene document is one this pass asks the
-/// resolver about, so the bare-string pass leaves it alone.
-pub(super) fn is_asset_field(at: &[String]) -> bool {
+/// resolver about, so the bare-string pass leaves it alone: a row of
+/// [`ASSET_FIELDS`], or a place the scene's own check `asked` about.
+pub(super) fn is_asset_field(at: &[String], asked: &Asked) -> bool {
     match at {
-        [first, _entity, component, field] if first == "entities" => ASSET_FIELDS
-            .iter()
-            .any(|(c, f, _)| c == component && f == field),
+        [first, entity, component, field @ ..] if first == "entities" && !field.is_empty() => {
+            let field = field.join(".");
+            ASSET_FIELDS
+                .iter()
+                .any(|(c, f, _)| c == component && *f == field)
+                || asked.contains(&(entity.clone(), component.clone(), field))
+        }
         [table, key] => SCENE_FILES.iter().any(|(t, k)| t == table && k == key),
         _ => false,
     }
 }
 
-/// Whether a diagnostic is about one of [`ASSET_FIELDS`].
-fn is_entity_asset_field(d: &Diagnostic) -> bool {
+/// Whether a diagnostic is about one of [`ASSET_FIELDS`], or a place this
+/// pass asks about itself.
+fn is_entity_asset_field(d: &Diagnostic, asked: &Asked) -> bool {
     let (Some(component), Some(field)) = (d.component.as_deref(), d.field.as_deref()) else {
         return false;
     };
     ASSET_FIELDS
         .iter()
         .any(|(c, f, _)| *c == component && *f == field)
+        || d.entity.as_deref().is_some_and(|entity| {
+            asked.contains(&(entity.to_string(), component.to_string(), keys_of(field)))
+        })
 }
 
 /// The codes of `flint_scene::diagnose` that mean a scene does not load, or
@@ -127,9 +222,15 @@ impl Memo {
             .style_dirs
             .entry(scene_dir.to_path_buf())
             .or_insert_with(|| {
+                let _span = timing::span(Pass::Styles);
                 let scope = flint_core::project::AssetScope::for_dir(scene_dir);
-                let (styles, messages) =
-                    flint_render::stylize::StyleRegistry::new().for_scene(&scope);
+                // The project's `[packages]` decides the base, as the
+                // player's and `flint render`'s (#1973): a style package it
+                // leaves out brings no style, so its component (watercolor's
+                // `watercolor_style`) gets no schema from the descriptor and
+                // an entity carrying it is `unlisted-package`
+                let base = crate::base_styles_for(Some(scene_dir));
+                let (styles, messages) = base.for_scene(&scope);
                 (styles, Some(messages))
             })
             .0
@@ -162,8 +263,43 @@ impl Memo {
 pub struct SceneFound {
     pub diagnostics: Vec<Diagnostic>,
     pub reached: Vec<PathBuf>,
+    /// What the resolver was asked about by schema, which the bare-string
+    /// pass then leaves alone.
+    pub(super) asked: Asked,
+    /// Each file a field of the scene names, as the search found it, with
+    /// the place that names it (#1845).
+    pub(super) named: Vec<Named>,
     /// How many the project's `[project.diagnostics] allow` took out (#795).
     pub allowed: usize,
+}
+
+/// A file a scene's field names, and where: what reads the file there (a
+/// package's check, a terrain's recipe) says at that place when it doesn't
+/// load, so the file's own pass need not say it again (#1845).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Named {
+    pub file: PathBuf,
+    pub scene: PathBuf,
+    pub entity: String,
+    pub component: String,
+    pub field: String,
+}
+
+impl Named {
+    /// Whether `d` is an error said at this place.
+    pub(super) fn said_by(&self, d: &Diagnostic) -> bool {
+        d.severity == Severity::Error
+            && d.file.as_deref().is_some_and(|f| same_file(f, &self.scene))
+            && d.entity.as_deref() == Some(self.entity.as_str())
+            && d.component.as_deref() == Some(self.component.as_str())
+            && d.field.as_deref() == Some(self.field.as_str())
+    }
+}
+
+/// Whether two spellings of a path are one file.
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| normalize(&std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()));
+    key(a) == key(b)
 }
 
 /// Everything `checks` asks of the scene at `scene`. Never stops at the
@@ -201,6 +337,7 @@ fn check_all(
     // A user style's `<name>_style` has no schema file: the schema its
     // `.shader.toml` makes stands in for none or an open one (#556), so
     // the scene's entities are held to it as to a built-in's
+    let parse_span = timing::span(Pass::Parse);
     let with_styles = (checks.schema || checks.styles)
         .then(|| with_style_schemas(&schemas.registry, memo.styles_for(scene_dir)))
         .flatten();
@@ -230,6 +367,7 @@ fn check_all(
         let refused: Vec<&str> = refused.into_iter().map(|(table, _)| table).collect();
         Some((text, file, refused))
     });
+    drop(parse_span);
     let refused: &[&str] = parsed.as_ref().map_or(&[], |(_, _, refused)| refused);
     if !checks.schema {
         // A package the project leaves out is a line to add, in a bundle too
@@ -240,7 +378,13 @@ fn check_all(
     }
     // This pass's own asset check asks the catalog and the specs first
     if checks.files {
-        found.retain(|d| !(d.code == codes::MISSING_ASSET && is_entity_asset_field(d)));
+        // Nothing is asked of a scene that can't be read
+        let asked = match &parsed {
+            Some((_, file, _)) if !cannot_load(&found) => asked_of(file, registry),
+            _ => Asked::new(),
+        };
+        found.retain(|d| !(d.code == codes::MISSING_ASSET && is_entity_asset_field(d, &asked)));
+        out.asked = asked;
     }
     let unreadable = cannot_load(&found);
     let no_parent = found.iter().any(dangling_parent);
@@ -253,7 +397,7 @@ fn check_all(
         return out;
     };
 
-    let world = match load_scene_diagnosed(scene, registry) {
+    let world = match timing::timed(Pass::Build, || load_scene_diagnosed(scene, registry)) {
         // Said by field already
         _ if refused => None,
         Ok((world, _, _)) => Some(world),
@@ -282,11 +426,13 @@ fn check_all(
     // player doesn't, so nothing is refused (#1543, #1557)
     let tables = crate::points().get::<flint_package::cli::TableChecks>();
     if let Some(tables) = tables {
+        let _span = timing::span(Pass::Tables);
         for (table, said) in (tables.refused)(&file) {
             refuses_the_load(&mut out.diagnostics, scene, table, &said);
         }
     }
     if checks.schema {
+        let effects_span = timing::span(Pass::Effects);
         if let Some(world) = &world {
             particle_emitters(scene, world, &mut out.diagnostics);
         }
@@ -300,11 +446,23 @@ fn check_all(
             &mut memo.effects,
             &mut out.diagnostics,
         );
-        spec_params(scene, scene_dir, &file, project, memo, &mut out.diagnostics);
+        drop(effects_span);
+        timing::timed(Pass::Specs, || {
+            spec_params(
+                scene,
+                scene_dir,
+                &file,
+                registry,
+                project,
+                memo,
+                &mut out.diagnostics,
+            )
+        });
         // The components packages read beyond their schemas (#1697: a
         // terrain against its recipe), each package's if the project lets
         // it in
         if let Some(found) = crate::points().get::<flint_package::cli::SceneChecks>() {
+            let _span = timing::span(Pass::Packages);
             let at = flint_package::cli::TableCheck {
                 scene,
                 file: &file,
@@ -325,11 +483,16 @@ fn check_all(
         }
     }
     if checks.files {
-        assets(scene, scene_dir, &file, project, memo, &mut out);
+        timing::timed(Pass::Assets, || {
+            assets(scene, scene_dir, &file, registry, project, memo, &mut out)
+        });
     }
     if checks.styles {
-        styles(scene, scene_dir, &file, &text, memo, &mut out.diagnostics);
+        timing::timed(Pass::Styles, || {
+            styles(scene, scene_dir, &file, &text, memo, &mut out.diagnostics)
+        });
     }
+    let tables_span = timing::span(Pass::Tables);
     // `[wooze]` and `[living.species]` held to the field and the props
     // through the living package's types: without it (#1543, #1557) the
     // scene pass's schema half is what is said of them, as the player built
@@ -359,7 +522,9 @@ fn check_all(
     if checks.tables {
         out.diagnostics.extend(fields(scene, &file));
     }
+    drop(tables_span);
     if checks.constraints {
+        let _span = timing::span(Pass::Constraints);
         out.diagnostics.extend(schemas.problems.iter().cloned());
         if let Some(world) = &world {
             out.diagnostics.extend(constraints(scene, world, schemas));
@@ -389,6 +554,7 @@ fn spec_params(
     scene: &Path,
     scene_dir: &Path,
     file: &SceneFile,
+    registry: &SchemaRegistry,
     project: &Project,
     memo: &mut Memo,
     out: &mut Vec<Diagnostic>,
@@ -415,18 +581,20 @@ fn spec_params(
     names.sort_unstable();
     for entity in names {
         let def = &file.entities[entity];
-        for (component, field, kind) in ASSET_FIELDS {
-            if !matches!(kind, AssetKind::Models | AssetKind::Textures) {
-                continue;
-            }
-            let Some(name) = def
-                .components
-                .get(*component)
-                .and_then(|data| data.get(field))
-                .and_then(|v| v.as_str())
-            else {
-                continue;
-            };
+        let rows = ASSET_FIELDS
+            .iter()
+            .filter(|(_, _, kind)| matches!(kind, AssetKind::Models | AssetKind::Textures))
+            .filter_map(|&(component, field, _)| {
+                let name = def.components.get(component)?.get(field)?.as_str()?;
+                Some((component.to_string(), field.to_string(), name.to_string()))
+            });
+        // A package's texture, which its schema types (#1852)
+        let textures = schema_references(def, registry)
+            .into_iter()
+            .filter(|r| r.kind == AssetKind::Textures)
+            .map(|r| (r.component, r.field, r.name));
+        for (component, field, name) in rows.chain(textures) {
+            let name = name.as_str();
             if to_be_made.contains(name) || in_catalog(name) {
                 continue;
             }
@@ -464,6 +632,7 @@ fn assets(
     scene: &Path,
     scene_dir: &Path,
     file: &SceneFile,
+    registry: &SchemaRegistry,
     project: &Project,
     memo: &mut Memo,
     out: &mut SceneFound,
@@ -506,21 +675,24 @@ fn assets(
     let mut misses: Vec<((AssetKind, String), Diagnostic, Vec<String>)> = Vec::new();
     for entity in names {
         let def = &file.entities[entity];
-        for (component, field, kind) in ASSET_FIELDS {
-            let Some(data) = def.components.get(*component) else {
-                continue;
-            };
-            let Some(name) = data.get(field).and_then(|v| v.as_str()) else {
-                continue;
-            };
+        let files = schema_references(def, registry);
+        let rows = ASSET_FIELDS.iter().filter_map(|&(component, field, kind)| {
+            let data = def.components.get(component)?;
+            // A mesh code uploads at run time has no file to find
+            if kind == AssetKind::Models && flint_render::model_loader::is_runtime_model(data) {
+                return None;
+            }
+            Some((component, field, kind, data.get(field)?.as_str()?))
+        });
+        let files = files.iter().map(|r| {
+            let (component, field) = (r.component.as_str(), r.field.as_str());
+            (component, field, r.kind, r.name.as_str())
+        });
+        for (component, field, kind, name) in rows.chain(files) {
             if name.is_empty() || to_be_made.contains(name) {
                 continue;
             }
             let made = matches!(kind, AssetKind::Models | AssetKind::Textures);
-            // A mesh code uploads at run time has no file to find
-            if *kind == AssetKind::Models && flint_render::model_loader::is_runtime_model(data) {
-                continue;
-            }
             if made && in_catalog(name) {
                 continue;
             }
@@ -550,11 +722,11 @@ fn assets(
                 }
                 continue;
             }
-            let answer = project.explain(*kind, name, scene_dir);
+            let answer = project.explain(kind, name, scene_dir);
             match answer.found {
                 Some(path) => {
                     // A spline file the loader would refuse, placed (#750)
-                    if *component == "spline" && bad_splines.insert(path.clone()) {
+                    if component == "spline" && bad_splines.insert(path.clone()) {
                         if let Err(e) = flint_geometry::spline_file::SplineFile::read(&path) {
                             let mut d = Diagnostic::error(codes::BAD_SPLINE, e.message.clone())
                                 .file(&path)
@@ -569,18 +741,25 @@ fn assets(
                             out.diagnostics.push(d);
                         }
                     }
+                    out.named.push(Named {
+                        file: path.clone(),
+                        scene: scene.to_path_buf(),
+                        entity: entity.clone(),
+                        component: component.to_string(),
+                        field: field.to_string(),
+                    });
                     out.reached.push(path)
                 }
                 None => {
-                    let key = (*kind, name.to_string());
+                    let key = (kind, name.to_string());
                     if let Some((_, _, others)) = misses.iter_mut().find(|(k, _, _)| *k == key) {
                         others.push(entity.clone());
                         continue;
                     }
-                    let mut d = missing(*kind, name, answer.tried)
+                    let mut d = missing(kind, name, answer.tried)
                         .entity(entity.clone())
-                        .component(*component)
-                        .field(*field);
+                        .component(component)
+                        .field(field);
                     if made {
                         d.hint = d.hint.map(|hint| {
                             format!(
@@ -730,6 +909,7 @@ fn styles(
     {
         found.extend(messages.iter().map(|m| user_style_diagnostic(m, scene_dir)));
     }
+    say_unknown_mask_styles(scene, text, &styles, found);
     let Some(mut post) = file.post_process.clone() else {
         return;
     };
@@ -817,6 +997,68 @@ fn say_unmasked_user_styles(
             d.file = file;
             d.entity = entity;
         }
+    }
+}
+
+/// A `style_mask { style = "x" }` naming a style the scene's registry
+/// doesn't hold (#1980): the mask draws nothing for it. An entity's, and a
+/// prefab instance's override of one, by the entity's name. A style a
+/// package brings that `[packages]` leaves out (or the build lacks) says
+/// so, as a table naming it does; another is offered the nearest name.
+fn say_unknown_mask_styles(
+    scene: &Path,
+    text: &str,
+    styles: &flint_render::stylize::StyleRegistry,
+    found: &mut Vec<Diagnostic>,
+) {
+    let Ok(doc) = text.parse::<toml::Table>() else {
+        return;
+    };
+    let entities = doc
+        .get("entities")
+        .and_then(|e| e.as_table())
+        .into_iter()
+        .flat_map(|e| e.iter());
+    let overrides = doc
+        .get("prefabs")
+        .and_then(|p| p.as_table())
+        .into_iter()
+        .flat_map(|p| p.iter())
+        .filter_map(|(instance, i)| Some((instance, i.get("overrides")?.as_table()?)))
+        .flat_map(|(instance, o)| {
+            o.iter()
+                .map(move |(name, e)| (format!("{instance}_{name}"), e))
+        });
+    let named = entities.map(|(name, e)| (name.clone(), e)).chain(overrides);
+    for (entity, table) in named {
+        let Some(style) = table
+            .get("style_mask")
+            .and_then(|m| m.get("style"))
+            .and_then(|s| s.as_str())
+        else {
+            continue;
+        };
+        if styles.find(style).is_some() {
+            continue;
+        }
+        let why = styles
+            .missing(style)
+            .unwrap_or_else(|| "a style this scene can't see".into());
+        let hint = diagnostic::did_you_mean(style, styles.names())
+            .unwrap_or_else(|| "`flint render --list-styles` lists every style".into());
+        found.push(
+            Diagnostic::warning(
+                codes::BAD_STYLE_SETTING,
+                format!(
+                    "style_mask names style '{style}': {why}, so the mask draws nothing for it"
+                ),
+            )
+            .file(scene)
+            .entity(entity)
+            .component("style_mask")
+            .field("style")
+            .hint(hint),
+        );
     }
 }
 
@@ -1051,4 +1293,57 @@ fn constraints(scene: &Path, world: &FlintWorld, schemas: &SceneSchemas) -> Vec<
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1980: a `style_mask` naming a style the registry lacks is said, an
+    /// entity's and a prefab override's; a package's left out says whose it
+    /// is, a misspelling the nearest; one the registry holds is quiet (the
+    /// kernel's own view since #1982 made ASCII a package's).
+    #[test]
+    fn a_style_mask_naming_a_style_nobody_draws_is_said() {
+        let mut styles = flint_render::stylize::StyleRegistry::new();
+        styles.note_missing(
+            "sketch",
+            "sketchbook",
+            "[packages] in flint.toml leaves it out",
+        );
+        let text = r#"
+[entities.cask.style_mask]
+style = "sketch"
+
+[entities.barrel.style_mask]
+style = "mask_view"
+
+[prefabs.props]
+template = "props"
+
+[prefabs.props.overrides.crate.style_mask]
+style = "mask_veiw"
+"#;
+        let mut found = Vec::new();
+        say_unknown_mask_styles(Path::new("s.scene.toml"), text, &styles, &mut found);
+        assert_eq!(found.len(), 2, "{found:#?}");
+        let cask = found
+            .iter()
+            .find(|d| d.entity.as_deref() == Some("cask"))
+            .unwrap();
+        assert_eq!(cask.code, codes::BAD_STYLE_SETTING);
+        assert!(
+            cask.message.contains("the `sketchbook` package's style"),
+            "{}",
+            cask.message
+        );
+        let crate_ = found
+            .iter()
+            .find(|d| d.entity.as_deref() == Some("props_crate"))
+            .unwrap();
+        assert!(
+            crate_.hint.as_deref().unwrap_or("").contains("`mask_view`"),
+            "{crate_:?}"
+        );
+    }
 }

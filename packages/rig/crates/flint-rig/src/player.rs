@@ -43,12 +43,15 @@ impl Package for RigPackage {
                     name: SKELETAL,
                     make: make_skeletal,
                     late: Some(late_models),
+                    // Its bones go to the rig's render half (#1744)
+                    skins: Some(crate::render::upload_skin),
                 });
                 kinds.0.push(KindEntry {
                     package: PACKAGE_NAME,
                     name: NODE,
                     make: make_nodes,
                     late: None,
+                    skins: None,
                 });
             }
             None => tracing::warn!(
@@ -58,6 +61,8 @@ impl Package for RigPackage {
         registry
             .insert_point(StillPose(solve_ik))
             .when_left_out(left_out);
+        // GPU skinning, on the render-feature seam (ADR 0141, #1744)
+        registry.render_feature(crate::render::RigFeature::make);
     }
 }
 
@@ -226,9 +231,14 @@ fn solve_ik(world: &mut FlintWorld) {
 /// project's `[packages]` leaves `rig` out.
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [comp::SKELETON, comp::IK_TWO_BONE, comp::BONE_PROBE]
-        .into_iter()
-        .filter(|c| !ctx.world.entities_with_component(c).is_empty())
-        .collect();
+    let uses: Vec<&str> = [
+        comp::SKELETON,
+        comp::IK_TWO_BONE,
+        comp::BONE_PROBE,
+        crate::bones::BONE,
+    ]
+    .into_iter()
+    .filter(|c| !ctx.world.entities_with_component(c).is_empty())
+    .collect();
     flint_package::left_out_line(in_use, PACKAGE_NAME, &uses, "stand in their rest pose")
 }

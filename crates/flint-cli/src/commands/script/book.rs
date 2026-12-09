@@ -315,7 +315,7 @@ pub fn reference_page(listing: &ApiListing, packages: &Packages) -> String {
         "What each function is for, with examples, is in [Scripting](../concepts/scripting.md) \
          and the chapters it links. Parameter kinds: `num` is an int or a float, `int` an int \
          or a whole float, `entity` an entity id (`entity?` one that may be missing: no \
-         warning), `color` `[r, g, b]`, `[r, g, b, a]` or `\"#rrggbb(aa)\"`, `any` whatever \
+         warning; `entity or ()` takes `()` for none), `color` `[r, g, b]`, `[r, g, b, a]` or `\"#rrggbb(aa)\"`, `any` whatever \
          the description says, `fn` a function pointer (`Fn(\"name\")`). A function marked \
          *(typed)* takes exactly the types listed.\n\n",
     );

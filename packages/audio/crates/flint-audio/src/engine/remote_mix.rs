@@ -3,8 +3,8 @@
 //! as samples.
 
 use super::backend::{Held, MixerBackend, On, Unhosted, Voice};
-use super::MixCounts;
-use crate::bus::Bus;
+use super::{MixCounts, MixLevels};
+use crate::bus::{Bus, Echo, Reverb};
 use crate::clocked::{ClockedMixer, RemoteMixer};
 use crate::handle::{SoundHandle, SpatialTrack};
 use crate::pan::Falloff;
@@ -124,6 +124,10 @@ impl MixerBackend for Remote {
         Ok(())
     }
 
+    fn drop_bus(&mut self, bus: Bus) {
+        self.link.send(Command::BusDrop { bus: bus.code() });
+    }
+
     fn set_bus_lowpass(&mut self, bus: Bus, hz: f32, tween_secs: f64) {
         self.link.send(Command::BusLowpass {
             bus: bus.code(),
@@ -132,9 +136,38 @@ impl MixerBackend for Remote {
         });
     }
 
+    fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64) {
+        self.link.send(Command::BusReverb {
+            bus: bus.code(),
+            mix: reverb.mix as f32,
+            feedback: reverb.feedback as f32,
+            damping: reverb.damping as f32,
+            tween: tween_secs as f32,
+        });
+    }
+
+    fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64) {
+        self.link.send(Command::BusEcho {
+            bus: bus.code(),
+            mix: echo.mix as f32,
+            time: echo.time as f32,
+            feedback: echo.feedback as f32,
+            tween: tween_secs as f32,
+        });
+    }
+
     fn set_bus_volume(&mut self, bus: Bus, db: Decibels, tween_secs: f64) {
         self.link.send(Command::BusVolume {
             bus: bus.code(),
+            db: db.0,
+            tween: tween_secs as f32,
+        });
+    }
+
+    // The main track is the bus a parent names as `BUS_MAIN` (#2071).
+    fn set_main_volume(&mut self, db: Decibels, tween_secs: f64) {
+        self.link.send(Command::BusVolume {
+            bus: protocol::BUS_MAIN,
             db: db.0,
             tween: tween_secs as f32,
         });
@@ -268,8 +301,32 @@ impl MixerBackend for Remote {
         self.link.clock().map(|[now, _]| now)
     }
 
+    // The worklet's last report: every level in it, silence for the rest.
+    fn read_levels(&mut self, levels: &mut MixLevels) {
+        let reported = self.link.levels();
+        levels.main = reported.main;
+        let n = levels.buses.len().max(reported.buses.len());
+        levels.buses.clear();
+        levels
+            .buses
+            .extend((0..n).map(|i| reported.buses.get(i).copied().unwrap_or_default()));
+    }
+
     fn output_latency(&self) -> Option<f64> {
         self.link.clock().map(|[_, latency]| latency)
+    }
+
+    // The browser's audio thread runs on its own clock.
+    fn advance(&mut self, _: f64) {}
+    fn game_clock(&self) -> Option<f64> {
+        None
+    }
+    // Its samples are the worklet's, on the browser's clock.
+    fn keep_mix(&mut self) -> bool {
+        false
+    }
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        None
     }
 
     /// Commands sent while the worklet starts wait for it, as every call's

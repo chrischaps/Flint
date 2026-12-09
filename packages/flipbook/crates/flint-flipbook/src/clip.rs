@@ -14,6 +14,10 @@ pub struct SpriteAnimFrame {
     pub col: u32,
     pub row: u32,
     pub duration_ms: u32,
+    /// What the frame says when it is shown while playing (`"footstep"`):
+    /// the entity's script hears `on_animation_event(clip, event)` (#1656)
+    #[serde(default)]
+    pub event: Option<String>,
 }
 
 /// How a clip behaves when it reaches the end.
@@ -29,7 +33,11 @@ pub enum LoopMode {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SpriteAnimClip {
     pub name: String,
-    pub texture: String,
+    /// The sheet its frames are cut from, which the sprite draws while the
+    /// clip plays: put on `sprite.texture` when the clip starts (#1657).
+    /// `None`: the sprite's own texture, whatever it is (a palette swap
+    /// sets `sprite.texture` and keeps its clips).
+    pub texture: Option<String>,
     pub frame_width: u32,
     pub frame_height: u32,
     pub frames: Vec<SpriteAnimFrame>,
@@ -51,7 +59,8 @@ struct SpriteAnimFile {
 
 #[derive(Deserialize)]
 struct RawSpriteAnim {
-    texture: String,
+    #[serde(default)]
+    texture: Option<String>,
     frame_size: [u32; 2],
     frames: Vec<SpriteAnimFrame>,
     #[serde(default = "default_loop_mode")]
@@ -95,7 +104,8 @@ fn load_sprite_clips_from_str(content: &str, path: &Path) -> Result<Vec<SpriteAn
         }
         clips.push(SpriteAnimClip {
             name,
-            texture: raw.texture,
+            // An empty name is none, as an empty `sprite.texture` is
+            texture: raw.texture.filter(|t| !t.is_empty()),
             frame_width: raw.frame_size[0],
             frame_height: raw.frame_size[1],
             frames: raw.frames,
@@ -129,7 +139,10 @@ loop_mode = "loop"
         assert_eq!(clips.len(), 1);
         let clip = &clips[0];
         assert_eq!(clip.name, "player_run");
-        assert_eq!(clip.texture, "assets/textures/player_sheet.png");
+        assert_eq!(
+            clip.texture.as_deref(),
+            Some("assets/textures/player_sheet.png")
+        );
         assert_eq!(clip.frame_width, 64);
         assert_eq!(clip.frame_height, 64);
         assert_eq!(clip.frames.len(), 4);
@@ -206,6 +219,41 @@ frames = [
 "#;
         let result = load_sprite_clips_from_str(toml_str, &PathBuf::from("bad.sprite.toml"));
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_clip_may_leave_its_sheet_to_the_sprite() {
+        let toml_str = r#"
+[animation.bare]
+frame_size = [16, 16]
+frames = [{ col = 0, row = 0, duration_ms = 100 }]
+
+[animation.blank]
+texture = ""
+frame_size = [16, 16]
+frames = [{ col = 0, row = 0, duration_ms = 100 }]
+"#;
+        let clips =
+            load_sprite_clips_from_str(toml_str, &PathBuf::from("test.sprite.toml")).unwrap();
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|c| c.texture.is_none()));
+    }
+
+    #[test]
+    fn a_frame_may_name_an_event() {
+        let toml_str = r#"
+[animation.walk]
+texture = "sheet.png"
+frame_size = [16, 16]
+frames = [
+    { col = 0, row = 0, duration_ms = 100, event = "footstep" },
+    { col = 1, row = 0, duration_ms = 100 },
+]
+"#;
+        let clips =
+            load_sprite_clips_from_str(toml_str, &PathBuf::from("test.sprite.toml")).unwrap();
+        let events: Vec<_> = clips[0].frames.iter().map(|f| f.event.as_deref()).collect();
+        assert_eq!(events, [Some("footstep"), None]);
     }
 
     #[test]

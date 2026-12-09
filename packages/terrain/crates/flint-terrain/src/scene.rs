@@ -1,27 +1,34 @@
-//! A scene's terrain, built into a renderer (#1615, the `render` feature).
+//! A scene's terrains, built into a renderer (#1615, the `render` feature).
 //!
 //! flint-render built a scene's terrain itself inside
 //! `SceneRenderer::bind_scene` (#739), which made the kernel's renderer link
 //! this crate. It now draws only the plain data it's handed (the chunks'
-//! [`TerrainChunk`](crate::TerrainChunk)s and the
-//! [`GrassConfig`](crate::GrassConfig), both flint-geometry's), and the
-//! terrain is built here. It is the terrain package's scene binder (#1623,
+//! [`TerrainChunk`](crate::TerrainChunk)s, flint-geometry's), and the
+//! terrain is built here. Its grass is the grass package's since #1742,
+//! grown on the ground this hands back (that package's `[with.terrain]`
+//! part, a ground grower), so the terrain names no grass renderer.
+//! It is the terrain package's scene binder (#1623,
 //! [`crate::player::bind`], `Registry::scene_binder`), which every host that
 //! binds a scene runs right after `bind_scene` and before the scene's
 //! models: the player, the scene viewer and `flint render`, as they did when
 //! the loader was the renderer's. None of them names this crate.
 //!
-//! What the terrain is made of is [`crate::source`]'s (#1697): its settings
-//! and maps from its component over its recipe ([`make_terrain`]), which
-//! needs no GPU; this file uploads them ([`build_terrain`]), at the bind
-//! and again when the player's subsystem sees the recipe saved.
+//! Every terrain of the scene is built (#1888; until then only the first):
+//! a range's tiles ([`crate::tile`]) side by side, or terrains of their own.
+//! What each is made of is [`crate::source`]'s (#1697): its settings and
+//! maps from its component over its recipe ([`make_terrain`]), which needs
+//! no GPU; this file uploads them ([`build_terrain`]), at the bind and again
+//! when the player's subsystem sees the recipe saved.
 
+use crate::far::{far_mesh, FarMesh, FarRing};
+use crate::render::{TerrainFeature, TerrainSplat};
 use crate::source::{make_terrain, MadeTerrain, SplatMap};
-use crate::{GrassConfig, Heightmap, Terrain, TerrainConfig};
+use crate::{Terrain, TerrainConfig};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_ecs::FlintWorld;
-use flint_render::{BoundGrass, BoundScene, SceneRenderer, TerrainSplat};
+use flint_geometry::ground::{GroundTile, SceneGround, SplatWeights};
+use flint_render::{BoundScene, SceneRenderer};
 use std::path::PathBuf;
 
 /// A terrain [`bind_terrain`] loaded: its entity, what it was generated
@@ -34,116 +41,683 @@ pub struct LoadedTerrain {
     pub config: TerrainConfig,
     /// The heightmap's size in samples, width by depth.
     pub heightmap_size: (u32, u32),
-    /// Where the entity's transform puts it.
+    /// Where it stands: its entity's transform, and a tile's place in its
+    /// range (#1888).
     pub offset: [f32; 3],
     /// The recipe it was made from (#1697), as the project's search found
     /// it: what the player's subsystem watches.
     pub spec: Option<PathBuf>,
+    /// Its splat map's weights (#1819), which the ground carries.
+    pub splat: Option<SplatWeights>,
 }
 
 impl LoadedTerrain {
-    /// The kernel's ground (#1623): what the host is handed, for physics'
-    /// heightfield, `terrain_height` and what `flint render` says.
-    pub fn ground(&self) -> flint_geometry::ground::SceneGround {
-        self.terrain
-            .ground(self.entity, &self.name, &self.config, self.offset)
+    /// Its tile of the kernel's ground (#1623): what the host is handed,
+    /// for physics' heightfield, `terrain_height` and what `flint render`
+    /// says.
+    pub fn ground(&self) -> GroundTile {
+        self.terrain.ground(
+            self.entity,
+            &self.name,
+            &self.config,
+            self.offset,
+            self.splat.clone(),
+        )
     }
 }
 
-/// The scene's first terrain as [`bind_terrain`] finds it (the first
-/// `terrain` entity that makes: a heightmap or a recipe that reads), made
-/// but not uploaded: its entity, name and what it is made of. Each one that
-/// doesn't make is warned and passed over, as the bind does.
-fn first_terrain(
+/// The ground of every terrain loaded, `None` for none.
+pub fn ground_of(loaded: &[LoadedTerrain]) -> Option<SceneGround> {
+    SceneGround::new(loaded.iter().map(LoadedTerrain::ground))
+}
+
+/// The scene's terrains as [`bind_terrain`] finds them (every `terrain`
+/// entity that makes: a heightmap, a recipe that reads, a tile its range
+/// cuts), made but not uploaded: each one's entity, name and what it is
+/// made of, in the world's order, and whether it is a far ring (#1890).
+/// Each one that doesn't make is warned and passed over, as the bind does.
+/// A terrain that streams (#1889: its `load_radius`) is made only when
+/// `focus` (where the host's camera stands) is within that of it, or when
+/// the host doesn't say ([`streams_in_at`]); the subsystem brings in the
+/// rest as the camera nears them.
+fn scene_terrains(
     world: &FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-) -> Option<(EntityId, String, MadeTerrain)> {
+    focus: Option<[f32; 3]>,
+) -> Vec<(EntityId, String, MadeTerrain, Option<FarRing>)> {
+    let mut made = Vec::new();
     for entity in world.all_entities() {
         // Through the typed view (ADR 0115): a wrong type is reported once
-        let view = world.view(entity.id, comp::TERRAIN);
+        let view = world.view(entity.id, crate::components::TERRAIN);
         if !view.exists() {
             continue;
         }
+        if !streams_in_at(world, entity.id, project, scene_dir, focus) {
+            tracing::debug!(
+                "Terrain '{}': past its load radius, left to stream in",
+                entity.name
+            );
+            continue;
+        }
+        let far = FarRing::of(&view);
         match make_terrain(&view, project, scene_dir) {
-            Ok(made) => return Some((entity.id, entity.name.clone(), made)),
+            Ok(terrain) => made.push((entity.id, entity.name.clone(), terrain, far)),
             Err(e) => tracing::warn!("Terrain entity '{}': {e}", entity.name),
         }
     }
-    None
+    made
+}
+
+/// Whether `entity`'s terrain is made at the scene's bind (#1889): always,
+/// unless it streams and `focus` is past its load radius. One whose
+/// footprint doesn't read is made, so the bind says what is wrong with it.
+pub fn streams_in_at(
+    world: &FlintWorld,
+    entity: EntityId,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
+) -> bool {
+    let view = world.view(entity, crate::components::TERRAIN);
+    let (Some(radii), Some(focus)) = (crate::stream::Radii::of(&view), focus) else {
+        return true;
+    };
+    let position = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    match crate::source::footprint(&view, project, scene_dir, position) {
+        Ok(footprint) => radii.keeps(false, footprint.distance(focus[0], focus[2])),
+        Err(_) => true,
+    }
+}
+
+/// Where `made` stands for `entity`: its transform's position (a terrain is
+/// never rotated or scaled), and a tile's offset in its range (#1888).
+fn position_of(world: &FlintWorld, entity: EntityId, made: &MadeTerrain) -> [f32; 3] {
+    made.position(
+        world
+            .view(entity, comp::TRANSFORM)
+            .vec3("position", [0.0; 3]),
+    )
 }
 
 /// The scene's ground with no renderer (#1343): the [`SceneGround`]
-/// (`flint_geometry::ground::SceneGround`) [`bind_terrain`] hands back, made
-/// from the same terrain, recipe and transform and the same generated
-/// chunks, but drawn nowhere. What a host that binds no renderer stands its
-/// scene on (`flint playtest` without `--render`): physics' heightfield and
-/// `terrain_height` are then the player's to the vertex.
+/// [`bind_terrain`] hands back, made from the same terrains, recipes and
+/// transforms and the same generated chunks, but drawn nowhere. What a host
+/// that binds no renderer stands its scene on (`flint playtest` without
+/// `--render`): physics' heightfields and `terrain_height` are then the
+/// player's to the vertex.
 pub fn read_ground(
-    world: &FlintWorld,
+    world: &mut FlintWorld,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-) -> Option<flint_geometry::ground::SceneGround> {
+    focus: Option<[f32; 3]>,
+) -> Option<SceneGround> {
     flint_core::scope!("read_terrain_ground");
-    let (entity, name, made) = first_terrain(world, project, scene_dir)?;
-    let terrain = Terrain::generate(&made.heightmap, &made.config);
-    // Only the position: a terrain is never rotated or scaled
-    let pos = world
-        .view(entity, comp::TRANSFORM)
-        .vec3("position", [0.0; 3]);
-    tracing::debug!(
-        "Terrain '{name}': {}x{} heightmap as ground, with no renderer",
-        made.heightmap.width,
-        made.heightmap.depth,
-    );
-    Some(terrain.ground(entity, &name, &made.config, pos))
+    let mut tiles = Vec::new();
+    for (entity, name, made, far) in scene_terrains(world, project, scene_dir, focus) {
+        // A far ring is nobody's ground (#1890)
+        if far.is_some() {
+            continue;
+        }
+        // What grows on it, as the bind spawns it (#1825): its trunks stand
+        // in a playtest as in a window
+        scatter(world, entity, &name, &made, scene_dir);
+        let pos = position_of(world, entity, &made);
+        let terrain = Terrain::generate_tile(
+            &made.heightmap,
+            &made.config,
+            made.tile.as_ref().map(|t| t.range.clone()),
+        );
+        tracing::debug!(
+            "Terrain '{name}': {}x{} heightmap as ground, with no renderer",
+            made.heightmap.width,
+            made.heightmap.depth,
+        );
+        let splat = made.splat.weights(project, scene_dir).unwrap_or_else(|e| {
+            tracing::warn!("terrain splat map: {e}");
+            None
+        });
+        tiles.push(terrain.ground(entity, &name, &made.config, pos, splat));
+    }
+    SceneGround::new(tiles)
 }
 
-/// Load the first `terrain` entity of `world` into `renderer`: its chunks,
-/// its material, and its grass when `grass.enabled` and the splat map loads,
-/// and mark it as the entity a `style_mask` on it masks (#310). Files are
-/// found by the project's one search (`AssetKind::Files`) from the scene's
-/// folder, the scope `bind_scene` gave the renderer, so call it after
-/// `bind_scene`, which unloads the last scene's terrain and grass first. A
-/// terrain that names its recipe (`spec`, #1697) is baked from it.
+/// A terrain's `[[scatter]]` placed and spawned as its children
+/// ([`crate::scatter`]), and said: a line with each rule's count, a warning
+/// for a rule capped and for names already taken. Nothing for a terrain
+/// with no recipe or no rule. Its models are looked for from the recipe's
+/// folder and the scene's, `scene_dir` (#1880). A tile of a range spawns
+/// what the range's rules place on its own area (#1888). Returns what it
+/// placed and spawned, which [`impostors`] draws the far trees of.
+pub fn scatter(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    scene_dir: &std::path::Path,
+) -> Option<crate::scatter::ScatterReport> {
+    let (Some(report), Some(recipe)) = (
+        crate::scatter::scatter_made(world, entity, name, made, scene_dir),
+        &made.recipe,
+    ) else {
+        return None;
+    };
+    for capped in report.scattered.capped.iter().filter(|c| c.by_limit) {
+        let cards = recipe
+            .source
+            .spec
+            .scatter
+            .iter()
+            .any(|r| r.name == capped.rule && !r.spawns());
+        let (limit, what) = if cards {
+            (
+                crate::scatter::IMPOSTOR_LIMIT,
+                "of trees drawn only as cards",
+            )
+        } else {
+            (crate::scatter::SCATTER_LIMIT, "")
+        };
+        tracing::warn!(
+            "Terrain '{name}': scatter rule '{}' stopped at {} placements: a terrain places at most {limit}{}{what}",
+            capped.rule,
+            capped.kept,
+            if what.is_empty() { "" } else { " " },
+        );
+    }
+    if let Some(first) = report.spawned.taken_names.first() {
+        tracing::warn!(
+            "Terrain '{name}': {} scatter placements left out, their names taken (the first: {first})",
+            report.spawned.taken_names.len()
+        );
+    }
+    tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
+    Some(report)
+}
+
+/// The far trees of a terrain's scatter (#1892): each model a rule with an
+/// `impostor` places, baked into its atlas ([`impostor::bake::atlas_of`],
+/// kept on the disk by the model's bytes) and handed to the renderer's
+/// impostor feature with every one of its placements (`placed`), in the
+/// world where the terrain at `entity` stands. A streamed tile's are
+/// handed over at the scene's bind whether or not it is in (#1893), so its
+/// far trees stand while it is out, and its meshes hand over to them as
+/// they come and go. A model that can't be baked
+/// (not a file the scene's search finds, a file with no triangles) is
+/// warned, and its trees keep their meshes at every distance: their `lod`
+/// is taken off. Replaces the impostors this terrain drew before; another
+/// terrain's (a scene may hold several, #1888) stay.
+#[allow(clippy::too_many_arguments)]
+pub fn impostors(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    placed: Option<&crate::scatter::Scattered>,
+    scope: &flint_core::project::AssetScope,
+) {
+    use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
+    let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
+        return;
+    };
+    feature.forget(entity);
+    let (Some(recipe), Some(placed)) = (&made.recipe, placed) else {
+        return;
+    };
+    let spec = &recipe.source.spec;
+    if spec.scatter.iter().all(|r| r.impostor.is_none()) {
+        return;
+    }
+    flint_core::scope!("terrain::impostors");
+    let start = web_time::Instant::now();
+    let at = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    let models = crate::scatter::ModelAssets::of(spec, &recipe.source.path, &scope.scene_dir);
+    // Each model's trees, in the placements' order
+    let mut kinds: Vec<(String, Vec<ImpostorInstance>, Vec<String>)> = Vec::new();
+    for p in &placed.placements {
+        let Some(imp) = spec.scatter.get(p.rule).and_then(|r| r.impostor) else {
+            continue;
+        };
+        let band = if imp.mesh {
+            // A fade of 0 is a cut at `distance` (the mesh's draw distance):
+            // a band a millimetre wide, since one of no width hands nothing
+            // over (lod_fade.wgsl)
+            [imp.distance, imp.distance + imp.fade.max(1e-3)]
+        } else {
+            impostor::ALWAYS
+        };
+        let origin = [
+            at[0] + p.position[0],
+            at[1] + p.position[1],
+            at[2] + p.position[2],
+        ];
+        // A tree's rank is its name's, so it keeps it while the forest
+        // round it changes
+        let rank = (name_rank(&p.name) as f64 / u32::MAX as f64) as f32;
+        let tree = ImpostorInstance::new(origin, p.scale, p.yaw, band).thinned(rank, imp.thin);
+        let asset = models.get(&p.model).to_string();
+        let named = format!("{name}__{}", p.name);
+        match kinds.iter_mut().find(|k| k.0 == asset) {
+            Some(kind) => {
+                kind.1.push(tree);
+                kind.2.push(named);
+            }
+            None => kinds.push((asset, vec![tree], vec![named])),
+        }
+    }
+    let config = flint_render::model_loader::ModelLoadConfig {
+        project: scope.project.clone(),
+        scene_dir: scope.scene_dir.clone(),
+        overrides: Default::default(),
+        asked_first: Vec::new(),
+    };
+    let cache = crate::source::cache_dir(&scope.project, &scope.scene_dir);
+    let mut ready = Vec::new();
+    for (asset, trees, names) in kinds {
+        let atlas = flint_render::model_loader::resolve_model_path(&config, &asset)
+            .map_err(|missing| config.not_found_text(&missing))
+            .and_then(|path| impostor::bake::atlas_of(&path, cache.as_deref()));
+        match atlas {
+            Ok(atlas) => {
+                tracing::info!(
+                    "Terrain '{name}': {} trees of '{asset}' drawn as impostors past their distance",
+                    trees.len()
+                );
+                ready.push(ImpostorKind {
+                    model: asset,
+                    atlas,
+                    trees,
+                });
+            }
+            Err(why) => {
+                tracing::warn!(
+                    "Terrain '{name}': '{asset}' has no impostor ({why}); its trees are meshes at every distance"
+                );
+                for n in &names {
+                    if let Some(id) = world.get_id(n) {
+                        let _ = world.remove_component(id, "lod");
+                    }
+                }
+            }
+        }
+    }
+    let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
+        return;
+    };
+    feature.add_kinds(device, queue, entity, ready);
+    tracing::debug!(
+        "Terrain '{name}': impostors ready in {:.0} ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+}
+
+/// A placement's rank among its kind, from its name (FNV-1a, folded).
+fn name_rank(name: &str) -> u32 {
+    let h = name.bytes().fold(0xCBF2_9CE4_8422_2325u64, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01B3)
+    });
+    let h = (h ^ (h >> 33)).wrapping_mul(0xFF51_AFD7_ED55_8CCD);
+    ((h ^ (h >> 33)) >> 32) as u32
+}
+
+/// Load every `terrain` entity of `world` into `renderer`: each one's
+/// chunks and material, and the entity a `style_mask` on it masks (#310).
+/// Files are found by the project's one search (`AssetKind::Files`) from
+/// the scene's folder, the scope `bind_scene` gave the renderer, so call it
+/// after `bind_scene`, which unloads the last scene's terrains first. A
+/// terrain that names its recipe (`spec`, #1697) is baked from it; a tile
+/// (#1888) is cut from its range's bake. Their grass grows on the ground
+/// [`ground_of`] makes of them (the grass package's, #1742). Empty in a
+/// scene with none. A terrain that streams is built only near `focus`
+/// (#1889, [`streams_in_at`]).
 ///
-/// One grass field a scene (ADR 0089): a `grass_ground`, which `bind_scene`
-/// loaded into `bound.grass`, replaces a terrain's grass, so the terrain's
-/// is loaded only when `bound.grass` is empty, and then set there.
+/// A far ring (`far = true`, #1890) is built after the rest, around them
+/// ([`build_far`]), and isn't in what this returns: it is drawn, and is
+/// no one's ground.
 pub fn bind_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    world: &FlintWorld,
-    bound: &mut BoundScene,
-) -> Option<LoadedTerrain> {
+    world: &mut FlintWorld,
+    _bound: &mut BoundScene,
+    focus: Option<[f32; 3]>,
+) -> Vec<LoadedTerrain> {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
-    let (entity, name, made) = first_terrain(world, &scope.project, &scope.scene_dir)?;
-    if let Some(ground) = &bound.grass {
-        if made.grass.enabled {
-            tracing::warn!(
-                "grass_ground '{}' replaces the terrain's grass",
-                ground.entity_name
-            );
+    let mut loaded = Vec::new();
+    let mut rings = Vec::new();
+    for (entity, name, made, far) in scene_terrains(world, &scope.project, &scope.scene_dir, focus)
+    {
+        if let Some(far) = far {
+            rings.push((entity, name, made, far));
+            continue;
+        }
+        // What grows on it (#1825): spawned before the host loads the
+        // scene's models, so they draw, and before physics builds, so they
+        // stand; and past a distance, drawn as cards (#1892)
+        let report = scatter(world, entity, &name, &made, &scope.scene_dir);
+        impostors(
+            renderer,
+            device,
+            queue,
+            world,
+            entity,
+            &name,
+            &made,
+            report.as_ref().map(|r| &r.scattered),
+            &scope,
+        );
+        // A tile that streams keeps its stand-in for when it goes (#1893)
+        if streams(world, entity) {
+            put_stand_in(renderer, device, queue, world, entity, &made);
+        }
+        loaded.push(build_terrain(
+            renderer, device, queue, world, entity, &name, made,
+        ));
+    }
+    // The tiles left to stream in (#1893): their stand-ins and their far
+    // trees from now, so the range is whole wherever the camera is, and the
+    // ground they would be for the far rings to stand round
+    let outside = streamed_out(
+        renderer,
+        device,
+        queue,
+        world,
+        &scope,
+        focus,
+        !rings.is_empty(),
+    );
+    // The far rings, around the ground just built and the tiles to come
+    // (#1890)
+    let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
+    for (entity, name, made, far) in rings {
+        build_far(
+            renderer,
+            device,
+            queue,
+            world,
+            entity,
+            &name,
+            made,
+            far,
+            ground.as_ref(),
+        );
+    }
+    loaded
+}
+
+/// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is
+/// ground, not a far ring.
+fn streams(world: &FlintWorld, entity: EntityId) -> bool {
+    let view = world.view(entity, crate::components::TERRAIN);
+    crate::stream::Radii::of(&view).is_some() && FarRing::of(&view).is_none()
+}
+
+/// `entity`'s stand-in (#1893, [`crate::stand_in`]) made of `made` and put
+/// into `renderer`: drawn while its tile isn't in.
+fn put_stand_in(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &FlintWorld,
+    entity: EntityId,
+    made: &MadeTerrain,
+) {
+    let scope = renderer.asset_scope();
+    let pos = position_of(world, entity, made);
+    let config = &made.config;
+    let chunk = crate::stand_in::stand_in(
+        &made.heightmap,
+        config,
+        made.tile.as_ref().map(|t| &t.range),
+    );
+    let transform = Transform {
+        position: Vec3::new(pos[0], pos[1], pos[2]),
+        ..Default::default()
+    };
+    if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
+        feature.put_stand_in(
+            device,
+            queue,
+            &scope,
+            entity,
+            &chunk,
+            &transform,
+            config.texture_tile,
+            config.metallic,
+            config.roughness,
+            splat_arg(&made.splat),
+            &config.layer_textures,
+            &config.layer_surfaces,
+            &scope.scene_dir,
+        );
+    }
+}
+
+/// The streamed tiles the bind left out (#1893: past their load radius of
+/// `focus`), each made from its recipe: its stand-in put, and its far
+/// trees' cards handed over (its range's placements made once, each tile
+/// taking its share). With `rims`, each one's ground as a far ring stands
+/// round it ([`grid_of`](crate::stand_in::grid_of): its drawn heights, no
+/// chunk made), which is returned; nothing of it is anyone's ground.
+#[allow(clippy::too_many_arguments)]
+fn streamed_out(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    scope: &flint_core::project::AssetScope,
+    focus: Option<[f32; 3]>,
+    rims: bool,
+) -> Vec<GroundTile> {
+    // With no focus every tile was made
+    if focus.is_none() {
+        return Vec::new();
+    }
+    let left: Vec<(EntityId, String)> = world
+        .all_entities()
+        .into_iter()
+        .filter(|e| {
+            streams(world, e.id)
+                && !streams_in_at(world, e.id, &scope.project, &scope.scene_dir, focus)
+        })
+        .map(|e| (e.id, e.name))
+        .collect();
+    if left.is_empty() {
+        return Vec::new();
+    }
+    flint_core::scope!("terrain::stand_ins");
+    let start = web_time::Instant::now();
+    // A range's placements, by its recipe and size: every tile's share
+    type RangeKey = (PathBuf, [u32; 3]);
+    let mut ranges: Vec<(RangeKey, Option<crate::scatter::Scattered>)> = Vec::new();
+    let mut out = Vec::new();
+    for (entity, name) in &left {
+        let made = {
+            let view = world.view(*entity, crate::components::TERRAIN);
+            match make_terrain(&view, &scope.project, &scope.scene_dir) {
+                Ok(made) => made,
+                // Said again when it streams in
+                Err(e) => {
+                    tracing::warn!("Terrain entity '{name}': {e}");
+                    continue;
+                }
+            }
+        };
+        put_stand_in(renderer, device, queue, world, *entity, &made);
+        let key = made.recipe.as_ref().map(|r| {
+            let c = &made.config;
+            (
+                r.source.path.clone(),
+                [
+                    c.width.to_bits(),
+                    c.depth.to_bits(),
+                    c.height_scale.to_bits(),
+                ],
+            )
+        });
+        let share = key.and_then(|key| {
+            let at = match ranges.iter().position(|(k, _)| *k == key) {
+                Some(at) => at,
+                None => {
+                    ranges.push((key, crate::scatter::range_placed(&made)));
+                    ranges.len() - 1
+                }
+            };
+            ranges[at]
+                .1
+                .as_ref()
+                .map(|all| crate::scatter::share_of(all, &made))
+        });
+        impostors(
+            renderer,
+            device,
+            queue,
+            world,
+            *entity,
+            name,
+            &made,
+            share.as_ref(),
+            scope,
+        );
+        if rims {
+            let origin = position_of(world, *entity, &made);
+            out.push(GroundTile {
+                entity: *entity,
+                name: name.clone(),
+                grid: crate::stand_in::grid_of(&made.heightmap, &made.config),
+                origin,
+                size: [made.config.width, made.config.depth],
+                height_scale: made.config.height_scale,
+                chunks: 0,
+                splat: None,
+                range: made.tile.map(|t| t.range),
+                heightmap: made.heightmap,
+            });
         }
     }
-    let grass_free = bound.grass.is_none();
-    let (loaded, grass) = build_terrain(
-        renderer, device, queue, world, entity, &name, made, grass_free,
+    tracing::info!(
+        "{} terrain tiles left to stream in drawn as stand-ins, made in {:.0} ms",
+        left.len(),
+        start.elapsed().as_secs_f64() * 1000.0
     );
-    if grass_free {
-        bound.grass = grass;
+    out
+}
+
+/// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`
+/// for `entity`, around the playable `ground`: one mesh, one draw, a hole
+/// where the ground is and a stitch to its border, casting no shadow. Its
+/// recipe's `[[scatter]]` isn't placed and it has no collider. Returns the
+/// mesh's numbers, `None` when the renderer has no terrain feature or the
+/// ring is a tile (a ring is a recipe of its own).
+#[allow(clippy::too_many_arguments)]
+pub fn build_far(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: MadeTerrain,
+    far: FarRing,
+    ground: Option<&SceneGround>,
+) -> Option<FarMesh> {
+    if made.tile.is_some() {
+        tracing::warn!(
+            "terrain '{name}': a far ring can't be a tile of a range, so it isn't drawn"
+        );
+        return None;
     }
-    Some(loaded)
+    let scope = renderer.asset_scope();
+    let scene_dir = scope.scene_dir.as_path();
+    let pos = position_of(world, entity, &made);
+    let MadeTerrain {
+        config,
+        heightmap,
+        splat,
+        recipe,
+        ..
+    } = made;
+    let mesh = far_mesh(&heightmap, &config, pos, ground, far);
+    if ground.is_none() {
+        tracing::warn!(
+            "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
+        );
+    }
+    let transform = Transform {
+        position: Vec3::new(pos[0], pos[1], pos[2]),
+        ..Default::default()
+    };
+    let splat_arg = splat_arg(&splat);
+    let Some(feature) = renderer.feature_mut::<TerrainFeature>() else {
+        tracing::warn!("terrain '{name}': this renderer has no terrain feature, so it isn't drawn");
+        return None;
+    };
+    // Its steps are fixed in the mesh: one item, at every distance
+    feature.set_lod_distance(0.0);
+    feature.set_far(true);
+    feature.put(
+        device,
+        queue,
+        &scope,
+        entity,
+        std::slice::from_ref(&mesh.chunk),
+        0,
+        &transform,
+        config.texture_tile,
+        config.metallic,
+        config.roughness,
+        splat_arg,
+        &config.layer_textures,
+        &config.layer_surfaces,
+        scene_dir,
+    );
+    let from = recipe
+        .as_ref()
+        .map(|r| format!(" from {}", r.words()))
+        .unwrap_or_default();
+    tracing::info!(
+        "Loaded far ring '{name}'{from}: {}x{} heightmap over {}x{} world units, one draw of {} triangles ({:.0}% of the full grid's; chunks by step 1/2/4/8: {:?}), {} of them stitched to the ground",
+        heightmap.width,
+        heightmap.depth,
+        config.width,
+        config.depth,
+        mesh.triangles,
+        100.0 * mesh.triangles as f64 / mesh.full_triangles.max(1) as f64,
+        mesh.chunks_at,
+        mesh.stitched,
+    );
+    Some(mesh)
+}
+
+/// The splat map as the feature takes it: none, a file, or pixels.
+pub(crate) fn splat_arg(splat: &SplatMap) -> TerrainSplat<'_> {
+    match splat {
+        SplatMap::None => TerrainSplat::None,
+        SplatMap::File(name) => TerrainSplat::File(name),
+        SplatMap::Baked(maps) => TerrainSplat::Pixels {
+            rgba: &maps.splat,
+            width: maps.resolution,
+            height: maps.resolution,
+        },
+        SplatMap::Cut(window) => TerrainSplat::Pixels {
+            rgba: &window.rgba,
+            width: window.width,
+            height: window.height,
+        },
+    }
 }
 
 /// Build a terrain made of `made` into `renderer` for `entity`: its chunks
-/// and material (replacing a terrain loaded before), the style mask's
-/// entity, and, when `grass_free` (no `grass_ground` holds the scene's
-/// grass), its grass, or none when it has grass no more. Returns the loaded
-/// terrain, and its grass when it loaded.
-#[allow(clippy::too_many_arguments)]
+/// and material (in place of the ones `entity` drew before, else beside the
+/// terrains loaded) and the style mask's entity. Returns the loaded
+/// terrain.
 pub fn build_terrain(
     renderer: &mut SceneRenderer,
     device: &wgpu::Device,
@@ -152,80 +726,78 @@ pub fn build_terrain(
     entity: EntityId,
     name: &str,
     made: MadeTerrain,
-    grass_free: bool,
-) -> (LoadedTerrain, Option<BoundGrass>) {
+) -> LoadedTerrain {
     let scope = renderer.asset_scope();
     let project = &scope.project;
     let scene_dir = scope.scene_dir.as_path();
+    let pos = position_of(world, entity, &made);
     let MadeTerrain {
         config,
-        grass,
         heightmap,
         splat,
         recipe,
+        tile,
     } = made;
-    let terrain = Terrain::generate(&heightmap, &config);
+    let range = tile.map(|t| t.range);
+    let beside = range.as_ref().map_or(0, |r| r.neighbours());
+    let terrain = Terrain::generate_tile(&heightmap, &config, range);
 
-    // Only the position: a terrain is never rotated or scaled
-    let pos = world
-        .view(entity, comp::TRANSFORM)
-        .vec3("position", [0.0; 3]);
     let transform = Transform {
         position: Vec3::new(pos[0], pos[1], pos[2]),
         ..Default::default()
     };
 
-    let splat_arg = match &splat {
-        SplatMap::None => TerrainSplat::None,
-        SplatMap::File(name) => TerrainSplat::File(name),
-        SplatMap::Baked(maps) => TerrainSplat::Pixels {
-            rgba: &maps.splat,
-            size: maps.resolution,
-        },
-    };
-    renderer.load_terrain(
-        device,
-        queue,
-        &terrain.chunks,
-        &transform,
-        config.texture_tile,
-        config.metallic,
-        config.roughness,
-        splat_arg,
-        &config.layer_textures,
-        scene_dir,
-    );
-    // A style_mask on the terrain entity masks its chunks (#310)
-    renderer.set_terrain_entity(Some(entity));
-
-    let mut bound_grass = None;
-    if grass_free {
-        if grass.enabled {
-            if let Some((rgba, sw, sh)) = splat_pixels(&splat, project, scene_dir) {
-                load_terrain_grass(
-                    renderer, device, queue, &grass, &heightmap, &config, pos, &rgba, sw, sh,
-                );
-            }
-            // The terrain's grass is in only when its splat map loaded
-            if renderer.grass_config().is_some() {
-                bound_grass = Some(BoundGrass {
-                    config: grass,
-                    entity_name: name.to_string(),
-                    component: comp::TERRAIN,
-                });
-            }
-        } else if renderer.grass_config().is_some() {
-            // Its recipe's grass was turned off since the last build
-            renderer.unload_grass();
+    let splat_arg = splat_arg(&splat);
+    // Into the renderer's terrain feature (#1740); a renderer made without
+    // it (a host that hands it no package's features) draws none, and the
+    // ground is still the host's
+    match renderer.feature_mut::<TerrainFeature>() {
+        Some(feature) => {
+            // Distance LOD (#1822): the levels and skirts are made at the
+            // load, a tile's skirts on the edges it shares with its
+            // neighbours too (#1888)
+            feature.set_lod_distance(config.lod_distance);
+            feature.put(
+                device,
+                queue,
+                &scope,
+                entity,
+                &terrain.chunks,
+                beside,
+                &transform,
+                config.texture_tile,
+                config.metallic,
+                config.roughness,
+                splat_arg,
+                &config.layer_textures,
+                &config.layer_surfaces,
+                scene_dir,
+            );
         }
+        None => tracing::warn!(
+            "terrain '{name}': this renderer has no terrain feature, so it isn't drawn"
+        ),
     }
+
+    // The weights the ground carries (#1819), which its grass grows over
+    let weights = splat_pixels(&splat, project, scene_dir);
 
     let from = recipe
         .as_ref()
         .map(|r| format!(" from {}", r.words()))
         .unwrap_or_default();
+    let place = terrain
+        .range
+        .as_ref()
+        .map(|r| {
+            format!(
+                " (tile [{}, {}] of {} x {})",
+                r.tile[0], r.tile[1], r.tiles, r.tiles
+            )
+        })
+        .unwrap_or_default();
     tracing::info!(
-        "Loaded terrain '{}'{from}: {}x{} heightmap, {} chunks, {}x{} world units",
+        "Loaded terrain '{}'{from}{place}: {}x{} heightmap, {} chunks, {}x{} world units",
         name,
         heightmap.width,
         heightmap.depth,
@@ -233,7 +805,7 @@ pub fn build_terrain(
         config.width,
         config.depth,
     );
-    let loaded = LoadedTerrain {
+    LoadedTerrain {
         entity,
         name: name.to_string(),
         heightmap_size: (heightmap.width, heightmap.depth),
@@ -241,125 +813,22 @@ pub fn build_terrain(
         config,
         offset: pos,
         spec: recipe.map(|r| r.source.path),
-    };
-    (loaded, bound_grass)
+        splat: weights,
+    }
 }
 
-/// Grow the grass of the terrain `entity` after its bind (#1698): a scene
-/// whose terrain had `grass.enabled = false` when it loaded, and a script
-/// that has just turned it on. `bind_terrain` grew none then, so the blades'
-/// buffers and the splat map's mask are made now, as the bind would have.
-/// The terrain is read as the bind reads it (#1697: a recipe's settings and
-/// its bake, a cache hit, under the component's keys), so a terrain made
-/// from its recipe grows over its baked splat. `heightmap` is the bound
-/// ground's when the host kept it (the player); without it (a capture) it is
-/// read again. True when the grass is in; a splat map that doesn't read is
-/// warned, and there is none.
-pub fn grow_terrain_grass(
-    renderer: &mut SceneRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    world: &FlintWorld,
-    entity: EntityId,
-    grass: &GrassConfig,
-    heightmap: Option<&Heightmap>,
-) -> bool {
-    let view = world.view(entity, comp::TERRAIN);
-    let scope = renderer.asset_scope();
-    let scene_dir = scope.scene_dir.as_path();
-    let names_spec = view.opt_str("spec").is_some_and(|s| !s.is_empty());
-    // A terrain from maps with its ground in hand reads no file again
-    let (config, splat, read) = match (names_spec, heightmap) {
-        (false, Some(_)) => {
-            let config = TerrainConfig::from_component(&view);
-            let splat = SplatMap::File(config.splat_map_path.clone());
-            (config, splat, None)
-        }
-        _ => match make_terrain(&view, &scope.project, scene_dir) {
-            Ok(made) => (made.config, made.splat, Some(made.heightmap)),
-            Err(e) => {
-                tracing::warn!("Grass turned on, but the terrain didn't load: {e}");
-                return false;
-            }
-        },
-    };
-    let Some(heightmap) = heightmap.or(read.as_ref()) else {
-        return false;
-    };
-    let pos = world
-        .view(entity, comp::TRANSFORM)
-        .vec3("position", [0.0; 3]);
-    let Some((rgba, sw, sh)) = splat_pixels(&splat, &scope.project, scene_dir) else {
-        return false;
-    };
-    load_terrain_grass(
-        renderer, device, queue, grass, heightmap, &config, pos, &rgba, sw, sh,
-    );
-    renderer.grass_config().is_some()
-}
-
-/// The splat map's RGBA8 weights and size, which the grass grows over: the
-/// bake's, or the file's (warned when it doesn't read, and then none).
+/// The splat map's weights: the bake's, or the file's; `None` when it has
+/// none, and when one doesn't read, which is warned.
 fn splat_pixels(
     splat: &SplatMap,
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
-) -> Option<(Vec<u8>, u32, u32)> {
-    match splat {
-        SplatMap::Baked(maps) => Some((maps.splat.clone(), maps.resolution, maps.resolution)),
-        SplatMap::File(name) => {
-            let path = project.file_or_beside("terrain splat map", name, scene_dir);
-            match flint_render::open_image(&path) {
-                Ok(img) => {
-                    let rgba = img.to_rgba8();
-                    let (w, h) = rgba.dimensions();
-                    Some((rgba.into_raw(), w, h))
-                }
-                Err(_) => {
-                    tracing::warn!("Grass enabled but splat map not found at {path:?}");
-                    None
-                }
-            }
-        }
-        SplatMap::None => {
-            tracing::warn!("Grass enabled but the terrain has no splat map");
+) -> Option<SplatWeights> {
+    match splat.weights(project, scene_dir) {
+        Ok(weights) => weights,
+        Err(e) => {
+            tracing::warn!("the terrain's splat map didn't read: {e}");
             None
         }
     }
-}
-
-/// The terrain's grass, grown over its splat map's weights.
-#[allow(clippy::too_many_arguments)]
-fn load_terrain_grass(
-    renderer: &mut SceneRenderer,
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    grass: &GrassConfig,
-    heightmap: &Heightmap,
-    config: &TerrainConfig,
-    pos: [f32; 3],
-    splat_rgba: &[u8],
-    sw: u32,
-    sh: u32,
-) {
-    renderer.load_grass(
-        device,
-        queue,
-        grass,
-        &heightmap.clone_heights(),
-        heightmap.width,
-        heightmap.depth,
-        splat_rgba,
-        sw,
-        sh,
-        pos,
-        config.width,
-        config.depth,
-        config.height_scale,
-    );
-    tracing::info!(
-        "Grass enabled: density={}, max_dist={}",
-        grass.density,
-        grass.max_distance
-    );
 }

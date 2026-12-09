@@ -18,7 +18,7 @@
 //! `needs: &[StyleNeed::Edges]`, and [`StyleFrame::edges_bind`] for the
 //! bind group.
 
-use crate::gpu_counts::CountedQueue;
+use crate::gpu_counts::{CountedBuffer, CountedQueue};
 use super::kit;
 use super::{
     StyleDescriptor, StyleDevice, StyleFrame, StyleInput, StyleNeed, StyleParam,
@@ -41,7 +41,9 @@ pub(super) static STYLE: StyleDescriptor =
                 .label("Near misses")
                 .help("How much a strength under the threshold shows"),
         ])
-        .needs(&[StyleNeed::Edges]);
+        .needs(&[StyleNeed::Edges])
+        // Its chain place since #301, kept as invert left the kernel (#1915)
+        .default_order(8.0);
 
 fn create(d: &StyleDevice) -> Box<dyn StylePass> {
     let device = d.device;
@@ -74,7 +76,7 @@ struct EdgesViewUniforms {
 
 struct EdgesView {
     pipeline: std::sync::Arc<wgpu::RenderPipeline>,
-    uniforms: wgpu::Buffer,
+    uniforms: CountedBuffer,
     uniform_bgl: wgpu::BindGroupLayout,
     input_bgl: wgpu::BindGroupLayout,
     edges_bgl: wgpu::BindGroupLayout,

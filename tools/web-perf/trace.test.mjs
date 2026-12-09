@@ -1,7 +1,8 @@
 // node --test tools/web-perf/trace.test.mjs   (run.mjs --trace's summary, #962)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { summarizeTrace, traceLine } from './trace.mjs';
+import { TRACE_JS, TRACE_PRELOAD_JS, summarizeTrace, traceLine } from './trace.mjs';
+import vm from 'node:vm';
 
 // frame times from gaps, as the page's recorder keeps them (ms since start)
 const framesOf = (gaps) => gaps.reduce((f, g) => [...f, Math.round((f.at(-1) + g) * 10) / 10], [0]);
@@ -59,4 +60,42 @@ test('a trace too short to have an interval says so and does not throw', () => {
   const t = summarizeTrace({ frames: [0] });
   assert.equal(t.slow, 0);
   assert.deepEqual(t.spells, []);
+});
+
+// #1349: a page whose gate lifts by itself, in a sandbox with just enough DOM
+test('the preload starts the trace the moment the gate lifts, not before', () => {
+  const attrs = new Set();
+  const observers = [];
+  const gate = { hasAttribute: (a) => attrs.has(a) };
+  let clock = 0;
+  const frames = [];
+  const page = {
+    performance: { now: () => clock },
+    requestAnimationFrame: (f) => frames.push(f),
+    PerformanceObserver: class { observe() { throw new Error('no longtask here'); } },
+    MutationObserver: class {
+      constructor(f) { this.f = f; }
+      observe(target, opts) { observers.push(this); assert.equal(JSON.stringify(opts.attributeFilter), '["data-gone"]'); }
+      disconnect() { observers.splice(observers.indexOf(this), 1); }
+    },
+    document: { readyState: 'interactive', getElementById: (id) => (id === 'gate' ? gate : null) },
+  };
+  page.window = page;
+  vm.runInNewContext(TRACE_PRELOAD_JS, page);
+  assert.equal(page.__flintTrace, undefined, 'nothing traced while the gate is up');
+  attrs.add('data-ready');
+  for (const o of [...observers]) o.f();
+  assert.equal(page.__flintTrace, undefined, 'Begin shown is not Begin pressed');
+  clock = 1234.5;
+  attrs.add('data-gone');
+  for (const o of [...observers]) o.f();
+  assert.equal(page.__flintTrace.start, 1234.5);
+  assert.equal(page.__flintTrace.atLift, true);
+  assert.equal(observers.length, 0);
+  assert.equal(frames.length, 1, 'its rAF loop is running');
+  // the driver's own TRACE_JS, sent once it sees the lift, keeps the page's
+  clock = 2000;
+  vm.runInNewContext(TRACE_JS, page);
+  assert.equal(page.__flintTrace.start, 1234.5);
+  assert.equal(frames.length, 1);
 });

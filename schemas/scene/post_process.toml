@@ -31,20 +31,7 @@ preload_looks = { type = "array", element = "string", description = "Looks a scr
 preload_styles = { type = "array", element = "string", description = "Styles a script will switch on later (set_post_style, a render mode's matrix or tron): built at the scene's entry with their blend, reveal and tear draws (#1159)" }
 styles = { type = "table", description = "Stylize passes by name: [post_process.styles.<style>] with enabled (default true) and the style's parameters, which the renderer checks against its registry" }
 
-# The spellings from before the style tables (#298, #599). They still load,
-# folded into [post_process.styles.kuwahara] and [post_process.styles.contour];
-# a key the style table also sets is the table's.
-kuwahara_enabled = { type = "bool", description = "Old spelling of [post_process.styles.kuwahara] enabled" }
-kuwahara_radius = { type = "i32", min = 0.0, description = "Old spelling of [post_process.styles.kuwahara] radius" }
-kuwahara_sharpness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] sharpness" }
-kuwahara_hardness = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] hardness" }
-kuwahara_anisotropy = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] anisotropy" }
-kuwahara_boil = { type = "f32", description = "Old spelling of [post_process.styles.kuwahara] boil" }
-contour_enabled = { type = "bool", description = "Old spelling of [post_process.styles.contour] enabled" }
-contour_width = { type = "f32", description = "Old spelling of [post_process.styles.contour] width" }
-contour_threshold = { type = "f32", description = "Old spelling of [post_process.styles.contour] threshold" }
-contour_strength = { type = "f32", description = "Old spelling of [post_process.styles.contour] strength" }
-contour_luma = { type = "f32", description = "Old spelling of [post_process.styles.contour] luma" }
-contour_color = { type = "vec3", description = "Old spelling of [post_process.styles.contour] color" }
-contour_fade = { type = "f32", description = "Old spelling of [post_process.styles.contour] fade" }
-contour_boil = { type = "f32", description = "Old spelling of [post_process.styles.contour] boil" }
+# The spellings from before the style tables (#298, #599) still load, folded
+# into their styles' tables, and are each style package's: the contour's
+# (contour_width, ...) and Kuwahara's (kuwahara_radius, ...) in
+# packages/<package>/schemas/scene/post_process.toml (#1955, #1957).

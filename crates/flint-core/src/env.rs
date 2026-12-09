@@ -363,6 +363,10 @@ macro_rules! alias {
 /// The words `FLINT_VSYNC` and `--vsync` take (`flint_render::Vsync`).
 pub const VSYNC_WORDS: [&str; 7] = ["1", "on", "fifo", "0", "off", "immediate", "mailbox"];
 
+/// The words `FLINT_HDR_OUTPUT` and `--hdr-output` take
+/// (`flint_render::HdrWish`, #1356).
+pub const HDR_OUTPUT_WORDS: [&str; 5] = ["0", "off", "1", "on", "force"];
+
 macro_rules! vars {
     ($($id:ident = $name:literal, $group:ident, $kind:expr, $(alias $alias:literal,)? default $default:literal, $help:literal;)+) => {
         $(
@@ -392,6 +396,11 @@ vars! {
         alias "--frame-latency",
         default "2",
         "Frames the CPU may queue ahead of the display";
+    HDR_OUTPUT = "FLINT_HDR_OUTPUT", Window,
+        Kind::Choice(&HDR_OUTPUT_WORDS),
+        alias "--hdr-output",
+        default "off",
+        "Present HDR to an HDR display (#1356): on when the surface offers an HDR color space and the display says HDR is on, force whatever the display says, off the sRGB swapchain";
     PACING = "FLINT_PACING", Window,
         Kind::Flag,
         alias "--no-pacing",
@@ -420,6 +429,10 @@ vars! {
         Kind::Choice(&["all", "default"]),
         default "every check but loop bounding",
         "all also keeps loop bounding in the engine's own shaders (it costs ASCII's pass 2.6x GPU)";
+    DXIL_CACHE = "FLINT_DXIL_CACHE", Render,
+        Kind::PathOrOff,
+        default "<OS cache dir>/flint/dxil-cache",
+        "Where DX12 keeps the DXIL its linked DXC compiled, so a later launch skips DXC; 0 compiles every shader each launch";
     GPU_LABELS = "FLINT_GPU_LABELS", Render,
         Kind::Choice(&["0", "off", "groups", "1", "on", "draws"]),
         default "draws under a capture tool, else groups",
@@ -508,7 +521,11 @@ vars! {
     PANELS_DUMP = "FLINT_PANELS_DUMP", Tests,
         Kind::Path,
         default "none",
-        "flint-render's panels test writes a frame to this folder";
+        "the panels package's GPU test (flint-panels) writes a frame to this folder";
+    SPRITE_DUMP = "FLINT_SPRITE_DUMP", Tests,
+        Kind::Path,
+        default "none",
+        "the sprite package's GPU test (flint-sprite's 2D-draw point) writes its two frames to this folder";
     CUBIC_MODEL = "FLINT_CUBIC_MODEL", Tests,
         Kind::Path,
         default "skipped",
@@ -530,6 +547,110 @@ vars! {
 /// What a run of the player reads: `flint play`'s and `flint-player`'s
 /// `--help` list these groups.
 pub const PLAYER_GROUPS: [Group; 3] = [Group::Window, Group::Render, Group::Player];
+
+/// A variable of wgpu's that Flint hands on to it (#1357): wgpu's name and
+/// wgpu's rule, not a switch of this table. Listed so `flint env`, the
+/// renderer's `--help` and the book say they work.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct Passed {
+    pub name: &'static str,
+    /// What it takes, in wgpu's words.
+    pub accepts: &'static str,
+    /// What it does, in a line.
+    pub help: &'static str,
+}
+
+/// wgpu's switches every Flint instance and adapter reads
+/// (`flint_render::gpu_select`): the backend and adapter choice, DX12's
+/// compiler, and since #1357 the instance flags, through
+/// `InstanceFlags::with_env`.
+pub const WGPU: &[Passed] = &[
+    Passed {
+        name: "WGPU_BACKEND",
+        accepts: "vulkan, dx12, metal, gl, or a comma list",
+        help: "The backends to look for adapters on; unset, all",
+    },
+    Passed {
+        name: "WGPU_ADAPTER_NAME",
+        accepts: "part of an adapter's name, any case",
+        help: "The adapter to draw on (`--gpu` wins); under FLINT_REQUIRE_GPU a name nothing matches finds none",
+    },
+    Passed {
+        name: "WGPU_POWER_PREF",
+        accepts: "high, low, none",
+        help: "Which adapter to prefer when none is named; unset, high (the discrete GPU)",
+    },
+    Passed {
+        name: "WGPU_DX12_COMPILER",
+        accepts: "fxc, dxc, dynamicdxc, staticdxc, auto",
+        help: "DX12's shader compiler; unset, the linked DXC (`flint dxc status` says which)",
+    },
+    Passed {
+        name: "WGPU_STRICT_WEBGPU_COMPLIANCE",
+        accepts: "0 off, anything else on",
+        help: "Hold the native device to WebGPU's features and limits, as the web player is: a native-only feature fails here, not in a browser. CI's GPU job runs under it",
+    },
+    Passed {
+        name: "WGPU_VALIDATION",
+        accepts: "0 off, anything else on",
+        help: "The backend's validation layer (Vulkan's, DX12's debug layer); unset, on in a debug build",
+    },
+    Passed {
+        name: "WGPU_GPU_BASED_VALIDATION",
+        accepts: "0 off, anything else on",
+        help: "GPU-based validation, where the backend has it (slow)",
+    },
+    Passed {
+        name: "WGPU_VALIDATION_INDIRECT_CALL",
+        accepts: "0 off, anything else on",
+        help: "wgpu's checks of indirect draw and dispatch arguments; unset, on",
+    },
+    Passed {
+        name: "WGPU_DEBUG",
+        accepts: "0 off, anything else on",
+        help: "Debug labels and shader debug info for the driver; unset, on in a debug build. Flint adds it whenever draws are named (FLINT_GPU_LABELS)",
+    },
+    Passed {
+        name: "WGPU_DISCARD_HAL_LABELS",
+        accepts: "0 off, anything else on",
+        help: "Hand the driver no object labels",
+    },
+    Passed {
+        name: "WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
+        accepts: "0 off, anything else on",
+        help: "List adapters that fall short of WebGPU's baseline",
+    },
+];
+
+/// One of [`WGPU`] as `flint env` lists it now.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PassedStatus {
+    #[serde(flatten)]
+    pub var: Passed,
+    /// What it's set to; `None` when unset. wgpu takes an empty value as
+    /// set, so it is shown as one.
+    pub value: Option<String>,
+}
+
+/// [`WGPU`] with each variable's value in this environment. Read only to
+/// be shown: wgpu reads them itself.
+pub fn wgpu_statuses() -> Vec<PassedStatus> {
+    WGPU.iter()
+        .map(|&var| PassedStatus {
+            var,
+            value: std::env::var_os(var.name).map(|v| v.to_string_lossy().into_owned()),
+        })
+        .collect()
+}
+
+/// The line `--help` ends the renderer's switches with.
+fn wgpu_help_line() -> String {
+    let names: Vec<&str> = WGPU.iter().map(|p| p.name).collect();
+    format!(
+        "wgpu's own, handed on to it (`flint env` lists them): {}\n",
+        names.join(", ")
+    )
+}
 
 /// The switch named `name`.
 pub fn find(name: &str) -> Option<&'static Var> {
@@ -563,6 +684,10 @@ pub fn help_section(groups: &[Group]) -> String {
             first_clause(v.help),
             width = width
         ));
+    }
+    if groups.contains(&Group::Render) {
+        out.push_str("  ");
+        out.push_str(&wgpu_help_line());
     }
     out
 }
@@ -610,6 +735,23 @@ pub fn book_page() -> String {
                 .replace('|', "\\|")
             ));
         }
+    }
+    out.push_str(
+        "\n## wgpu's own variables\n\n\
+         Flint hands these to wgpu, which reads them by its own rule: the instance flags are \
+         `0` for off and any other value for on. `flint env` lists them with their values too. \
+         `WGPU_STRICT_WEBGPU_COMPLIANCE=1` is the web player's check on a native run: the device \
+         gets only WebGPU's features and limits, so a feature only native GPUs have fails \
+         natively too (`flint render` says `strict WebGPU` in its adapter line).\n\n\
+         | Variable | Accepts | What it does |\n|---|---|---|\n",
+    );
+    for p in WGPU {
+        out.push_str(&format!(
+            "| `{}` | {} | {} |\n",
+            p.name,
+            p.accepts.replace('|', "\\|"),
+            p.help.replace('|', "\\|")
+        ));
     }
     out
 }
@@ -707,6 +849,7 @@ mod tests {
             [
                 ("FLINT_VSYNC", "--vsync"),
                 ("FLINT_FRAME_LATENCY", "--frame-latency"),
+                ("FLINT_HDR_OUTPUT", "--hdr-output"),
                 ("FLINT_PACING", "--no-pacing"),
                 ("FLINT_LOD_SCALE", "--quality lod_scale="),
                 (
@@ -739,6 +882,40 @@ mod tests {
             let cell = format!("| `{name}` |");
             let row = page.lines().find(|l| l.starts_with(&cell)).unwrap();
             assert!(row.contains(&alias_line(alias)), "{row}");
+        }
+    }
+
+    /// wgpu's own variables (#1357) are listed apart: wgpu-named, once each,
+    /// in the renderer's `--help` only, and a row each in the book
+    #[test]
+    fn wgpus_variables_are_listed_in_the_renderers_help_and_the_book() {
+        let mut seen = BTreeSet::new();
+        for p in WGPU {
+            assert!(p.name.starts_with("WGPU_"), "{}", p.name);
+            assert!(seen.insert(p.name), "{} twice", p.name);
+            assert!(!p.help.is_empty() && !p.accepts.is_empty(), "{}", p.name);
+        }
+        // Every instance flag `InstanceFlags::with_env` reads (wgpu 30)
+        for flag in [
+            "WGPU_STRICT_WEBGPU_COMPLIANCE",
+            "WGPU_VALIDATION",
+            "WGPU_GPU_BASED_VALIDATION",
+            "WGPU_VALIDATION_INDIRECT_CALL",
+            "WGPU_DEBUG",
+            "WGPU_DISCARD_HAL_LABELS",
+            "WGPU_ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER",
+        ] {
+            assert!(seen.contains(flag), "{flag}");
+        }
+        let render = help_section(&[Group::Render]);
+        assert!(render.contains("WGPU_STRICT_WEBGPU_COMPLIANCE"), "{render}");
+        assert!(!help_section(&[Group::Window]).contains("WGPU_"));
+        let page = book_page();
+        assert!(page.contains("\n## wgpu's own variables\n"));
+        for p in WGPU {
+            let row = format!("| `{}` |", p.name);
+            let line = page.lines().find(|l| l.starts_with(&row)).unwrap();
+            assert_eq!(line.replace("\\|", "").matches('|').count(), 4, "{line}");
         }
     }
 

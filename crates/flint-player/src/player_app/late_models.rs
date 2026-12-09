@@ -16,7 +16,7 @@
 
 use super::scene_loading::build_model_load_config_of;
 use super::PlayerApp;
-use flint_core::components as comp;
+use flint_core::project::AssetKind;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_render::model_loader::{self, Expansions, ModelLoadResult};
@@ -69,16 +69,16 @@ impl LateModels {
     }
 
     /// Of `ids`, those with an asset to load: a model not known missing, or
-    /// a material's or sprite's texture.
+    /// a texture or font a field its schemas type `asset` names (#1852).
     fn wanting_assets(&self, world: &FlintWorld, ids: &[EntityId]) -> Vec<EntityId> {
         ids.iter()
             .copied()
             .filter(|&id| {
                 let model = model_loader::model_assets_of(world, &[id]);
                 let model = model.iter().any(|(_, a)| !self.missing.contains(a));
-                let texture = [comp::MATERIAL, comp::SPRITE]
-                    .iter()
-                    .any(|table| world.view(id, table).opt_str("texture").is_some());
+                let texture = [AssetKind::Textures, AssetKind::Fonts]
+                    .into_iter()
+                    .any(|kind| world.asset_names(id, kind).next().is_some());
                 model || texture
             })
             .collect()
@@ -89,10 +89,22 @@ impl PlayerApp {
     /// Load the models of the entities spawned since the last call: once a
     /// frame after the scripts, and at the end of `load_chunk`, so a chunk's
     /// models load inside its chunk note and load report. A host with no
-    /// renderer moves past them.
+    /// renderer draws none of them, but makes the triangles their `mesh`
+    /// and `convex` colliders name (#1769), as at the scene's load.
     pub(super) fn load_late_models(&mut self) {
         let new = self.late_models.take_new(&self.core.world);
         if new.is_empty() {
+            return;
+        }
+        if self.scene_renderer.is_none() {
+            let config = build_model_load_config_of(
+                &self.core.project,
+                &self.core.scene_path,
+                &self.core.world,
+                &new,
+                self.assets.of(&self.core.project),
+            );
+            self.core.make_collider_meshes(&config, Some(&new));
             return;
         }
         let ids = self.late_models.wanting_assets(&self.core.world, &new);
@@ -177,7 +189,7 @@ impl PlayerApp {
             &mut self.late_models.expansions,
         );
         for (_, asset) in wanted {
-            if !renderer.mesh_cache().contains(&asset) {
+            if !renderer.has_model(&asset) {
                 self.late_models.missing.insert(asset);
             }
         }

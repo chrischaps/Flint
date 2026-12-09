@@ -96,13 +96,12 @@ fn checkout_of(scene: &std::path::Path) -> (Option<String>, Option<bool>) {
 }
 
 /// What a capture needs to be drawn again (#1089, ADR 0126 decision 4):
-/// the frame's inputs as the renderer took them, and its particles.
-/// `replay/` is written from these and from the renderer's own state; the
-/// camera is the manifest's, as the renderer logged it (#1176).
-pub(super) struct ReplayFacts<'a> {
+/// the frame's inputs as the renderer took them, each render feature's
+/// section and files among them (the particles', #1738). `replay/` is
+/// written from these and from the renderer's own state; the camera is the
+/// manifest's, as the renderer logged it (#1176).
+pub(super) struct ReplayFacts {
     pub inputs: flint_render::frame_replay::FrameInputsState,
-    /// The particles the frame drew, when it drew any.
-    pub particles: Option<&'a dyn flint_render::ParticleSource>,
 }
 
 /// What [`arm`] changed, for [`write`] to put back.
@@ -185,8 +184,12 @@ pub(super) fn write(
     // The frame's timestamps, resolved and read back now: nothing waits on
     // a headless frame
     renderer.finish_gpu_timings(&ctx.device, &ctx.queue);
+    let mut timestamps = flint_render::TimestampHealth::Unchecked;
     let timings = renderer.gpu_timer_mut().and_then(|timer| {
         timer.flush(&ctx.device);
+        // The timer's own verdict (#1410): a timer on for this frame alone
+        // has none, and its times are laid as they read
+        timestamps = timer.timestamps();
         let last = timer.recorded().last().cloned();
         timer.record(false);
         last
@@ -202,13 +205,13 @@ pub(super) fn write(
         .describe_frame(world, &host)
         .context("the frame wasn't described (nothing was drawn)")?;
     if let Some(timings) = &timings {
-        description.lay_gpu_times(timings);
+        description.lay_gpu_times(timings, timestamps);
     }
     origin.lay(&mut description);
-    let timed = if timings.is_some() {
-        ", GPU-timed"
-    } else {
-        " (untimed: the adapter has no TIMESTAMP_QUERY)"
+    let timed = match (&timings, &description.frame.gpu_timestamps_unavailable) {
+        (_, Some(why)) => format!(" ({}: {why})", flint_render::TIMESTAMPS_UNAVAILABLE),
+        (Some(_), None) => ", GPU-timed".to_string(),
+        (None, None) => " (untimed: the adapter has no TIMESTAMP_QUERY)".to_string(),
     };
     let mut said = Vec::new();
     if let (Some(dir), Some(captured)) = (wanted.capture, captured) {
@@ -275,7 +278,8 @@ pub(super) fn write(
 }
 
 /// Write `dir/replay/` and the manifest's `replay` (#1089): the world as it
-/// stood, the inputs, the palettes and particles, the assets by hash, as
+/// stood, the inputs (each render feature's files with them), the palettes,
+/// the assets by hash, as
 /// the player's writer does (#1086).
 fn write_replay(
     dir: &std::path::Path,
@@ -296,24 +300,20 @@ fn write_replay(
         .map(|n| n.trim_end_matches(".toml").trim_end_matches(".scene"))
         .unwrap_or("scene");
     let world_toml = flint_scene::save_scene_string(world, stem)?;
-    let particles = facts
-        .particles
-        .filter(|_| facts.inputs.particles)
-        .map(|p| replay::ParticlesState::of(&p.draw_data(), world))
-        .unwrap_or_default();
     let inputs = replay::ReplayInputs {
         version: 1,
         frame: facts.inputs,
         // The manifest's `camera` is the frame's (#1176)
         camera: None,
         renderer,
-        particles: particles.emitters,
+        // A capture's before #1738 only: the particles' are their feature's
+        // section and file now
+        particles: Vec::new(),
     };
     let files = flint_render::frame_capture::ReplayFiles {
         world_toml: &world_toml,
         inputs: &inputs,
         skinning: &palettes.bytes,
-        particles: &particles.bytes,
         history: &palettes.history,
     };
     flint_render::frame_capture::write_replay(dir, &files)?;

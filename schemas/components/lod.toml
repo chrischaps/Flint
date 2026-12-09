@@ -3,3 +3,4 @@ description = "Distance limits for a model entity (#56). Levels of detail themse
 
 [component.lod.fields]
 draw_distance = { type = "f32", default = 0.0, description = "Metres from the camera to the model's bounds past which it is not drawn (nor casts shadows); 0 = no limit. Applies to a multi-node model's nodes too." }
+fade = { type = "f32", default = 0.0, description = "Metres before `draw_distance` over which the model dithers away a pixel at a time instead of vanishing at once, measured from its origin (#1892): the handover a scattered tree's impostor takes the other side of. Its shadow is cut at `draw_distance`. A copy drawn alone (selected, or with a `style_mask`) is cut as before. 0 = no fade; needs `draw_distance`." }

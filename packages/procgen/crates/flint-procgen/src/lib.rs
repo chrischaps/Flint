@@ -56,8 +56,6 @@ pub use living::{
     LivingSkeleton, PoseStream, RowDrift, RowLine, RowWord, SegmentPose, WarpedTime, BOIL_BONES,
     JITTER_CHANNELS, JITTER_RATE_MAX, ROW_RATE_MAX, STAGGER_PER_LEVEL,
 };
-#[cfg(feature = "living")]
-pub use living_knobs::wooze_knobs_of;
 pub use living_knobs::{species_def_of, species_keys, KnobType, KnobValue, LivingKnob};
 pub use output::{GeneratorOutput, OutputKind};
 #[cfg(feature = "player")]
@@ -71,8 +69,8 @@ pub use rng::SeededRng;
 pub use scene_tables::{
     apply_preset_file, commit_look, edit_species, list_presets, list_presets_in, look_edits,
     preset_save_dir, read_preset, read_preset_in, settle_scene, write_preset, write_preset_in,
-    BoilDef, CommitReport, LivingDef, LivingEchoesDef, LivingSpeciesDef, LivingTables,
-    LivingVarianceDef, WoozeDef, WoozeIssue, WoozeKnobs, WoozePreset, PRESET_SUFFIX,
+    BoilDef, CommitReport, FieldRules, LivingDef, LivingEchoesDef, LivingSpeciesDef, LivingTables,
+    LivingVarianceDef, NoField, WoozeDef, WoozeIssue, WoozeKnobs, WoozePreset, PRESET_SUFFIX,
 };
 pub use seed::Seed;
 pub use skinning::{BoneDef, SkeletonDef, SkinnedMeshData, SkinnedVertex, MAX_SKINNED_BONES};

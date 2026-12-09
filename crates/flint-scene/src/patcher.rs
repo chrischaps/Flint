@@ -34,12 +34,19 @@ pub enum FieldHome {
 impl FieldHome {
     /// The table the field is in, as its TOML header says it:
     /// `entities.crate.transform`, `prefabs.props.overrides.barrel.transform`.
+    /// A `component` of `""` is a key of the entity's own table (its
+    /// `parent`): `entities.crate`, `prefabs.props.overrides.barrel`.
     pub fn table(&self, entity_name: &str, component: &str) -> String {
-        match self {
-            FieldHome::Entity => format!("entities.{entity_name}.{component}"),
+        let table = match self {
+            FieldHome::Entity => format!("entities.{entity_name}"),
             FieldHome::PrefabOverride { instance, entity } => {
-                format!("prefabs.{instance}.overrides.{entity}.{component}")
+                format!("prefabs.{instance}.overrides.{entity}")
             }
+        };
+        if component.is_empty() {
+            table
+        } else {
+            format!("{table}.{component}")
         }
     }
 }
@@ -164,6 +171,53 @@ impl SceneDocument {
                 }
             }
         }
+        Ok(FieldHome::PrefabOverride { instance, entity })
+    }
+
+    /// Write an entity's parent (#1360), by the parent's name in the world;
+    /// `None` makes it a root. An entity the file writes gets `parent =` in
+    /// its `[entities.<name>]` (taken away for a root). One a prefab
+    /// instance makes gets it in `[prefabs.<instance>.overrides.<entity>]`,
+    /// which the loader puts over the template's: there a root is written
+    /// `parent = ""`, since leaving the key out would be the template's.
+    pub fn write_entity_parent(
+        &mut self,
+        entity_name: &str,
+        parent: Option<&str>,
+    ) -> Result<FieldHome, String> {
+        fn set(table: &mut dyn toml_edit::TableLike, parent: &str) {
+            let value = toml::Value::String(parent.to_string());
+            match table.get_mut("parent").and_then(|item| item.as_value_mut()) {
+                Some(there) if says_same(there, &value) => {}
+                Some(there) => {
+                    let decor = there.decor().clone();
+                    *there = toml_to_edit_value(&value);
+                    *there.decor_mut() = decor;
+                }
+                None => {
+                    table.insert("parent", toml_edit::Item::Value(toml_to_edit_value(&value)));
+                }
+            }
+        }
+        if self.has_entity(entity_name) {
+            let entity = self
+                .entity_mut(entity_name)
+                .ok_or_else(|| format!("Entity '{entity_name}' is not a table"))?;
+            match parent {
+                Some(p) => set(entity, p),
+                None => {
+                    entity.remove("parent");
+                }
+            }
+            return Ok(FieldHome::Entity);
+        }
+        let (instance, entity) = self.prefab_origin(entity_name)?;
+        let path: Vec<String> = ["prefabs", &instance, "overrides", &entity]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let table = header_table(self.doc.as_table_mut(), &path, None)?;
+        set(table, parent.unwrap_or(""));
         Ok(FieldHome::PrefabOverride { instance, entity })
     }
 
@@ -493,7 +547,7 @@ impl SceneDocument {
             .get_mut("post_process")
             .and_then(|p| p.as_table_like_mut())
             .ok_or_else(|| "post_process in the scene is not a table".to_string())?;
-        for &(old, style, _) in crate::format::LEGACY_STYLE_KEYS {
+        for (old, style, _) in crate::format::legacy_style_keys() {
             if style == name {
                 post.remove(old);
             }
@@ -1724,5 +1778,67 @@ archetype = "floor"
         doc.apply_edit(&edit).unwrap();
         assert!(!doc.to_string().contains("crow"), "{}", doc.to_string());
         kept_lines(text, &doc.to_string(), &[]);
+    }
+
+    /// #1360: a parent written for an entity the file holds is its own
+    /// `parent =` (comment kept), a root's is taken away, and one a prefab
+    /// makes goes into its instance's overrides, `""` for a root
+    #[test]
+    fn a_parent_is_written_where_the_entity_is() {
+        let text = "[scene]
+name = \"p\"
+
+[prefabs.porch]
+template = \"lamp\"
+                    prefix = \"porch\"
+
+[prefabs.porch.overrides.bulb.light]
+intensity = 2.0
+
+                    [entities.table]
+
+[entities.cup]
+parent = \"table\" # on it
+
+                    [entities.cup.transform]
+position = [0, 1, 0]
+
+                    [entities.spoon.transform]
+position = [1, 0, 0]
+";
+        let mut doc = SceneDocument::from_str(text).unwrap();
+        assert_eq!(
+            doc.write_entity_parent("cup", Some("shelf")).unwrap(),
+            FieldHome::Entity
+        );
+        assert!(doc.to_string().contains("parent = \"shelf\" # on it"));
+        doc.write_entity_parent("spoon", Some("cup")).unwrap();
+        let home = doc
+            .write_entity_parent("porch_bulb", Some("table"))
+            .unwrap();
+        assert_eq!(home.table("porch_bulb", ""), "prefabs.porch.overrides.bulb");
+        let out = doc.to_string();
+        let file: crate::SceneFile = toml::from_str(&out).unwrap();
+        assert_eq!(file.entities["cup"].parent.as_deref(), Some("shelf"));
+        assert_eq!(file.entities["spoon"].parent.as_deref(), Some("cup"));
+        assert_eq!(
+            file.prefabs["porch"].overrides["bulb"]["parent"],
+            toml::Value::String("table".into())
+        );
+        assert_eq!(
+            file.prefabs["porch"].overrides["bulb"]["light"]["intensity"],
+            toml::Value::Float(2.0)
+        );
+
+        // Made roots: the file's lose the key, the prefab's says ""
+        doc.write_entity_parent("cup", None).unwrap();
+        doc.write_entity_parent("porch_bulb", None).unwrap();
+        let file: crate::SceneFile = toml::from_str(&doc.to_string()).unwrap();
+        assert_eq!(file.entities["cup"].parent, None);
+        assert_eq!(
+            file.prefabs["porch"].overrides["bulb"]["parent"],
+            toml::Value::String(String::new())
+        );
+        assert!(doc.write_entity_parent("ghost", Some("table")).is_err());
     }
 }

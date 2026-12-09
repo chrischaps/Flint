@@ -36,7 +36,7 @@
 //! edge.
 
 use super::{kit, StyleFrame, StyleInput, StyleStage};
-use crate::gpu_counts::{CountedDevice, CountedQueue};
+use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use std::sync::{Mutex, OnceLock};
 
 /// What shape the revealed region grows in.
@@ -544,7 +544,7 @@ const BIND: &str = "style reveal input";
 struct Shared {
     module: kit::Shader,
     input_layout: wgpu::BindGroupLayout,
-    uniform: wgpu::Buffer,
+    uniform: CountedBuffer,
     uniform_group: wgpu::BindGroup,
     uniform_layout: wgpu::BindGroupLayout,
 }
@@ -658,10 +658,10 @@ impl RevealPass {
 
     /// The slot this draw writes, or `None` when the frame has used them
     /// all.
-    fn slot(&self, frame: u64) -> Option<u64> {
+    fn slot(&self, run: u64) -> Option<u64> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
-        if slots.0 != frame {
-            *slots = (frame, 0);
+        if slots.0 != run {
+            *slots = (run, 0);
         }
         let slot = slots.1;
         if slot >= SLOTS {
@@ -684,7 +684,7 @@ impl RevealPass {
         reveal: &StyleReveal,
         blend: f32,
     ) -> bool {
-        let Some(slot) = self.slot(frame.frame) else {
+        let Some(slot) = self.slot(frame.run) else {
             if !self.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!(
                     "more than {SLOTS} styles reveal in one frame; the rest draw without their reveal"

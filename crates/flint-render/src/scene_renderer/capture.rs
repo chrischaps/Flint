@@ -9,9 +9,7 @@
 
 use super::*;
 use crate::frame_capture::FrameScopes;
-use crate::frame_replay::{
-    BoneMatrix, PaletteEntry, PaletteKind, ReplayRenderer, ReplayStateCapture, StyleState,
-};
+use crate::frame_replay::{ReplayRenderer, ReplayStateCapture, StyleState};
 use crate::frame_taps::{CaptureTargets, FrameCapture, FrameTaps};
 
 /// A frame's description and capture, set aside while the host draws
@@ -95,9 +93,7 @@ impl SceneRenderer {
     /// (the next frame is captured only if asked again). `None` when
     /// nothing was asked.
     pub fn take_frame_capture(&mut self) -> Option<FrameCapture> {
-        if let Some(r) = &self.postprocess_resources {
-            r.styles.record_touches(false);
-        }
+        self.style_frame.targets.record_touches(false);
         self.frame_taps.take().map(|t| t.finish())
     }
 
@@ -111,9 +107,9 @@ impl SceneRenderer {
     /// Before a view's frame is recorded: the style chain notes the targets
     /// each style asks for while the frame is captured.
     pub(super) fn begin_view_taps(&self, scopes: &FrameScopes) {
-        if let Some(r) = &self.postprocess_resources {
-            r.styles.record_touches(scopes.taps.is_some());
-        }
+        self.style_frame
+            .targets
+            .record_touches(scopes.taps.is_some());
     }
 
     /// Copy every target the last logged pass named `label` wrote, as the
@@ -214,17 +210,14 @@ impl SceneRenderer {
             scopes.run_refusing(label, encoder, run, refuse_repeat);
             return;
         }
-        let Some(resources) = &self.postprocess_resources else {
-            scopes.run_refusing(label, encoder, run, refuse_repeat);
-            return;
-        };
+        let targets = &self.style_frame.targets;
         // What the part asks for, from here
-        resources.styles.take_touched();
+        targets.take_touched();
         if let Some(h) = held {
             h.begin();
         }
         scopes.run_refusing(label, encoder, run, refuse_repeat);
-        let touched = resources.styles.take_touched();
+        let touched = targets.take_touched();
         let held = held.map(|h| h.end()).unwrap_or_default();
         if let Some(dst) = dst {
             scopes.note(label, |p| {
@@ -253,7 +246,7 @@ impl SceneRenderer {
             if Some(name) == dst || taps.was_tapped(name) {
                 continue;
             }
-            if let Some(texture) = resources.styles.texture(name) {
+            if let Some(texture) = targets.texture(name) {
                 pass.writes(&[name]);
                 taps.copy(device, encoder, pass, name, None, &texture, None);
             }
@@ -289,23 +282,9 @@ impl SceneRenderer {
             "msaa_color" | "msaa_depth" => {
                 return Err("multisampled: its resolve is read");
             }
-            "ocean_grab_color" => {
-                return self
-                    .water
-                    .grab
-                    .color
-                    .as_ref()
-                    .map(|(t, _)| t.clone())
-                    .ok_or("no grab");
-            }
-            "ocean_grab_depth" => {
-                return self
-                    .water
-                    .grab
-                    .depth
-                    .as_ref()
-                    .map(|(t, _)| t.clone())
-                    .ok_or("no grab");
+            // A render feature's own (#1741: the ocean's grab copies)
+            id if self.feature_target(id).is_some() => {
+                return self.feature_target(id).ok_or("no feature target");
             }
             // A replay's overdraw view (#1203)
             "overdraw_count" => {
@@ -355,8 +334,10 @@ impl SceneRenderer {
                 .map(|m| m.texture.clone())
                 .ok_or("no such bloom mip");
         }
-        r.styles
+        // The chain's stage hand-offs (#1912), then the styles' own
+        r.stage
             .texture(id)
+            .or_else(|| self.style_frame.targets.texture(id))
             .ok_or("not a texture the renderer holds")
     }
 }
@@ -379,44 +360,12 @@ impl SceneRenderer {
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("#{}", id.0))
         };
-        let skinning = &self.skinning;
         let mut capture = ReplayStateCapture::new(ReplayRenderer::default());
-        let mut stage = |entry: PaletteEntry, source: &wgpu::Buffer| {
-            capture.stage(device, encoder, entry, source);
-        };
-        // By name, so two runs list them alike
-        let by_name = |ids: Vec<flint_core::EntityId>| {
-            let mut named: Vec<_> = ids.into_iter().map(|id| (name(id), id)).collect();
-            named.sort();
-            named
-        };
-        for (entity, id) in by_name(skinning.bone_buffers.keys().copied().collect()) {
-            let entry = PaletteEntry {
-                entity,
-                kind: PaletteKind::Bones,
-                ..Default::default()
-            };
-            stage(entry, &skinning.bone_buffers[&id]);
-        }
-        for (entity, id) in by_name(skinning.shadow_bone_buffers.keys().copied().collect()) {
-            let entry = PaletteEntry {
-                entity,
-                kind: PaletteKind::Shadow,
-                ..Default::default()
-            };
-            stage(entry, &skinning.shadow_bone_buffers[&id]);
-        }
-        for (entity, id) in by_name(skinning.echoes.keys().copied().collect()) {
-            for (i, echo) in skinning.echoes[&id].iter().enumerate() {
-                let entry = PaletteEntry {
-                    entity: entity.clone(),
-                    kind: PaletteKind::Echo,
-                    echo: Some(i),
-                    opacity: Some(echo.opacity),
-                    ..Default::default()
-                };
-                stage(entry, &echo.bones);
-            }
+        // Each render feature's section and the GPU state it copies (ADR
+        // 0141 section 9; #1744: rig's bone palettes)
+        let (features, staged) = self.capture_features(device, encoder, world);
+        for (feature, staged) in staged {
+            capture.stage_feature(&feature, staged);
         }
 
         let config = self.effective_post_process_config();
@@ -440,9 +389,6 @@ impl SceneRenderer {
                 )
             })
             .collect();
-        let mut echo_lighten: Vec<String> =
-            skinning.echo_lighten.iter().map(|id| name(*id)).collect();
-        echo_lighten.sort();
         let renderer = ReplayRenderer {
             styles,
             post_process_debug: format!("{config:#?}"),
@@ -463,36 +409,25 @@ impl SceneRenderer {
             selected: self.selected_entity.map(name),
             grid: self.show_grid(),
             motion_hold: self.motion_hold.state(&name),
+            // The skinning's are the rig package's section since #1744
             skinning: Vec::new(),
-            // Only while a draw binds an asset's shared palette (an entity
-            // before its first own write); it is its owner's, the lowest id
-            // that wrote the asset (#1177), so the same every run
-            asset_bones: if skinning.bone_binds.values().any(|b| !b.from_entity) {
-                skinning
-                    .asset_bone_matrices
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            } else {
-                Default::default()
-            },
-            part_tints: by_entity(&skinning.part_tints, &name),
-            part_softness: by_entity(&skinning.part_softness, &name),
-            echo_lighten,
+            asset_bones: Default::default(),
+            part_tints: Default::default(),
+            part_softness: Default::default(),
+            echo_lighten: Vec::new(),
             // Below, from the styles
             style_history: Vec::new(),
-            // Each render feature's own (ADR 0141 section 9)
-            features: self.capture_features(),
+            // Each render feature's own (ADR 0141 section 9), its files'
+            // names now and their bytes once read back
+            features,
+            feature_files: Default::default(),
         };
         capture.renderer = renderer;
         // Each style's frame-to-frame history (#1136): the textures it read
         // as last frame's, which the frame left as they were
-        if let Some(pp) = &self.postprocess_pipeline {
-            let frame = self
-                .style_frame_serial
-                .load(std::sync::atomic::Ordering::Relaxed)
-                .wrapping_sub(1);
-            let (states, staged) = pp.styles.export_history(device, encoder, frame);
+        {
+            let frame = self.style_frame.set.last_frame();
+            let (states, staged) = self.style_frame.set.export_history(device, encoder, frame);
             capture.stage_history(states, staged);
         }
         capture
@@ -512,18 +447,13 @@ impl SceneRenderer {
         &mut self,
         histories: Vec<crate::stylize::history::ImportedHistory>,
     ) {
-        if let Some(pp) = &mut self.postprocess_pipeline {
-            pp.styles.import_history(histories);
-        }
+        self.style_frame.set.import_history(histories);
     }
 
     /// What the styles said of the history handed to them since the last
     /// call, a line each: taken, or why it was drawn fresh.
     pub fn take_style_history_notes(&mut self) -> Vec<String> {
-        self.postprocess_pipeline
-            .as_mut()
-            .map(|pp| pp.styles.take_history_notes())
-            .unwrap_or_default()
+        self.style_frame.set.take_history_notes()
     }
 }
 
@@ -553,98 +483,20 @@ impl SceneRenderer {
             }
             id
         };
-        let palette = |e: &PaletteEntry| -> Option<Vec<BoneMatrix>> {
-            let start = e.offset as usize;
-            let end = start + e.count as usize * std::mem::size_of::<BoneMatrix>();
-            skinning
-                .get(start..end)
-                .map(bytemuck::pod_collect_to_vec::<u8, BoneMatrix>)
-        };
-        let mut short = 0usize;
-        for e in &state.skinning {
-            let (Some(id), Some(m)) = (id_of(&e.entity), palette(e)) else {
-                short += palette(e).is_none() as usize;
-                continue;
-            };
-            match e.kind {
-                PaletteKind::Bones => {
-                    self.write_entity_bones(device, queue, id, 0, &m);
-                    // The CPU copy the style scissor bounds with
-                    let kept = &m[..m.len().min(crate::skinned_pipeline::MAX_BONES)];
-                    self.skinning.bone_matrices.insert(id, kept.to_vec());
-                }
-                PaletteKind::Shadow => self.write_entity_shadow_bones(device, queue, id, &m),
-                PaletteKind::Echo => {
-                    let opacity = e.opacity.unwrap_or(1.0);
-                    self.write_entity_echo_bones(
-                        device,
-                        queue,
-                        id,
-                        e.echo.unwrap_or(0),
-                        opacity,
-                        0,
-                        &m,
-                    );
-                }
-            }
-        }
-        for (asset, m) in &state.asset_bones {
-            self.skinning
-                .asset_bone_matrices
-                .insert(asset.clone(), m.clone());
-            if let Some(mesh) = self
-                .mesh_cache
-                .get_skinned(asset)
-                .and_then(|meshes| meshes.first())
-            {
-                queue.write_buffer_counted(&mesh.bone_buffer, 0, bytemuck::cast_slice(m));
-            }
-        }
-        for (name, tints) in &state.part_tints {
-            if let Some(id) = id_of(name) {
-                for (part, tint) in tints.iter().enumerate() {
-                    self.set_entity_part_tint(id, part, *tint);
-                }
-            }
-        }
-        for (name, soft) in &state.part_softness {
-            if let Some(id) = id_of(name) {
-                for (part, s) in soft.iter().enumerate() {
-                    self.set_entity_part_softness(id, part, *s);
-                }
-            }
-        }
-        for name in &state.echo_lighten {
-            if let Some(id) = id_of(name) {
-                self.set_entity_echo_lighten(id, true);
-            }
-        }
         self.motion_hold.restore(&state.motion_hold, &mut id_of);
         let selected = state.selected.as_deref().and_then(&mut id_of);
         self.set_selected_entity(selected);
         // The floor grid, drawn in the scene pass (#1211)
         self.set_show_grid(device, state.grid);
-        // Each render feature's section; one this build lacks is said, and
-        // the frame drawn without it (ADR 0141 section 9)
-        let missing = self.restore_features(&state.features);
+        // Each render feature's section, or a capture's from before them
+        // with its old `skinning.bin` (#1744); one this build lacks is said,
+        // and the frame drawn without it (ADR 0141 section 9)
+        let feature_said = self.restore_features(device, queue, world, state, skinning);
         let mut said: Vec<String> = unknown
             .into_iter()
             .map(|n| format!("the capture's renderer state names {n:?}, which the replay's world has no entity of"))
             .collect();
-        if short > 0 {
-            said.push(format!(
-                "{short} bone palettes run past the end of skinning.bin"
-            ));
-        }
-        said.extend(missing);
+        said.extend(feature_said);
         said
     }
-}
-
-/// A per-entity table of the skinning state, by entity name.
-fn by_entity<T: Clone>(
-    map: &HashMap<flint_core::EntityId, Vec<T>>,
-    name: &dyn Fn(flint_core::EntityId) -> String,
-) -> std::collections::BTreeMap<String, Vec<T>> {
-    map.iter().map(|(id, v)| (name(*id), v.clone())).collect()
 }

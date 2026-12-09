@@ -57,6 +57,18 @@ impl Falloff {
     }
 }
 
+impl Falloff {
+    /// The amplitude of a placed sound's send at `distance` metres (#2077):
+    /// half the decibels the sound itself loses there, so the farther off it
+    /// is the more of it is the room, and silence past `max` with it.
+    pub fn send_amplitude(&self, distance: f32) -> f32 {
+        // Where the sound itself stops, -60 dB, its send must get to 0
+        // too, not stop at -30 dB.
+        let edge = 10f32.powf(SILENCE_DB / 20.0);
+        ((self.amplitude(distance) - edge).max(0.0) / (1.0 - edge)).sqrt()
+    }
+}
+
 /// The listener's ears: where its head is and which way it faces.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ears {
@@ -65,6 +77,23 @@ pub struct Ears {
 }
 
 impl Ears {
+    /// Ears at `position` facing the way an eye with this `yaw` and `pitch`
+    /// looks ([`flint_runtime::Eye`]: yaw about +Y, 0 down +Z and a quarter
+    /// turn down +X; pitch up from level). kira's listener faces -Z with
+    /// its right ear on +X, so an eye at yaw 0 is it turned half a turn, and
+    /// its right ear is the eye's screen right (#1666).
+    pub fn facing(position: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            position,
+            orientation: Quat::from_euler(
+                glam::EulerRot::YXZ,
+                yaw + std::f32::consts::PI,
+                pitch,
+                0.0,
+            ),
+        }
+    }
+
     /// The left and right gains kira's spatial track gives a mono sound at
     /// `source`: the falloff, times each ear's `0.25 + 0.75·(cos + 1) / 2`
     /// towards it, each ear turned π/8 forward of straight out.
@@ -127,6 +156,17 @@ mod tests {
         // Halfway: -60 · 0.5² = -15 dB.
         let half = FALLOFF.amplitude(6.5);
         assert!((half - 10f32.powf(-15.0 / 20.0)).abs() < 1e-5, "{half}");
+    }
+
+    #[test]
+    fn a_send_falls_half_as_fast_and_is_silent_where_the_sound_is() {
+        assert_eq!(FALLOFF.send_amplitude(0.5), 1.0);
+        // Halfway: -15 dB, so the send is at -7.5.
+        let half = FALLOFF.send_amplitude(6.5);
+        assert!((20.0 * half.log10() + 7.5).abs() < 0.1, "{half}");
+        // Nothing jumps at the edge of earshot.
+        assert!(FALLOFF.send_amplitude(11.99) < 0.015);
+        assert_eq!(FALLOFF.send_amplitude(12.0), 0.0);
     }
 
     #[test]

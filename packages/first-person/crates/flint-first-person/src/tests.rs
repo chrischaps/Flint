@@ -215,6 +215,30 @@ fn the_look_and_fall_settings_are_the_components() {
     assert!((half / full - 2.0).abs() < 0.1, "{full} then {half}");
 }
 
+/// The world's gravity is the walker's (#1774): on the Moon the same jump
+/// rises 9.81 / 1.62 = 6.06 times as high.
+#[test]
+fn on_the_moon_the_walker_jumps_six_times_as_high() {
+    let jump_height = |gravity: Option<[f32; 3]>| {
+        let (mut world, mut w, id) = standing("");
+        if let Some(g) = gravity {
+            w.sys.set_gravity(g);
+        }
+        let mut input = InputState::new();
+        input.process_key_down(flint_runtime::parse_key_code("Space").unwrap());
+        w.cc.frame_input(&input, &world);
+        // Jump force 6 under 1.62: the top at 3.7 s
+        rise(&mut w, &mut world, id, 300)
+    };
+    let earth = jump_height(None);
+    let moon = jump_height(Some([0.0, -1.62, 0.0]));
+    eprintln!("jump: earth {earth:.3} m, moon {moon:.3} m");
+    assert!(
+        (moon / earth - 9.81 / 1.62).abs() < 0.15,
+        "{earth} then {moon}"
+    );
+}
+
 /// The controller drives its own body: the step leaves the body where the
 /// walk put it instead of moving it back to the transform, which it writes
 /// a step behind (#1618: physics no longer knows the component by name).
@@ -252,4 +276,148 @@ fn a_scene_with_no_controller_has_no_player() {
     cc.enter_view(&mut view);
     cc.place_eye(&world, &mut view);
     assert_eq!(view, PlayerView::default());
+}
+
+/// What a script's `set_position` does: the transform's position, written.
+fn set_position(world: &mut FlintWorld, id: EntityId, at: [f64; 3]) {
+    let mut comps = world.get_components_mut(id).unwrap();
+    let value = toml::Value::Array(at.iter().map(|v| toml::Value::Float(*v)).collect());
+    comps.set_field(comp::TRANSFORM, "position", value);
+}
+
+/// #1733: `set_position` on a character holds. The step after it starts
+/// from there, the character falls onto the floor below and stands there a
+/// second later, and walking moves it on from the new place. Before, the
+/// next step swept from the body's old pose and wrote it back.
+#[test]
+fn a_character_moved_by_set_position_stays_there() {
+    let (mut world, mut w, id) = standing("");
+    let stand_y = world.get_transform(id).unwrap().position.y;
+    let input = InputState::new();
+
+    set_position(&mut world, id, [20.0, 4.0, -5.0]);
+    w.frame(&input, &mut world, 1.0 / 60.0);
+    let next = world.get_transform(id).unwrap().position;
+    assert_eq!((next.x, next.z), (20.0, -5.0), "the step began there");
+    assert!((next.y - 4.0).abs() < 0.01, "and fell from 4 m: {next:?}");
+
+    for _ in 0..60 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    let later = world.get_transform(id).unwrap().position;
+    assert!(
+        (later.x - 20.0).abs() < 1e-4 && (later.z + 5.0).abs() < 1e-4,
+        "a second later: {later:?}"
+    );
+    assert!((later.y - stand_y).abs() < 0.01, "on the floor: {later:?}");
+    assert!(w.cc.grounded());
+
+    // Walking goes on from the new place: half a second forward (yaw 0
+    // faces +Z) at 5 m/s
+    let mut walk = InputState::new();
+    walk.process_key_down(flint_runtime::parse_key_code("KeyW").unwrap());
+    for _ in 0..30 {
+        w.frame(&walk, &mut world, 1.0 / 60.0);
+    }
+    let walked = world.get_transform(id).unwrap().position;
+    assert!((walked.x - 20.0).abs() < 1e-3, "{walked:?}");
+    assert!(
+        (walked.z - (-5.0 + 2.5)).abs() < 0.15,
+        "walked on from -5: {walked:?}"
+    );
+}
+
+/// A teleport stops a fall: a character falling at 20 m/s put back 30 m
+/// up starts that fall again from rest, as from a checkpoint.
+#[test]
+fn a_teleport_stops_a_fall() {
+    let mut world = FlintWorld::new();
+    let id = spawn_from_toml(
+        &mut world,
+        "player",
+        "[transform]\nposition = [0, 100, 0]\n[rigidbody]\nbody_type = \"kinematic\"\n\
+         [collider]\nshape = \"capsule\"\nsize = [0.6, 1.8, 0.6]\n\
+         [character_controller]\n",
+    );
+    let mut w = Walker::new(&mut world);
+    let input = InputState::new();
+    for _ in 0..120 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    let fallen = world.get_transform(id).unwrap().position.y;
+    assert!(fallen < 85.0, "two seconds of falling: {fallen}");
+
+    set_position(&mut world, id, [0.0, 30.0, 0.0]);
+    for _ in 0..7 {
+        w.frame(&input, &mut world, 1.0 / 60.0);
+    }
+    // From rest, 0.1 s falls 5 cm; at 20 m/s it would have been 2 m
+    let y = world.get_transform(id).unwrap().position.y;
+    assert!(y > 29.9 && y < 30.0, "fell from rest: {y}");
+}
+
+/// The controller's own write is no teleport, and nor is a script writing
+/// back the position the character already has: it stays standing.
+#[test]
+fn writing_the_same_position_back_is_not_a_teleport() {
+    let (mut world, mut w, id) = standing("");
+    let input = InputState::new();
+    let at = world.get_transform(id).unwrap().position;
+    set_position(&mut world, id, [at.x as f64, at.y as f64, at.z as f64]);
+    w.frame(&input, &mut world, 1.0 / 60.0);
+    assert!(w.cc.grounded(), "still standing, not knocked into a fall");
+}
+
+/// #1683: the walk is written once a step, so a frame between steps draws
+/// the eye between the last two steps' places by the share physics draws
+/// bodies at, and a teleport is drawn where it put the walker.
+#[test]
+fn the_eye_is_drawn_between_the_last_two_steps_of_the_walk() {
+    let (mut world, mut w, id) = standing("move_speed = 6.0");
+    let mut input = InputState::new();
+    input.process_key_down(flint_runtime::parse_key_code("KeyW").unwrap());
+    let dt = 1.0 / 60.0;
+    for _ in 0..20 {
+        w.frame(&input, &mut world, dt);
+    }
+    let mut view = PlayerView::default();
+    let eye_at = |w: &Walker, world: &FlintWorld, view: &mut PlayerView, alpha| {
+        w.cc.place_eye_at(world, view, alpha);
+        view.eye.unwrap().position
+    };
+    let last = eye_at(&w, &world, &mut view, 1.0);
+    let before = w.cc.was.unwrap();
+    let written = w.cc.written.unwrap();
+    let stride = ((written.x - before.x).powi(2) + (written.z - before.z).powi(2)).sqrt();
+    assert!(
+        (0.09..0.11).contains(&stride),
+        "a step's walk at 6 m/s: {stride}"
+    );
+    for alpha in [0.0, 0.25, 0.5, 0.75] {
+        let eye = eye_at(&w, &world, &mut view, alpha);
+        let want_x = before.x + (written.x - before.x) * alpha;
+        let want_z = before.z + (written.z - before.z) * alpha;
+        assert!(
+            (eye.x - want_x).abs() < 1e-5 && (eye.z - want_z).abs() < 1e-5,
+            "at {alpha}: {eye:?}, not ({want_x}, {want_z})"
+        );
+        let want_y = last.y + (before.y - written.y) * (1.0 - alpha);
+        assert!(
+            (eye.y - want_y).abs() < 1e-5,
+            "at {alpha}: height {}",
+            eye.y
+        );
+    }
+    // A script's move since the step: drawn where it put the walker, and
+    // the step after it doesn't fly the eye there
+    set_position(&mut world, id, [30.0, 1.0, 0.0]);
+    let put = eye_at(&w, &world, &mut view, 0.5);
+    assert_eq!((put.x, put.z), (30.0, 0.0));
+    w.frame(&input, &mut world, dt);
+    let after = eye_at(&w, &world, &mut view, 0.0);
+    assert_eq!(
+        (after.x, after.z),
+        (30.0, 0.0),
+        "the teleport's step blends from where it was put"
+    );
 }

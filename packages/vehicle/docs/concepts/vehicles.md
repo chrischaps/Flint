@@ -46,6 +46,30 @@ The package sets the body's mass (`vehicle.mass`, replacing the rigidbody's), it
 
 With `pose = true` (the default) the package writes each wheel child's transform after the steps: down on its spring, turned by the steering, rolled by its spin. A model under the wheel entity then turns with it. With `pose = false` the game poses its own wheels.
 
+## One Frame of a Vehicle
+
+The package touches a vehicle at four places in [the frame](../architecture/frame.md#the-stages-of-tick). Scripts sit between the first and the second, which is why they read a state one step old and write an input the same frame's steps use.
+
+```mermaid
+flowchart TB
+    subgraph fixed["each fixed step, 1/60 s: none, one or several a frame"]
+        direction TB
+        rd["the tuning and vehicle_input are read"] --> wh["the raycast wheels:<br/>springs, drive, brakes, tyre friction"]
+        wh --> as["the assists, and a one-shot push"]
+        as --> rp["Rapier integrates the body"]
+    end
+    pre["PreScripts<br/>vehicle_state written from the last step<br/>a player's actions written to vehicle_input"] --> scr["scripts run<br/>they read vehicle_state<br/>and write vehicle_input"]
+    scr --> rd
+    rp --> view["View<br/>the chase camera places the eye"]
+    view --> ph["Physics<br/>each wheel child is posed<br/>the input's modifiers go back to neutral"]
+    class pre,rd,wh,as,rp,view,ph pkg
+    class scr you
+```
+
+<p class="diagram-key"><span class="pkg">the vehicle and physics packages</span><span class="you">your scripts</span></p>
+
+The sections below follow that order: the input a step reads, the state it leaves, the tuning it reads on every step, and the camera.
+
 ## Driving It: `vehicle_input`
 
 `vehicle_input` is read once each fixed step. A player's bindings and an AI write the same fields, so the two share one path.
@@ -74,7 +98,7 @@ A value a script writes in `on_update` reaches the same frame's steps. A frame o
 
 ## Reading It: `vehicle_state`
 
-The package writes `vehicle_state` before the scripts run: `speed` (signed, along the body), `velocity`, `forward`, `lateral_speed`, `slip_angle` (degrees, positive with the nose right of the travel heading), `yaw` (degrees: 0 faces -Z, positive turns left), `yaw_rate`, `yaw_target` (the rate the yaw assist pulled toward), `accel_long` and `accel_lat`, `grounded`, `wheels_grounded`, `airborne_time`, and the chassis' contacts: `contact` (it touches something other than the ground under its wheels), `contact_normal`, `contact_entity` and `impact` (the closing speed, in m/s, as the contact began). Each wheel's `vehicle_wheel` gets `contact`, `ground` (the entity under it, or -1), `normal`, `compression` (0 to 1) and `slip`.
+The package writes `vehicle_state` before the scripts run: `speed` (signed, along the body), `velocity`, `forward`, `lateral_speed`, `slip_angle` (degrees, positive with the nose right of the travel heading), `yaw` (degrees: 0 faces -Z, positive turns left), `yaw_rate`, `yaw_target` (the rate the yaw assist pulled toward), `accel_long` and `accel_lat`, `grounded`, `wheels_grounded`, `airborne_time`, and the chassis' contacts: `contact` (it touches something other than the ground under its wheels, which is told by the way a touch faces: within 45 degrees of the way the wheels stand it is ground, so a wall of the same mesh as the road is still a contact), `contact_normal`, `contact_entity` and `impact` (the closing speed, in m/s, as the contact began). Each wheel's `vehicle_wheel` gets `contact`, `ground` (the entity under it, or -1), `normal`, `compression` (0 to 1) and `slip`.
 
 The state comes from the body as the last fixed step began, so it is one step (16.7 ms) stale. Scripts can't yet be lent physics after the steps ([#1647](https://github.com/chrischaps/Flint/issues/1647)).
 
@@ -86,7 +110,7 @@ The state comes from the body as the last fixed step began, so it is one step (1
 |---|---|
 | Drive | `top_speed`, `accel`, `brake`, `reverse` (a fraction of top speed and accel), `drag` (with `accel` it sets the top speed: 16.5 / 0.5 = 33 m/s), `air_drag` (the share of `drag` kept with no wheel down: 1 by default; 0 for an arcade kart, whose hop or jump then costs no speed), `overspeed_decay`, `mass`, `center_of_mass` |
 | Steering | `turn_rate_low` and `turn_rate_high` (degrees a second, at standstill and at top speed), `min_turn_radius`, `steer_response` (full locks a second), `steer_curve` |
-| Assists | `grip` (sideways speed scrubbed a second), `yaw_assist` (how fast the yaw rate is pulled to the turn-rate curve), `air_control` (the share of the yaw assist that still steers with fewer than two wheels down, about the world's up, and with no wheel down the travel turns with the nose by the same share, so a steered hop lands going where it points: 0 by default; 1 steers a hop as on the ground), `upright`, `scrub` (speed lost to slip, 0 by default) |
+| Assists | `grip` (sideways speed scrubbed a second), `yaw_assist` (how fast the yaw rate is pulled to the turn-rate curve), `air_control` (the share of the yaw assist that still steers with fewer than two wheels down, about the world's up, and with no wheel down the travel turns with the nose by the same share, so a steered hop lands going where it points: 0 by default; 1 steers a hop as on the ground), `pivot` (how far it turns in place near a standstill: 0 by default, below), `upright`, `scrub` (speed lost to slip, 0 by default) |
 | Tyres and springs | `tyre_grip`, `suspension_stiffness`, `suspension_damping`, `suspension_travel` |
 | Control | `driver`, `actions` |
 
@@ -94,11 +118,15 @@ The steering geometry asks for the path the turn-rate curve would drive, and the
 
 A drift is a `slip_target` with a lower `grip_scale`. While a slip target is held, `grip_scale` also slides the tyres: their side friction takes the same scale, so the nose held off its travel isn't braked by four tyres gripping sideways. Without a slip target (sand, grass) the tyres grip as they always do.
 
+**Turning in place.** A vehicle can't pivot at a standstill by itself: turning on the spot slides every tyre sideways, and the tyres hold. Pinned square on a wall at full lock and full throttle, the test kart with a box chassis doesn't turn at all, and with a round one it turns 6° in a second, against the 55° the turn-rate curve asks for. A real car reverses off a wall. For an arcade kart, set `pivot = 1.0`: with the throttle on and the wheel turned, the tyres give up their side friction, and the engine gives up the share of its push that goes into whatever the nose is against. Both are needed, because an engine pressing the nose on the wall holds it there by itself. A front wheel that swings into the wall as the kart turns doesn't stand on it either, where its spring would throw the kart back. Full lock then turns the kart at least 32° (box) or 41° (round) in the first second, and by two and a half it is clear of the wall and driving away.
+
+The assist makes way for the turn the steering asks for, and is full from a quarter of the lock: half lock turns the kart about half as fast. It eases out between 1 and 2.5 m/s, the speed from which rolling wheels keep up with the curve, so it leaves driving alone. It needs the throttle forward, so a parked vehicle stays put when its wheel is turned, and reversing is as it was. A value between 0 and 1 is a weaker assist: at 0.5 a box chassis at full throttle still does not turn ([#1675](https://github.com/chrischaps/Flint/issues/1675)).
+
 FlintKart drives every kart on the package (#1630): the drift, hop, boost, items, slipstream and surface are its own script on top, through the modifiers, with `air_control = 1` and `air_drag = 0` so its hop steers and keeps its speed as its arcade kart's did. Its chassis is a capsule laid along the kart over the tyres: a box flush against a wall can't turn without a corner going into it, and a chassis shorter than the tyres lets a front wheel's ray stand on the wall.
 
 ## The Chase Camera: `chase_camera`
 
-A `chase_camera` on a vehicle makes it the one the game is played as, and the camera follows it from behind and above, looking a little ahead, with no camera script (#1631). The package places the kernel's eye at the frame's `View` stage, so the camera, the listener and the scripts' player (`on_interact`, `find_nearest_interactable`) follow it, and the controls line lists the vehicle's actions. With several, the first by name is chased.
+A `chase_camera` on a vehicle makes it the one the game is played as, and the camera follows it from behind and above, looking a little ahead, with no camera script (#1631). The package places the kernel's eye at the frame's `View` stage, so the camera, the listener and the scripts' player (`on_interact`, `find_nearest_interactable`) follow it, and the controls line lists the vehicle's actions. With several, the first by name is chased. A script that plays as someone else for a while (the driver on foot) says so with `set_player(id)`, and that stands until a script says another: the chase camera names its vehicle only when it starts to chase it (#1667).
 
 ```toml
 [entities.kart]
@@ -134,13 +162,13 @@ Most of a vehicle is in its components. The module adds what a component can't s
 
 | Function | Returns | Description |
 |---|---|---|
-| `vehicle_place(id: entity, x: num, y: num, z: num, yaw: num)` | — | Move a vehicle there, facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by the next fixed step. |
+| `vehicle_place(id: entity, x: num, y: num, z: num, yaw: num)` | — | Move a vehicle there (its parent's space, as \``set_position`\`), facing yaw degrees (0 faces -Z, positive left), at rest: a respawn or a restart, carried out by this frame's first physics step. |
 | `vehicle_wheels(id: entity)` | `array`: one map a wheel, in the children's order; empty for an entity that isn't a vehicle | A vehicle's wheels, each a map of its entity, contact, ground (an id or -1), normal, compression (0 to 1), slip (degrees), steer and drive. |
 | `vehicle_ids()` | `array`: their ids, in id order | The scene's vehicles. |
 
 <!-- script-api:end -->
 
-`vehicle_place` is carried out by the next fixed step, which is the frame after the call: a package's script commands reach it after the steps ([#1648](https://github.com/chrischaps/Flint/issues/1648)). It sets the body's pose through Rapier itself, since a script's `set_position` on a dynamic body is overwritten by the step ([#1650](https://github.com/chrischaps/Flint/issues/1650)).
+`vehicle_place` is carried out by this frame's first fixed step: its command is taken before the steps ([#1648](https://github.com/chrischaps/Flint/issues/1648)). It is what a script could do itself: it writes the vehicle's transform (as `set_position` and `set_rotation_quat` do), which physics carries over to a dynamic body at the step ([#1650](https://github.com/chrischaps/Flint/issues/1650)), and zeroes its velocity and spin (`set_velocity`, `set_angular_velocity`). It also starts the vehicle's controller afresh: the wheels straight, and no acceleration read from the jump.
 
 ## The Vehicles Panel
 
@@ -162,7 +190,7 @@ flint playtest packages/vehicle/examples/test_track/test_track.scene.toml \
   --timeout 30
 ```
 
-`playtests/lap.input` is one lap on a pad: the left stick steers (`axis LeftStickX`), the triggers drive and brake (`pull`). `playtests/referee.rhai` fails the run when the kart leaves the track (a wheel's `ground` is the runoff around it), flips (its up more than 60 degrees from the world's) or doesn't take the hairpin, the back straight and the closing turn in order and cross the line within 20 s. At the line it logs `lap_time`, `top_speed`, `longest_airtime`, `slowest_on_sand`, `least_up` and `widest_off_centre` and passes. Pass `--timeout`: a playtest with neither it nor `--exit-after` passes at 10 s, before the lap ends.
+`playtests/lap.input` is one lap on a pad: the left stick steers (`axis LeftStickX`), the triggers drive and brake (`pull`). `playtests/referee.rhai` fails the run when the kart leaves the track (a wheel's `ground` is the runoff around it), flips (its up more than 60 degrees from the world's) or doesn't take the hairpin, the back straight and the closing turn in order and cross the line within 20 s. At the line it logs `lap_time`, `top_speed`, `longest_airtime`, `slowest_on_sand`, `least_up` and `widest_off_centre` and passes. Pass `--timeout`: the lap takes about 12 s, and since the referee calls `test_pass()`, a playtest with neither `--timeout` nor `--exit-after` fails at the default 10 s, naming the referee as the script whose verdict it waited for.
 
 CI's headless job plays the lap at 1/60, 1/30 and 1/144 s frames (`playtests/lap_check.py`) and fails on any failed run or on laps more than 0.1 s apart, ADR 0140's tolerance. Measured when it was recorded again for #1762 (the chassis collider no longer adds its 1.2 kg to `vehicle.mass`): 12.050, 12.061 and 12.056 s, the kart at most 0.83 m off the centre line of a 7 m road and 0.65 s in the air off the ramp.
 
@@ -170,7 +198,6 @@ The input is a recording. A key script tuned by hand left the hairpin 3 degrees 
 
 ## Not Yet
 
-- The chassis' contacts are found by the package against the last step's colliders, since a fixed step can't read Rapier's contact manifolds ([#1649](https://github.com/chrischaps/Flint/issues/1649)).
-- A swept road (`spline_mesh`) has no collider without the renderer, so a playtest of one needs `--render` ([#1651](https://github.com/chrischaps/Flint/issues/1651)).
-- `[requires] physics` waits for physics to be a package. Until then physics is the kernel's, and every game has it.
+- The chassis' contacts are found by the package against the last step's colliders, by a query of its own.
+- A road of raw triangles (a `mesh` collider with `double_sided`, or an open `profile`'s surface) stops a chassis that touches it on the edges between its faces. A swept box or closed `profile` doesn't ([#1674](https://github.com/chrischaps/Flint/issues/1674)): the kart of `a_fast_descent_onto_the_flat_keeps_its_speed_on_a_trimesh_road` brings 27.6 m/s off a 22 degree hill onto the flat and keeps it, where raw triangles took it to 0.
 - A scene hot reload re-parses the scene and makes its vehicles again.
