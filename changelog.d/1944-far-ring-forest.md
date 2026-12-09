@@ -1,4 +1,0 @@
-### A far ring grows its recipe's forest as cards, out to `terrain.far_reach` (#1944)
-**Package.** terrain
-**What changed.** A far ring (`far = true`) used to ignore its recipe's `[[scatter]]`, so the playable ground's forest stopped in a straight line at its border. Now the ring places its rules off the playable ground and out to the component's new `far_reach` (metres, default 3000; 0 places none), on the heights it draws, every tree a card alone: no entity, collider or shadow, whatever the rule's `impostor` says (a rule's `impostor.thin` still thins them with distance). The cards cast no shadow and are grouped in 512 m tiles. The Mountain example's `peaks.terrain.toml` has a pine rule, so its forest runs on past its edges, and its golden `terrain-far-ring` moved; `terrain-far-forest` is new.
-**What to do.** Nothing for a ring whose recipe has no `[[scatter]]`. A ring whose recipe has rules now draws them: set `far_reach = 0` to keep it bare.
