@@ -916,6 +916,10 @@ impl AudioEngine {
     /// start), in place of any set before. A name that is no bus yet is
     /// kept for the bus the game may declare later; each bus here moves to
     /// its new mix now, or when the mixer starts.
+    ///
+    /// At once, with no fade: the settings are read before the first sound,
+    /// and a fade from unity let that frame's sounds through at full volume,
+    /// a click at a run's start with the player's master at 0 (FlintKart#78).
     pub fn load_user_bus_volumes(&mut self, volumes: impl IntoIterator<Item = (String, f64)>) {
         self.user_volumes = volumes
             .into_iter()
@@ -923,9 +927,9 @@ impl AudioEngine {
             .collect();
         let buses: Vec<Bus> = self.buses.iter().map(|(bus, _)| bus).collect();
         for bus in buses {
-            self.send_bus_volume(bus, 0.016);
+            self.snap_bus_volume(bus);
         }
-        self.send_main_volume(0.016);
+        self.send_main_volume(0.0);
     }
 
     /// What the mixer is given for a bus: the game's volume times the

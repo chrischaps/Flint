@@ -90,6 +90,18 @@ holds because the scene stops SSAO at 2 km (`ssao_max_distance = 2000`):
 without it SSAO ran its full kernel on every pixel of snow where the sky
 had been, 0.8 ms for nothing it could find (the ring then added 1.06 ms).
 
+Its forest runs on past the Mountain's edges (#1944): the recipe's last rule
+is the same pine, every one a card alone (no entity, collider or shadow),
+placed off the slope out to the scene's `far_reach = 3000` on the heights
+the ring draws, in clumps, thinned past 500 m. From the headwall its
+22,445 cards add 0.085 ms (frame p50 1.655 to 1.740 ms, three runs
+alternated with `far_reach = 0`; main's ring itself now reads 0.39 ms
+against no ring, so 0.475 in all), and they are placed in about 0.2 s of
+the load. Golden `terrain-far-forest` looks east from the glade, where the
+slope's own pines run into the ring's.
+
+![From the glade looking east: the Mountain's pines run to its edge and the far ring's carry on up the valley](../../goldens/terrain-far-forest.png)
+
 ## The frame time
 
 The target is #1822's: 60 fps (16.7 ms) at the default quality, 1080p, on an

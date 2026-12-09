@@ -338,3 +338,59 @@ fn still_forest_cost() {
         }
     }
 }
+
+/// What the step costs after `per_step` trunks arrive in a still forest
+/// of 5,000, as a streamed tile's trees do (#1949), each part timed,
+/// against the same forest's steps with nothing arriving. `cargo test -p
+/// flint-physics --release arriving_trunks_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn arriving_trunks_cost() {
+    for per_step in [64usize, 16] {
+        let (mut world, mut sys, _) = forest(5000, 0);
+        let terrain = world.get_id("terrain").unwrap();
+        steps(&mut sys, &mut world, 30);
+        let mut parts: Vec<Vec<f64>> = vec![Vec::new(); PARTS.len()];
+        let mut whole = Vec::new();
+        let mut still = Vec::new();
+        let mut n = 0usize;
+        for _ in 0..40 {
+            for _ in 0..per_step {
+                let (x, z) = (
+                    3.0 + (n * 7919 % 2140) as f32 * 0.1,
+                    3.0 + (n * 104_729 % 2140) as f32 * 0.1,
+                );
+                let id = spawn(
+                    &mut world,
+                    &format!("terrain__late_{n}"),
+                    &format!(
+                        "[transform]\nposition = [{x}, {y}, {z}]\n\
+                         [rigidbody]\nbody_type = \"static\"\n\
+                         [collider]\nshape = \"capsule\"\nsize = [0.6, 6, 0.6]\noffset = [0, 3, 0]\n",
+                        y = ground(x, z),
+                    ),
+                );
+                world.set_parent(id, terrain).unwrap();
+                n += 1;
+            }
+            let t = timed_step(&mut sys, &mut world);
+            whole.push(t.iter().sum::<f64>());
+            for (i, v) in t.into_iter().enumerate() {
+                parts[i].push(v);
+            }
+            for _ in 0..3 {
+                let t = timed_step(&mut sys, &mut world);
+                still.push(t.iter().sum::<f64>());
+            }
+        }
+        eprintln!(
+            "arriving_trunks_cost, 5000 trunks, {per_step} arriving: step median {:.1} us, max {:.1}; still steps {:.1} us",
+            median(whole.clone()) * 1e6,
+            whole.iter().cloned().fold(0.0, f64::max) * 1e6,
+            median(still) * 1e6
+        );
+        for (name, v) in PARTS.iter().zip(parts) {
+            eprintln!("  {name:<24} {:>8.1} us", median(v) * 1e6);
+        }
+    }
+}

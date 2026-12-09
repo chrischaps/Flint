@@ -1,0 +1,66 @@
+# The far ring's forest (#1944): its golden `terrain-far-forest`. From the
+# Mountain's glade looking east, past the slope's edge 900 m off: the
+# Mountain's own pines (meshes) run to its border, and the far ring's
+# (cards baked from the same pine, placed by the ring's recipe on the
+# heights it draws) carry the forest on up the valley's side, with no line
+# where one stops and the other starts.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/far_forest.scene.toml --output far_forest.png --no-grid
+#
+# Like `terrain-far-ring`'s scene, this names the example's own recipes,
+# so a change to either is made on purpose and re-blessed. The example's
+# sky, sun and fog are copied here; its camera is moved to the glade.
+
+[scene]
+name = "The Mountain's far forest"
+version = "1.0"
+description = "The terrain package's example slope with its far ring's forest, from the glade, for a golden (#1944)"
+
+# Over the glade's east side, looking out past the Mountain's east edge
+[camera]
+position = [200.0, 230.0, -420.0]
+target = [2200.0, 120.0, -700.0]
+fov = 50.0
+far = 20000.0
+
+[post_process]
+exposure = 0.9
+fog_enabled = true
+fog_color = [0.72, 0.80, 0.90]
+fog_density = 0.00005
+ssao_max_distance = 2000.0
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.85, 0.42, 0.3]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+[entities.mountain]
+archetype = "terrain"
+[entities.mountain.transform]
+position = [-1024, 0, -1024]
+[entities.mountain.terrain]
+spec = "../../../terrain/examples/mountain/mountain.terrain.toml"
+lod_distance = 160.0
+
+[entities.peaks]
+archetype = "terrain"
+[entities.peaks.transform]
+position = [-16000, -150, -16000]
+[entities.peaks.terrain]
+spec = "../../../terrain/examples/mountain/peaks.terrain.toml"
+far = true
+lod_distance = 2000.0

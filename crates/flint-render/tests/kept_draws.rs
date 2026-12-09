@@ -451,3 +451,59 @@ fn a_debug_view_made_per_draw_reads_every_entity() {
     assert_eq!(stats.read_entities, MODELS);
     assert_eq!(differing(&back, &gpu.fresh(&world, 1.5)), 0);
 }
+
+/// What `prepare` costs the frame `per_frame` model entities arrive among
+/// 5,000 kept ones, as a streamed tile's trees do (#1949), against a frame
+/// with nothing new. `cargo test -p flint-render --release --test
+/// kept_draws arriving_entities_cost -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn arriving_entities_cost() {
+    let gpu = gpu_or_skip!();
+    for per_frame in [64usize, 16] {
+        let mut world = FlintWorld::new();
+        let tile = spawn(&mut world, "tile", "[transform]\nposition = [0, 0, 0]");
+        let mut n = 0usize;
+        let mut add = |world: &mut FlintWorld, count: usize| {
+            for _ in 0..count {
+                let (x, z) = ((n % 100) as f64 * 3.0 - 150.0, (n / 100) as f64 * 3.0);
+                let id = spawn(
+                    world,
+                    &format!("tile__pine_{n}"),
+                    &post_at(x, -z, (n * 37 % 360) as f64, ""),
+                );
+                world.set_parent(id, tile).unwrap();
+                n += 1;
+            }
+        };
+        add(&mut world, 5000);
+        let mut renderer = gpu.renderer(1.5);
+        for _ in 0..3 {
+            gpu.frame(&mut renderer, &world);
+        }
+        let time = |renderer: &mut SceneRenderer, world: &FlintWorld| {
+            let start = std::time::Instant::now();
+            renderer.prepare(gpu.device, gpu.queue, world, &FrameInputs::default());
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            gpu.frame(renderer, world);
+            ms
+        };
+        let (mut arriving, mut still) = (Vec::new(), Vec::new());
+        for _ in 0..30 {
+            add(&mut world, per_frame);
+            arriving.push(time(&mut renderer, &world));
+            for _ in 0..3 {
+                still.push(time(&mut renderer, &world));
+            }
+        }
+        let median = |mut v: Vec<f64>| {
+            v.sort_by(f64::total_cmp);
+            v[v.len() / 2]
+        };
+        eprintln!(
+            "arriving_entities_cost, 5000 kept, {per_frame} arriving: prepare {:.3} ms (still {:.3} ms)",
+            median(arriving),
+            median(still)
+        );
+    }
+}

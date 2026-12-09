@@ -103,6 +103,15 @@ pub(super) struct Asking {
 }
 
 impl Asking {
+    /// Asking with none of the core's woozy pipelines made: a frame's
+    /// answers before its first drifting draw (the selectors' tests).
+    #[cfg(test)]
+    pub fn plain() -> Self {
+        Self {
+            woozy_meshes: false,
+        }
+    }
+
     /// What `item` answers.
     pub fn of(self, item: &DrawItem) -> Answers<'_> {
         Answers {
@@ -150,8 +159,10 @@ impl<'a> Answers<'a> {
         self.item.entity.as_ref()
     }
 
-    /// It takes its entity's style id: the mask draws it, and the style
-    /// bounds hold it.
+    /// It takes its entity's style id: the mask draws it, the style bounds
+    /// hold it, and the style veil leaves it out over its own style. One
+    /// that doesn't (a feature kind answering `styled: false`) takes no id
+    /// on any entity, so the veil draws it (#1933).
     pub fn styled(&self) -> bool {
         match &self.item.draw {
             Draw::Static(_) | Draw::Billboard(_) => true,

@@ -114,6 +114,15 @@ name = "terrain-far-ring"
 scene = "packages/terrain/goldens/scenes/far.scene.toml"
 args = ["--no-grid"]
 
+# The far ring's forest (#1944): from the Mountain's glade looking east
+# past its edge, the Mountain's own pines run to its border and the
+# ring's cards of the same pine carry the forest on up the valley's side,
+# with no line where one stops
+[[case]]
+name = "terrain-far-forest"
+scene = "packages/terrain/goldens/scenes/far_forest.scene.toml"
+args = ["--no-grid"]
+
 # The Range from its ridge (#1893): the package's example range, 6 km in
 # nine tiles of one recipe, the one under the camera in and the other eight
 # drawn as their stand-ins, a forest of 66,000 pines (most of them cards)

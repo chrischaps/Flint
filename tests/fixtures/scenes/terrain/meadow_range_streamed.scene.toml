@@ -1,0 +1,75 @@
+# The meadow range streamed (#1923): `meadow_range.scene.toml`'s four tiles,
+# each in while the camera is within 30 m of it. The camera starts deep in
+# the south-west tile, so the bind lays that tile alone into the grass
+# field, and `scripts/meadow_arrive.rhai` glides it to the corner in 2 s:
+# the other three stream in on the way and are written into the field as
+# they come. From 2 s on the frame is the whole range's.
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/terrain/meadow_range_streamed.scene.toml \
+#       --script-time 3 --output streamed.png --no-grid
+
+[scene]
+name = "Meadow Range, Streamed"
+version = "1.0"
+description = "The meadow range's tiles streamed in under a moving camera, their grass written into one field (#1923)"
+
+[camera]
+position = [-50.0, 13.0, -46.0]
+target = [0.0, 4.0, 0.0]
+fov = 55.0
+
+[post_process]
+exposure = 1.0
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.16, 0.30, 0.58, 1.0]
+horizon_color = [0.86, 0.72, 0.52, 1.0]
+haze_color = [0.95, 0.80, 0.60, 0.7]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.6, 0.7, 0.35]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.camera_rig]
+[entities.camera_rig.script]
+source = "meadow_arrive.rhai"
+
+[entities.meadow_sw]
+archetype = "terrain"
+[entities.meadow_sw.transform]
+position = [-64, 0, -64]
+[entities.meadow_sw.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [0, 0]
+load_radius = 30.0
+
+[entities.meadow_se]
+archetype = "terrain"
+[entities.meadow_se.transform]
+position = [-64, 0, -64]
+[entities.meadow_se.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [1, 0]
+load_radius = 30.0
+
+[entities.meadow_nw]
+archetype = "terrain"
+[entities.meadow_nw.transform]
+position = [-64, 0, -64]
+[entities.meadow_nw.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [0, 1]
+load_radius = 30.0
+
+[entities.meadow_ne]
+archetype = "terrain"
+[entities.meadow_ne.transform]
+position = [-64, 0, -64]
+[entities.meadow_ne.terrain]
+spec = "meadow_range.terrain.toml"
+tile = [1, 1]
+load_radius = 30.0

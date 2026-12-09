@@ -176,6 +176,17 @@ pub trait RenderFeature: Any + Send {
     /// `ocean_grab_color`): what its places' `writes` say. Asked only of a
     /// frame described or captured, and for the renderer's GPU memory.
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)>;
+
+    /// The bytes of the textures it loaded into a cache of its own (#1924:
+    /// the terrain's splat maps and layers), mips included, a texture two
+    /// names share counted once: [`SceneRenderer::gpu_memory`]'s model
+    /// textures, beside the renderer's own cache. Not its
+    /// [`targets`](Self::targets), which are the scene targets. 0 for one
+    /// that loads none.
+    ///
+    /// [`SceneRenderer::gpu_memory`]: crate::SceneRenderer::gpu_memory
+    fn texture_bytes(&self) -> u64;
+
     /// What it draws at one of its [`Place::Scene`] places this frame that
     /// is no item, as the frame's description, a replay's draw limit and
     /// draw timer and the frame's stats count it (ADR 0141's `listed: n`,

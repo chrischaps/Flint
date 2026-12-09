@@ -162,7 +162,7 @@ impl Subsystem for TerrainSubsystem {
                 streamer.frame(ctx);
             }
             for watch in &mut self.watches {
-                let Some(recipe) = watch.poll(ctx) else {
+                let Some(recipe) = watch.poll(ctx, self.streamer.as_mut()) else {
                     continue;
                 };
                 let rebuilt: Vec<_> = watch.entities().collect();

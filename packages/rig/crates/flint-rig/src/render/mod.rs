@@ -767,6 +767,10 @@ impl RenderFeature for RigFeature {
         Vec::new()
     }
 
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
     }

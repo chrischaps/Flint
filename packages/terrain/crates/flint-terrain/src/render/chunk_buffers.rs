@@ -55,11 +55,12 @@ pub(crate) struct WrittenChunk {
 }
 
 /// The vertices a chunk of `vertices` may draw with (#1822's levels: the
-/// chunk's own, then a skirt vertex under each vertex of each inner edge,
-/// at most four edges of `sqrt(vertices)`).
+/// chunk's own, then each inner edge's skirt, its top row and its bottom,
+/// each its own since #1922: at most four edges of `sqrt(vertices)`, two
+/// rows each).
 pub(crate) fn room_for(vertices: usize, lod: bool) -> u64 {
     let edges = if lod {
-        4 * (vertices as f64).sqrt().ceil() as u64
+        8 * (vertices as f64).sqrt().ceil() as u64
     } else {
         0
     };
@@ -127,7 +128,8 @@ impl ChunkBuffers {
         }
     }
 
-    /// Chunk `n`'s vertices (the three lists, one vertex an index, white)
+    /// Chunk `n`'s vertices (the three lists, one vertex an index, white
+    /// with vertex `i`'s `alpha`: a skirt's mark, #1922)
     /// written at its place and `transform` into its slot, and its draw.
     /// A chunk with more vertices than its room (none: [`room_for`] is
     /// the most a level list holds) gets a buffer of its own rather than
@@ -142,6 +144,7 @@ impl ChunkBuffers {
         positions: &[[f32; 3]],
         normals: &[[f32; 3]],
         uvs: &[[f32; 2]],
+        alpha: impl Fn(usize) -> f32,
         transform: &TransformUniforms,
     ) -> WrittenChunk {
         let place = self.places.get(n).copied();
@@ -150,7 +153,7 @@ impl ChunkBuffers {
             bytemuck::cast(Vertex {
                 position: positions[i],
                 normal: normals[i],
-                color: [1.0, 1.0, 1.0, 1.0],
+                color: [1.0, 1.0, 1.0, alpha(i)],
                 uv: uvs[i],
             })
         };
@@ -266,6 +269,7 @@ mod tests {
                 normals: Vec::new(),
                 uvs: Vec::new(),
                 indices: Vec::new(),
+                skirts: Vec::new(),
                 aabb_min: [0.0; 3],
                 aabb_max: [1.0; 3],
             };

@@ -565,6 +565,10 @@ impl RenderFeature for Toy {
         Vec::new()
     }
 
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
+
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
         false
     }
@@ -1632,6 +1636,10 @@ impl RenderFeature for Grabber {
     }
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
+    }
+
+    fn texture_bytes(&self) -> u64 {
+        0
     }
     fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
     fn submitted(&mut self) {}

@@ -183,6 +183,10 @@ impl RenderFeature for Places {
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
     }
+
+    fn texture_bytes(&self) -> u64 {
+        0
+    }
     fn draw_items(&self, _: PassKind, _: &mut PassCx<'_, '_>, _: &[&FeatureDraw]) {}
     fn submitted(&mut self) {}
     fn capture(&self, _: &mut CaptureCx<'_>) -> Option<serde_json::Value> {
@@ -393,6 +397,7 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue) -> (SceneRenderer, FlintWor
                 roughness: 0.8,
             },
             trees,
+            far: false,
         }],
     );
     assert!(impostors.drawing(), "the impostors have nothing to draw");

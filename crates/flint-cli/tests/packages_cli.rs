@@ -1331,10 +1331,29 @@ fn a_packages_scene_rules_run_while_it_is_on_and_not_once_left_out() {
 /// outside is named by `flint check` too, as `flint build` refuses it.
 #[test]
 fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
+    // The numbers on disk are this checkout's manifests', which a release
+    // moves: read, never written here (#2151)
+    let read = |name: &str| {
+        flint_core::package::read(&repo().join(format!("packages/{name}/package.toml")))
+            .unwrap_or_else(|e| panic!("{name}'s manifest: {e:?}"))
+    };
+    let vehicle = read("vehicle").version;
+    let api = read("engine").api.expect("the kernel's api");
+    let caret = flint_core::package::caret(&vehicle);
+    // A caret past `v`'s breaking number, which `v` is outside
+    let beyond = |v: &str| {
+        let n: Vec<u64> = v.split('.').take(2).map(|n| n.parse().unwrap()).collect();
+        if n[0] == 0 {
+            format!("^0.{}", n[1] + 1)
+        } else {
+            format!("^{}", n[0] + 1)
+        }
+    };
+    let (missed, ahead) = (beyond(&vehicle), beyond(&api));
     let game = game("ranges");
     std::fs::remove_file(game.join("scenes/grove.scene.toml")).unwrap();
     std::fs::remove_file(game.join("scripts/tune.rhai")).unwrap();
-    set_packages(&game, "vehicle = \"^0.9\"\n");
+    set_packages(&game, &format!("vehicle = \"{missed}\"\n"));
     let o = flint(&game, &["check", "--json"]);
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
     let doc = json(&o);
@@ -1354,19 +1373,27 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
     );
     let message = bad["message"].as_str().unwrap();
     assert!(
-        message.contains("`vehicle = \"^0.9\"`") && message.contains("`vehicle` is 0.1.0"),
+        message.contains(&format!("`vehicle = \"{missed}\"`"))
+            && message.contains(&format!("`vehicle` is {vehicle}")),
         "{message}"
     );
     assert_eq!(
         bad["hint"],
-        "write `vehicle = \"^0.1\"` (the version on disk) or `vehicle = \"*\"`"
+        format!("write `vehicle = \"{caret}\"` (the version on disk) or `vehicle = \"*\"`")
     );
     let o = flint(&game, &["build", "--dry-run"]);
     assert_eq!(o.status.code(), Some(1), "{}", said(&o));
-    assert!(said(&o).contains("`vehicle = \"^0.9\"`"), "{}", said(&o));
+    assert!(
+        said(&o).contains(&format!("`vehicle = \"{missed}\"`")),
+        "{}",
+        said(&o)
+    );
 
-    for passes in ["vehicle = \"^0.1\"\n", "vehicle = \"*\"\n"] {
-        set_packages(&game, passes);
+    for passes in [
+        format!("vehicle = \"{caret}\"\n"),
+        "vehicle = \"*\"\n".into(),
+    ] {
+        set_packages(&game, &passes);
         let o = flint(&game, &["check"]);
         assert!(o.status.success(), "{passes}: {}", said(&o));
     }
@@ -1376,8 +1403,10 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::write(
         mine.join("package.toml"),
-        "[package]\nname = \"mine\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
-         summary = \"A package from a newer engine\"\nengine = \"^0.2\"\n",
+        format!(
+            "[package]\nname = \"mine\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
+             summary = \"A package from a newer engine\"\nengine = \"{ahead}\"\n"
+        ),
     )
     .unwrap();
     let o = flint(&game, &["check", "--json"]);
@@ -1388,7 +1417,8 @@ fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
     assert_eq!(bad[0]["field"], "package.engine");
     let message = bad[0]["message"].as_str().unwrap();
     assert!(
-        message.contains("`engine = \"^0.2\"`") && message.contains("`api` is 0.1.0"),
+        message.contains(&format!("`engine = \"{ahead}\"`"))
+            && message.contains(&format!("`api` is {api}")),
         "{message}"
     );
 }
