@@ -445,10 +445,65 @@ impl Streamer {
         self.retire.send(arrival);
     }
 
+    /// Whether `entity` is one of the streamed tiles, and in now: `None`
+    /// for a terrain that doesn't stream.
+    pub(super) fn is_in(&self, entity: EntityId) -> Option<bool> {
+        self.tiles
+            .iter()
+            .find(|t| t.entity == entity)
+            .map(|t| matches!(t.state, State::In { .. }))
+    }
+
+    /// The recipe of `entities` was saved and baked again (#1950): each of
+    /// them whose work is under way starts over from it (its thread's
+    /// work runs on and is dropped; one arriving is taken out as it would
+    /// leave), and one that failed is tried again. Each is wanted again
+    /// while it is within its radius, and its work reads the recipe as it
+    /// is now. Whether the ground moved.
+    pub(super) fn start_over(&mut self, entities: &[EntityId], ctx: &mut StageCtx) -> bool {
+        let mut moved = false;
+        for i in 0..self.tiles.len() {
+            if !entities.contains(&self.tiles[i].entity) {
+                continue;
+            }
+            match self.tiles[i].state {
+                State::Baking(_) | State::Arriving(_) => {
+                    moved |= self.take_out(i, ctx);
+                    let tile = &mut self.tiles[i];
+                    tile.state = State::Wanted;
+                    tracing::info!("Terrain '{}' starts over from its saved recipe", tile.name);
+                }
+                State::Failed => self.tiles[i].state = State::Out,
+                State::Out | State::Wanted | State::In { .. } => {}
+            }
+        }
+        moved
+    }
+
+    /// `entity`, a tile that is in, was built again by the watch (#1950):
+    /// its trees are the ones spawned then, which it despawns when it goes.
+    pub(super) fn rebuilt(&mut self, entity: EntityId, world: &flint_ecs::FlintWorld) {
+        if let Some(tile) = self.tiles.iter_mut().find(|t| t.entity == entity) {
+            if let State::In { trees } = &mut tile.state {
+                *trees = crate::scatter::scattered_children(world, entity, &tile.name);
+            }
+        }
+    }
+
     /// Tile `i` goes: out of the renderer, off the ground, its trees to
     /// despawn. Whether the ground moved.
     fn leave(&mut self, i: usize, ctx: &mut StageCtx) -> bool {
         flint_core::scope!("terrain::stream::leave");
+        let moved = self.take_out(i, ctx);
+        if moved {
+            tracing::info!("Terrain '{}' streamed out", self.tiles[i].name);
+        }
+        moved
+    }
+
+    /// Whatever of tile `i` is in taken out, its state `Out`. Whether the
+    /// ground moved.
+    fn take_out(&mut self, i: usize, ctx: &mut StageCtx) -> bool {
         let tile = &mut self.tiles[i];
         let state = std::mem::replace(&mut tile.state, State::Out);
         let trees = match state {
@@ -485,7 +540,6 @@ impl Streamer {
         surfaces.grids.retain(|g| g.entity != tile.entity);
         surfaces.gone.push(tile.entity);
         self.leaving.extend(trees);
-        tracing::info!("Terrain '{}' streamed out", tile.name);
         true
     }
 
