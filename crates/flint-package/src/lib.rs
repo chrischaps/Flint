@@ -84,3 +84,9 @@ pub use subsystem::Subsystem;
 /// The engine's egui, so a package's `ui` builds against the same version
 /// (ADR 0137 decision 6).
 pub use egui;
+
+/// A plant for #2118 (never merged): a function added to the Package API,
+/// which the bump check must pass as a patch.
+pub fn planted_added_function() -> u32 {
+    2118
+}
