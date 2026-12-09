@@ -611,6 +611,21 @@ fn the_agent_file_names_only_paths_and_commands_that_exist() {
                 let guide = guide(&game.join(file));
                 assert!(!guide.text.contains("{{"), "{file}: an unfilled key");
                 assert!(!guide.text.contains("furniture` archetype on"), "{file}");
+                // The commands that list what a script and a scene can name
+                // are named, and no line says they are missing (#2190)
+                for named in ["`flint script api`", "`flint schema --list`"] {
+                    assert!(
+                        file != "CLAUDE.md" || guide.text.contains(named),
+                        "{template}/{engine} {file} doesn't name {named}"
+                    );
+                }
+                let lower = guide.text.to_lowercase();
+                for missing in ["no command lists", "no command that lists"] {
+                    assert!(
+                        !lower.contains(missing),
+                        "{template}/{engine} {file} says {missing:?}"
+                    );
+                }
 
                 // Paths: in the project, or (for `engine/...` in a subtree
                 // project) in the engine that the subtree would bring
