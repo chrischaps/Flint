@@ -136,6 +136,17 @@ impl SceneRenderer {
         // frame would adapt twice, so a repeat knob draws it once.
         let metering = config.auto_exposure;
         let settle = resources.exposure_settle.frame(metering);
+        // A captured frame keeps the state it found, for its replay to step
+        // from; F2 and `--perf` (the GPU timer's readers) and an asking F4
+        // read the state back a frame or two late (#1920)
+        let meter_frame = crate::auto_exposure::MeterFrame {
+            // The frame's taps ride in the scopes while it is recorded
+            capturing: scopes.taps.is_some(),
+            read_out: pp.exposure_asks.take_reading() || scopes.timer.is_some(),
+        };
+        if let (false, Some(targets)) = (metering, resources.exposure.get()) {
+            targets.not_metered();
+        }
         let mut exposure_state = None;
         if metering {
             scopes.run_refusing(
@@ -151,6 +162,7 @@ impl SceneRenderer {
                         config,
                         self.style_dt,
                         settle,
+                        meter_frame,
                     ));
                 },
                 Some(crate::pass_knobs::KEEPS_HISTORY),

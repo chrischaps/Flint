@@ -1847,6 +1847,12 @@ fn render_stats_overlay(
             });
             ui.label(format!("Draw Calls: {}", stats.draw_calls));
             ui.label(format!("Triangles: {}", format_count(stats.triangles)));
+            // What auto exposure adapted to and is heading for (#1920),
+            // read back a frame or two late like the GPU times; near the
+            // top, where a long style list can't push it off the window
+            if let Some(row) = super::stats_view::exposure_row(stats) {
+                ui.label(row);
+            }
 
             ui.separator();
 

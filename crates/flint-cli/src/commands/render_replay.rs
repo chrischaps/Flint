@@ -168,6 +168,10 @@ pub struct ReplayHost {
     history: Vec<flint_render::stylize::history::ImportedHistory>,
     /// What the styles did with it at the last draw, a line each.
     pub history_notes: Vec<String>,
+    /// The auto exposure meter's state as the captured frame found it
+    /// (#1920), handed back before every draw; `None` in a capture from
+    /// before it, which meters afresh.
+    exposure: Option<flint_render::auto_exposure::ExposureReplay>,
     /// The captured frame's arming, from [`frame`](Self::frame) to the write.
     armed: Option<crate::commands::render_frame_dump::Armed>,
 }
@@ -468,6 +472,7 @@ impl ReplayHost {
             skippable,
             history,
             history_notes: Vec::new(),
+            exposure: inputs.renderer.exposure,
             armed: None,
         })
     }
@@ -651,6 +656,8 @@ impl ReplayHost {
         renderer.reset_style_history();
         let _ = renderer.take_style_history_notes();
         renderer.import_style_history(self.history.clone());
+        // ...and the meter's, so the frame adapts on from where it was
+        renderer.import_exposure(self.exposure);
         renderer.set_motion_time(self.inputs.state.time);
         let world = self.stage.game.world();
         let any = !draw_controls.hidden.is_empty()

@@ -333,6 +333,45 @@ fn walking_into_the_dark_brightens_within_a_second_without_overshoot_and_the_sam
     assert_eq!(evs, again, "the fixed clock adapts the same way twice");
 }
 
+/// #1920: the readout F2 and F4 show is the meter's own state read back a
+/// frame or two late, never waited on: nothing before a frame asks, and
+/// once asked, a later frame finds what an earlier one metered.
+#[test]
+fn the_readout_is_the_meters_state_a_frame_or_two_late() {
+    let gpu = gpu_or_skip!();
+    let mut bench = gpu.bench(0.9);
+    let config = bare(true);
+    let (_, first) = gpu.frame(&mut bench, &config, 1.0 / 60.0);
+    assert_eq!(
+        bench.renderer.exposure_reading(),
+        None,
+        "nothing asked, nothing read"
+    );
+    gpu.light(&mut bench, 0.03);
+    let mut states = vec![first.unwrap()];
+    for _ in 0..6 {
+        bench.renderer.ask_exposure_reading();
+        states.push(gpu.frame(&mut bench, &config, 1.0 / 60.0).1.unwrap());
+    }
+    let read = bench
+        .renderer
+        .exposure_reading()
+        .expect("asked frames are read back");
+    // One of the frames the meter stepped through, not the newest's own
+    // copy only (the frame's own lands a frame later)
+    assert!(states.contains(&read), "{read:?} not in {states:?}");
+    assert!(read.target_ev > states[0].target_ev + 4.0, "{read:?}");
+    // Part of the way up from the bright card to the dim one's EV
+    let words = flint_render::auto_exposure::reading_words(&read);
+    assert!(
+        read.ev > states[0].ev && read.ev < read.target_ev && words.contains(" EV -> +"),
+        "{words}"
+    );
+    // Off, no reading is offered
+    gpu.frame(&mut bench, &bare(false), 1.0 / 60.0);
+    assert_eq!(bench.renderer.exposure_reading(), None);
+}
+
 #[test]
 fn a_new_scene_settles_at_once() {
     let gpu = gpu_or_skip!();

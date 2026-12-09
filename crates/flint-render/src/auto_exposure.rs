@@ -24,6 +24,22 @@
 //! still is one frame) draws the adapted picture, and `flint capture` /
 //! `--frame-step` adapt on their fixed clocks, the same every run.
 //!
+//! **A capture holds where it was** (#1920): on a frame being captured the
+//! state as the frame found it (last frame's) is copied aside before the
+//! meter steps, and `capture_replay_state` copies that out
+//! ([`ExposureReplay`], `inputs.json`'s `renderer.exposure`). A replay
+//! writes it back before its draw (`SceneRenderer::import_exposure`) and
+//! steps from it with the captured `dt`, settling only where the captured
+//! frame settled, so a frame caught part of the way into a tree well
+//! replays byte for byte.
+//!
+//! **What it reads, shown** (#1920): while the GPU timer is on (F2, `--perf`)
+//! or a host asks a frame (`SceneRenderer::ask_exposure_reading`, F4's
+//! Exposure section), the state after each frame's step is copied into one
+//! of [`READ_SLOTS`] small buffers and mapped once the frame is submitted,
+//! read a frame or two late like the timer's timestamps, never waited on;
+//! [`reading_words`] is the one wording F2, F4 and `--perf` share.
+//!
 //! Nothing of it exists until a frame asks: a scene without `auto_exposure`
 //! builds no pipeline and makes no buffer, and its composite takes the
 //! branch it always did (`params.exposure`), so it draws byte-identical.
@@ -31,8 +47,9 @@
 use crate::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use crate::TrustedShader;
 use bytemuck::{Pod, Zeroable};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// The meter's shader.
 pub const AUTO_EXPOSURE_WGSL: &str = include_str!("auto_exposure.wgsl");
@@ -78,12 +95,43 @@ pub(crate) struct ExposureParams {
 /// WGSL's `ExposureState`): the adapted EV, `2^ev`, whether it has
 /// metered, and the EV it was heading for.
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default, Pod, Zeroable, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ExposureState {
     pub ev: f32,
     pub scale: f32,
     pub primed: f32,
     pub target_ev: f32,
+}
+
+/// What a captured frame's meter started from (#1920), `inputs.json`'s
+/// `renderer.exposure`: the state the frame found (last frame's, before
+/// its step) and whether the frame settled at once instead of stepping. A
+/// replay writes `state` back and steps from it as the frame did.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExposureReplay {
+    pub state: ExposureState,
+    pub settled: bool,
+}
+
+/// `exposure +1.2 EV -> +2.0`: the adapted EV and the one it is heading
+/// for, as F2, F4 and `--perf` say it.
+pub fn reading_words(state: &ExposureState) -> String {
+    format!(
+        "exposure {:+.1} EV -> {:+.1}",
+        tidy(state.ev),
+        tidy(state.target_ev)
+    )
+}
+
+/// -0.04 prints as +0.0, not -0.0
+fn tidy(ev: f32) -> f32 {
+    if ev.abs() < 0.05 {
+        0.0
+    } else {
+        ev
+    }
 }
 
 /// The settings a frame meters with, from the drawn config.
@@ -272,6 +320,13 @@ pub(crate) struct ExposureTargets {
     params: CountedBuffer,
     histogram: CountedBuffer,
     pub(crate) state: CountedBuffer,
+    /// The state as a captured frame found it, copied before its step
+    /// (#1920); written only on a frame being captured.
+    before: CountedBuffer,
+    /// Whether the last frame that metered was captured, and settled.
+    captured: Captured,
+    /// The late read-back F2 and F4 show (#1920).
+    pub(crate) readout: Readout,
 }
 
 impl ExposureTargets {
@@ -304,7 +359,184 @@ impl ExposureTargets {
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
             ),
+            before: buffer(
+                "Auto Exposure State Before",
+                std::mem::size_of::<ExposureState>() as u64,
+                wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            ),
+            captured: Captured::default(),
+            readout: Readout::default(),
         }
+    }
+
+    /// The state the last frame that metered found, if that frame was
+    /// captured: the buffer holding it and whether the frame settled
+    /// (#1920).
+    pub(crate) fn captured(&self) -> Option<(&wgpu::Buffer, bool)> {
+        self.captured
+            .frame
+            .load(Ordering::Relaxed)
+            .then(|| (&*self.before, self.captured.settled.load(Ordering::Relaxed)))
+    }
+
+    /// A frame that doesn't meter: nothing of the meter was captured.
+    pub(crate) fn not_metered(&self) {
+        self.captured.frame.store(false, Ordering::Relaxed);
+    }
+}
+
+#[derive(Debug, Default)]
+struct Captured {
+    frame: AtomicBool,
+    settled: AtomicBool,
+}
+
+/// What a replay hands the meter and what a host asks of it (#1920): held
+/// by the post pipeline, which outlives a view's buffers.
+#[derive(Debug, Default)]
+pub(crate) struct Asks {
+    import: Mutex<Option<ExposureReplay>>,
+    reading: AtomicBool,
+}
+
+impl Asks {
+    /// The next frame that meters starts from `state` (a replay's), or as
+    /// a fresh frame would with `None`.
+    pub(crate) fn import(&self, state: Option<ExposureReplay>) {
+        *self.import.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+
+    fn take_import(&self) -> Option<ExposureReplay> {
+        self.import.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Read the state back after the next frame that meters.
+    pub(crate) fn ask_reading(&self) {
+        self.reading.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this frame was asked to, forgetting the ask.
+    pub(crate) fn take_reading(&self) -> bool {
+        self.reading.swap(false, Ordering::Relaxed)
+    }
+}
+
+/// Read-backs in flight at once: a frame whose copy finds none free isn't
+/// read (the readout is a frame or two late anyway).
+pub const READ_SLOTS: usize = 3;
+
+const FREE: u8 = 0;
+const COPIED: u8 = 1;
+const MAPPING: u8 = 2;
+const MAPPED: u8 = 3;
+const FAILED: u8 = 4;
+
+struct ReadSlot {
+    buffer: CountedBuffer,
+    state: Arc<AtomicU8>,
+    /// Which copy it holds, counted from 1.
+    copied: AtomicU64,
+}
+
+/// The meter's state read back a frame or two late (#1920), as the GPU
+/// timer's timestamps are: copied in the frame's encoder, mapped once it is
+/// submitted, taken by a later frame that finds it mapped. Never waits; its
+/// buffers are made the first frame that is read.
+#[derive(Default)]
+pub(crate) struct Readout {
+    slots: OnceLock<Vec<ReadSlot>>,
+    copies: AtomicU64,
+    /// The newest taken: its copy's number, and the state.
+    latest: Mutex<(u64, Option<ExposureState>)>,
+}
+
+impl Readout {
+    /// Copy `state` into a free slot, in the frame's encoder.
+    fn copy(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        state: &wgpu::Buffer,
+    ) {
+        let slots = self.slots.get_or_init(|| {
+            (0..READ_SLOTS)
+                .map(|_| ReadSlot {
+                    buffer: device.create_buffer_counted(&wgpu::BufferDescriptor {
+                        label: Some("Auto Exposure Readout"),
+                        size: std::mem::size_of::<ExposureState>() as u64,
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    }),
+                    state: Arc::new(AtomicU8::new(FREE)),
+                    copied: AtomicU64::new(0),
+                })
+                .collect()
+        });
+        if let Some(slot) = slots
+            .iter()
+            .find(|s| s.state.load(Ordering::Acquire) == FREE)
+        {
+            encoder.copy_buffer_to_buffer(state, 0, &slot.buffer, 0, slot.buffer.size());
+            let n = self.copies.fetch_add(1, Ordering::Relaxed) + 1;
+            slot.copied.store(n, Ordering::Relaxed);
+            slot.state.store(COPIED, Ordering::Release);
+        }
+    }
+
+    /// The frame is submitted: map what it copied.
+    pub(crate) fn submitted(&self) {
+        let Some(slots) = self.slots.get() else {
+            return;
+        };
+        for slot in slots {
+            if slot.state.load(Ordering::Acquire) != COPIED {
+                continue;
+            }
+            slot.state.store(MAPPING, Ordering::Release);
+            let state = slot.state.clone();
+            slot.buffer
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |result| {
+                    let to = if result.is_ok() { MAPPED } else { FAILED };
+                    state.store(to, Ordering::Release);
+                });
+        }
+    }
+
+    /// Take every slot that came back; polls, never waits.
+    fn collect(&self, device: &wgpu::Device) {
+        let Some(slots) = self.slots.get() else {
+            return;
+        };
+        if slots
+            .iter()
+            .any(|s| s.state.load(Ordering::Acquire) == MAPPING)
+        {
+            let _ = device.poll(wgpu::PollType::Poll);
+        }
+        // Two may come back at once: the one copied last stands
+        let mut latest = self.latest.lock().unwrap_or_else(|e| e.into_inner());
+        for slot in slots {
+            match slot.state.load(Ordering::Acquire) {
+                MAPPED => {
+                    let copied = slot.copied.load(Ordering::Relaxed);
+                    if copied > latest.0 {
+                        if let Ok(data) = slot.buffer.slice(..).get_mapped_range() {
+                            *latest = (copied, Some(*bytemuck::from_bytes::<ExposureState>(&data)));
+                        }
+                    }
+                    slot.buffer.unmap();
+                    slot.state.store(FREE, Ordering::Release);
+                }
+                FAILED => slot.state.store(FREE, Ordering::Release),
+                _ => {}
+            }
+        }
+    }
+
+    /// The newest state read back, `None` before one came.
+    pub(crate) fn latest(&self) -> Option<ExposureState> {
+        self.latest.lock().unwrap_or_else(|e| e.into_inner()).1
     }
 }
 
@@ -329,8 +561,18 @@ impl Settle {
     }
 }
 
+/// What one frame does beside metering (#1920): whether it is being
+/// captured (keep the state it found) and whether to read the state back.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MeterFrame {
+    pub capturing: bool,
+    pub read_out: bool,
+}
+
 /// Record the meter for one frame: clear the histogram, fill it from
-/// `scene` (`size` texels), and step the state.
+/// `scene` (`size` texels), and step the state. First a replay's state is
+/// written back (from `asks`) and, on a captured frame, the state as found
+/// is kept aside; after, a copy for the readout when `frame` asks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode(
     device: &wgpu::Device,
@@ -344,7 +586,28 @@ pub(crate) fn encode(
     metering: &Metering,
     dt: f32,
     snap: bool,
+    asks: &Asks,
+    frame: MeterFrame,
 ) {
+    targets.readout.collect(device);
+    // A replay's: the state its captured frame found, written before the
+    // frame's commands run (a queue write lands before the submission),
+    // and that frame's settling in place of the replay's own
+    let snap = match asks.take_import() {
+        Some(import) => {
+            queue.write_buffer_counted(&targets.state, 0, bytemuck::bytes_of(&import.state));
+            import.settled
+        }
+        None => snap,
+    };
+    if frame.capturing {
+        encoder.copy_buffer_to_buffer(&targets.state, 0, &targets.before, 0, targets.before.size());
+    }
+    targets
+        .captured
+        .frame
+        .store(frame.capturing, Ordering::Relaxed);
+    targets.captured.settled.store(snap, Ordering::Relaxed);
     let params = ExposureParams {
         ev_min: metering.ev_min,
         ev_max: metering.ev_max,
@@ -397,6 +660,10 @@ pub(crate) fn encode(
     pass.dispatch_workgroups(params.size[0].div_ceil(16), params.size[1].div_ceil(16), 1);
     pass.set_pipeline(&pipelines.adapt);
     pass.dispatch_workgroups(1, 1, 1);
+    drop(pass);
+    if frame.read_out {
+        targets.readout.copy(device, encoder, &targets.state);
+    }
 }
 
 #[cfg(test)]
@@ -552,6 +819,43 @@ mod tests {
         assert!(down > up, "{down} {up}");
         // dt 0 holds still
         assert_eq!(adapt(0.5, 3.0, 0.0, &m), 0.5);
+    }
+
+    #[test]
+    fn the_reading_says_the_ev_and_where_it_is_heading() {
+        let state = ExposureState {
+            ev: 1.23,
+            scale: 1.23f32.exp2(),
+            primed: 1.0,
+            target_ev: 2.0,
+        };
+        assert_eq!(reading_words(&state), "exposure +1.2 EV -> +2.0");
+        let dark = ExposureState {
+            ev: -0.02,
+            target_ev: -3.46,
+            ..state
+        };
+        assert_eq!(reading_words(&dark), "exposure +0.0 EV -> -3.5");
+    }
+
+    #[test]
+    fn a_replays_state_round_trips_through_json_bit_for_bit() {
+        let replay = ExposureReplay {
+            state: ExposureState {
+                ev: 0.1 + 0.2,
+                scale: 1.234_567_8,
+                primed: 1.0,
+                target_ev: -std::f32::consts::PI,
+            },
+            settled: false,
+        };
+        let text = serde_json::to_string(&replay).unwrap();
+        let back: ExposureReplay = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            bytemuck::bytes_of(&back.state),
+            bytemuck::bytes_of(&replay.state)
+        );
+        assert_eq!(back, replay);
     }
 
     #[test]
