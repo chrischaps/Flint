@@ -111,7 +111,7 @@ flint music chart play music/prototype.suite.toml --chart music/prototype.chart.
 | `--input-map <map>` | `prototype` | Physical-to-verb mapping: `prototype` (left stick = lean, South / R2 = pulse) or `full` (adds sway on the right stick, trigger pressure, press onsets and flicks) |
 | `--record <name>` | (none) | Record the input session to `logs/sessions/<name>.session.jsonl` |
 | `--window` | `false` | Open a bare visual window that absorbs keystrokes from gamepad-to-keyboard mappers and shows wordless cues. Console output continues underneath |
-| `--spike-input-secs <n>` | (none) | Run the input-granularity spike for `n` seconds and exit, with no audio |
+| `--spike-input-secs <n>` | (none) | Run the input-granularity spike for `n` seconds and exit, with no audio. Sweep the stick: it reports the capture's reads (`receipt`, through `source`) and gilrs's own (`driver`), in milliseconds between reads that saw a change |
 
 If the input backend sees no gamepad the command warns loudly at startup rather than recording a silent session. The player's debug keyboard fallback (arrows = lean, Space = pulse) applies only to `flint play` scenes with a `music_session` component, not to this command.
 

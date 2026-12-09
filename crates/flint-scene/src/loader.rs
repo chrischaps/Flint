@@ -375,6 +375,9 @@ fn populate_world(
     scene_file: &SceneFile,
     registry: &SchemaRegistry,
 ) -> Result<()> {
+    // What its schemas type `asset`: the kernel loads the scene's textures
+    // and fonts by these, never by a component's name (#1852)
+    world.set_asset_fields(std::sync::Arc::new(flint_schema::AssetFields::of(registry)));
     // First pass: create all entities
     for (name, _) in &scene_file.entities {
         world.spawn(name.clone())?;

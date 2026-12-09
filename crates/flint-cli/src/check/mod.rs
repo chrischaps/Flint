@@ -29,7 +29,7 @@
 //! | the scene builds | new | `scene-load` |
 //! | each inline `particle_emitter` against the emitter's reader (its keys, its values parse and resolve); replaces the schema's form checks of it | new (#690, [`scene`]) | `bad-emitter` |
 //! | every particle effect file a scene can see, and every one a folder holds, loads as the loader loads it; a `particle_effect` whose file doesn't is an error at the entity | new (#1724, [`effects`]) | `bad-effect` `missing-asset` |
-//! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`], and each field a schema types `asset` with `kind = "files"`, #1680) | `missing-asset` |
+//! | the assets a scene names by kind, through the resolver | new ([`scene::ASSET_FIELDS`], and each field a schema types `asset` with `kind = "files"`, #1680, or a component's own texture, #1852) | `missing-asset` |
 //! | the procgen spec behind a model or texture parses | new | `bad-spec` |
 //! | the input config is there and parses | new | `missing-asset` `bad-input-config` |
 //! | every other file a scene, prefab, effect, glyph set, chunk, style or script names | `flint bundle` | `missing-file` `toml-parse` |
@@ -418,6 +418,20 @@ fn project_of(path: &Path) -> (Project, Vec<Diagnostic>) {
     }
 }
 
+/// Every problem of the package manifests the schema directories `dirs`
+/// reach: the first engine's `packages/`, then the game's own (#1562), read
+/// as `flint build` reads them (#2116). None when `dirs` names no engine,
+/// as in a bundle, which packs no manifest.
+fn manifest_problems(dirs: &[PathBuf]) -> Vec<Diagnostic> {
+    let Some(engine) = flint_core::project::engine_packages_for(dirs) else {
+        return Vec::new();
+    };
+    let game = dirs
+        .iter()
+        .find_map(|d| flint_core::project::game_packages_beside(d));
+    flint_core::package::Packages::read_with_game(&engine, game.as_deref()).problems
+}
+
 /// The `bad-manifest`s of a `[packages]` list the schemas couldn't be
 /// resolved with (#1334), if that is what `e` is.
 pub(crate) fn package_problems(e: &flint_core::FlintError) -> Option<&[Diagnostic]> {
@@ -503,6 +517,8 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
     let mut scenes = Vec::new();
     // What each scene's check asked the resolver about by schema (#1680)
     let mut asked = BTreeMap::new();
+    // Each file a scene's field names, and where (#1845)
+    let mut named: Vec<scene::Named> = Vec::new();
     // A scene's scripts first, so each is checked with its scene's search
     let mut script_files: Vec<flint_script::check::ScriptFile> = Vec::new();
     // The schemas of the first scene with a `[packages]` (#1334): the
@@ -571,6 +587,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         found.extend(scene.diagnostics);
         allowed += scene.allowed;
         asked.insert(key.clone(), scene.asked);
+        named.extend(scene.named);
         if subject.follow {
             files.extend(
                 scene
@@ -595,8 +612,48 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         }));
     }
     if checks.files {
+        // The package manifests a build of the project reads (#2116): what
+        // `flint build` refuses, a range the versions on disk miss among
+        // it, `flint check` names
+        let listed = loaded
+            .values()
+            .map(|s| s.dirs.dirs.clone())
+            .find(|dirs| !dirs.is_empty())
+            .or_else(|| match &subject.schemas {
+                Schemas::Resolve(flags) => {
+                    let at = subject.root.join(flint_core::project::MANIFEST_FILE);
+                    flint_core::project::schema_dirs(Some(&at), flags)
+                        .ok()
+                        .map(|d| d.dirs)
+                }
+                Schemas::Listed(_) => None,
+            });
+        if let Some(listed) = listed {
+            found.extend(manifest_problems(&listed));
+        }
+    }
+    if checks.files {
         let _span = timing::span(timing::Pass::References);
-        found.extend(references::check(subject, &files, &asked));
+        let read = references::check(subject, &files, &asked);
+        // A file that doesn't parse is said once (#1845): by its own reader
+        // when one has (an effect's `bad-effect` on the file), or where a
+        // scene's field names it when what reads it there said so (a
+        // terrain's `bad-terrain-spec` on its `spec`), else here, on the file
+        let said_already = |d: &Diagnostic| {
+            d.code == codes::TOML_PARSE
+                && d.file.as_deref().is_some_and(|file| {
+                    let by_its_reader = found.iter().any(|f| {
+                        f.severity == diagnostic::Severity::Error
+                            && f.file.as_deref().is_some_and(|f| scene::same_file(f, file))
+                    });
+                    by_its_reader
+                        || named.iter().any(|n| {
+                            scene::same_file(file, &n.file) && found.iter().any(|f| n.said_by(f))
+                        })
+                })
+        };
+        let read: Vec<Diagnostic> = read.into_iter().filter(|d| !said_already(d)).collect();
+        found.extend(read);
         // Every UI document, as load_ui reads it (#731)
         for key in files.iter().filter(|key| key.ends_with(".ui.toml")) {
             found.extend(ui_document(&subject.path(key)));
@@ -712,6 +769,7 @@ pub fn scene(
         diagnostics: found,
         reached: Vec::new(),
         asked: Default::default(),
+        named: Vec::new(),
         allowed,
     }
 }

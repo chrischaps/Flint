@@ -11,14 +11,20 @@
 //!
 //! ```text
 //! <out>/<shot>/<take>/frame_0001.png ...   frame 1 is t = 0
+//! <out>/<shot>/<take>/sound.wav            what it sounded like
 //! <out>/<shot>/<take>/take.json            how they were made
 //! <out>/<shot>/<take>/player.log           what the player said
 //! ```
 //!
+//! The sound (#2067) is the player's stepped mix: on the game clock with no
+//! device, a frame's game time a frame, heard from the take's camera, the
+//! same every run (`capture_sound.rs`). `--no-sound` leaves it out.
+//!
 //! `--verify` captures each take a second time into `<take>.again` and
 //! compares the two frame by frame (`capture_compare.rs`), naming each frame
-//! that differs, in how many pixels and by how many levels. `--encode mp4`
-//! makes `<out>/<shot>/<take>.mp4` with ffmpeg when it is on PATH.
+//! that differs, in how many pixels and by how many levels, and the sound
+//! sample by sample. `--encode mp4` makes `<out>/<shot>/<take>.mp4` with
+//! ffmpeg when it is on PATH, the sound muxed in as AAC.
 //!
 //! This was the showcase film's `tools/showcase/capture.py` and
 //! `compare.py`; the film's list, in this format, lives with the film in
@@ -27,6 +33,7 @@
 
 use super::capture_compare::{compare_folders, Comparison};
 use super::capture_disk::{self as disk, Room};
+use super::capture_sound::{self as sound, Heard, SoundComparison};
 use crate::output::{self, progress, say};
 use anyhow::{bail, Context, Result};
 use flint_core::project::clean_path;
@@ -85,6 +92,12 @@ pub struct CaptureArgs {
     #[arg(long, value_enum, value_name = "FORMAT")]
     pub encode: Option<Encode>,
 
+    /// Leave the sound out: no `sound.wav` beside the frames, and an mp4
+    /// with no audio (a take's mix is made on the game clock either way, so
+    /// what the scripts hear is the same)
+    #[arg(long)]
+    pub no_sound: bool,
+
     /// Print the takes, their frames and command lines, and capture nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -111,7 +124,7 @@ pub struct CaptureArgs {
 
 #[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Encode {
-    /// H.264 in MP4, BT.709 limited range, no sound
+    /// H.264 in MP4, BT.709 limited range, the take's sound as AAC
     Mp4,
 }
 
@@ -350,13 +363,15 @@ impl TakePlan {
     }
 
     /// The words after `flint`: `play <scene> ...`. `input_copy` is the
-    /// scaled input script the take reads, when it has one.
+    /// scaled input script the take reads, when it has one; with `sound`
+    /// the player writes the take's mix to `sound.wav` (#2067).
     pub fn play_words(
         &self,
         folder: &Path,
         input_copy: Option<&Path>,
         schemas: &[String],
         extra: &[String],
+        sound: bool,
     ) -> Vec<String> {
         let step = self.step();
         let mut words: Vec<String> = vec![
@@ -378,14 +393,18 @@ impl TakePlan {
             // neither drop the last frame nor add one past it
             "--exit-after".into(),
             format!("{:.9}", self.seconds - step * 0.5),
-            // No sound to the speakers on the wall clock while the frames
-            // are stepped, whatever buses the game has or its scripts set
-            // (#2071; the volume flags scaled only the built-in two)
-            "--mute".into(),
             // Unattended: a take never takes the keyboard from what you're
-            // doing (a capture hears only its script anyway)
+            // doing (a capture hears only its script anyway). A stepped run
+            // opens no sound device either (#2067): nothing reaches the
+            // speakers, so no volume flag is needed to keep it quiet. Not
+            // `--mute` (#2071) either: it holds the main track at -60 dB,
+            // and the main track is what `sound.wav` keeps
             "--no-activate".into(),
         ];
+        if sound {
+            words.push("--sound-out".into());
+            words.push(folder.join(sound::SOUND_FILE).display().to_string());
+        }
         for dir in schemas {
             words.push("--schemas".into());
             words.push(dir.clone());
@@ -684,12 +703,21 @@ pub fn run(args: CaptureArgs) -> Result<()> {
             let second = capture_take(p, &again, &flint, &args)?;
             failed |= !second.ok;
             let cmp = compare_folders(&p.folder, &again)?;
-            let same = cmp.same_within(args.tolerance);
+            // The sound, sample for sample (#2067): no tolerance, since a
+            // stepped mix is arithmetic on the game clock alone
+            let heard = SoundComparison::of(&p.folder, &again)?;
+            let same = cmp.same_within(args.tolerance) && heard.as_ref().is_none_or(|h| h.same());
             failed |= !same;
             for line in cmp.text_lines(args.tolerance) {
                 say!("    {line}");
             }
-            let report = cmp.json(args.tolerance);
+            if let Some(h) = &heard {
+                say!("    {}", h.line());
+            }
+            let mut report = cmp.json(args.tolerance);
+            if let Some(h) = &heard {
+                report["sound"] = h.json();
+            }
             std::fs::write(
                 p.folder.join("verify.json"),
                 serde_json::to_string_pretty(&report)?,
@@ -703,7 +731,11 @@ pub fn run(args: CaptureArgs) -> Result<()> {
         }
         if let (Some(Encode::Mp4), true) = (args.encode, record.ok) {
             let file = p.folder.with_file_name(format!("{}.mp4", p.take));
-            match encode_mp4(&p.folder, p.fps, &file) {
+            let heard = record
+                .heard
+                .is_some()
+                .then(|| p.folder.join(sound::SOUND_FILE));
+            match encode_mp4(&p.folder, p.fps, &file, heard.as_deref()) {
                 Ok(()) => {
                     say!("    encoded {}", shown(&file));
                     record.encoded = Some(file);
@@ -894,6 +926,7 @@ fn dry_run(
             input.as_deref(),
             &args.schemas,
             &args.player_args,
+            !args.no_sound,
         );
         text.push_str(&format!(
             "  {:<24} {:>5} frames  {}x{} at {} fps, {:.2} s\n    {exe} {}\n",
@@ -947,6 +980,8 @@ struct Record {
     warnings: Vec<String>,
     command: Vec<String>,
     folder: PathBuf,
+    /// Its `sound.wav` (#2067), when the player wrote one
+    heard: Option<Heard>,
     verify: Option<(Comparison, Value)>,
     encoded: Option<PathBuf>,
 }
@@ -995,6 +1030,7 @@ impl Record {
             "points_wide": round(p.points_wide, 3),
             "wall_seconds": round(self.wall_seconds, 1),
             "exit_code": self.exit_code,
+            "sound": self.heard.as_ref().map(Heard::json),
             "warnings": self.warnings,
             "engine": env!("CARGO_PKG_VERSION"),
             "command": self.command,
@@ -1036,7 +1072,7 @@ fn holds_a_take(folder: &Path) -> bool {
         || entries.iter().any(|n| n == "take.json")
         || entries
             .iter()
-            .all(|n| n.starts_with("frame_") || n == "player.log")
+            .all(|n| n.starts_with("frame_") || n == "player.log" || n == sound::SOUND_FILE)
 }
 
 fn fresh_folder(folder: &Path) -> Result<()> {
@@ -1065,7 +1101,13 @@ fn capture_take(p: &TakePlan, folder: &Path, flint: &Path, args: &CaptureArgs) -
         }
         None => None,
     };
-    let words = p.play_words(folder, input.as_deref(), &args.schemas, &args.player_args);
+    let words = p.play_words(
+        folder,
+        input.as_deref(),
+        &args.schemas,
+        &args.player_args,
+        !args.no_sound,
+    );
     let log_path = folder.join("player.log");
     let log = std::fs::File::create(&log_path)?;
     progress!("  {} ...", p.label());
@@ -1081,7 +1123,13 @@ fn capture_take(p: &TakePlan, folder: &Path, flint: &Path, args: &CaptureArgs) -
         .with_context(|| format!("running {}", flint.display()))?;
     let wall_seconds = started.elapsed().as_secs_f64();
     let frames = frame_files(folder)?.len();
-    let warnings = take_warnings(&String::from_utf8_lossy(&std::fs::read(&log_path)?));
+    let mut warnings = take_warnings(&String::from_utf8_lossy(&std::fs::read(&log_path)?));
+    // What it sounded like (#2067): a player without the audio package
+    // writes none, and the take says so
+    let heard = Heard::read(folder)?;
+    if !args.no_sound && heard.is_none() && status.success() {
+        warnings.push("no sound was written (a player without the audio package?)".into());
+    }
     let made = status.success() && frames == p.frames();
     let ok = made && (warnings.is_empty() || !args.strict);
     let exe = flint
@@ -1097,6 +1145,7 @@ fn capture_take(p: &TakePlan, folder: &Path, flint: &Path, args: &CaptureArgs) -
         warnings,
         command: std::iter::once(exe).chain(words).collect(),
         folder: folder.to_path_buf(),
+        heard,
         verify: None,
         encoded: None,
     };
@@ -1116,14 +1165,19 @@ fn capture_take(p: &TakePlan, folder: &Path, flint: &Path, args: &CaptureArgs) -
         "FAILED (frame count)".to_string()
     };
     say!(
-        "  {}: {frames} frames ({} expected) in {wall_seconds:.0} s  {status_word}",
+        "  {}: {frames} frames ({} expected){} in {wall_seconds:.0} s  {status_word}",
         folder
             .strip_prefix(folder.parent().and_then(Path::parent).unwrap_or(folder))
             .unwrap_or(folder)
             .display()
             .to_string()
             .replace('\\', "/"),
-        p.frames()
+        p.frames(),
+        record
+            .heard
+            .as_ref()
+            .map(|h| format!(", {}", h.words()))
+            .unwrap_or_default()
     );
     if !ok || !record.warnings.is_empty() {
         say!("    see {}", shown(&log_path));
@@ -1153,41 +1207,31 @@ fn ffmpeg_present() -> bool {
 
 /// The ffmpeg words that turn a take's frames into an MP4: sRGB frames
 /// into BT.709 limited-range YUV 4:2:0, tagged as such on the frames (ffmpeg
-/// 8 takes a stream's tags from them, #436), an even size, no sound.
-pub fn mp4_words(folder: &Path, fps: u32, file: &Path) -> Vec<String> {
+/// 8 takes a stream's tags from them, #436), an even size, and the take's
+/// `sound` as AAC (#2067), or no audio without one. Frame 1 and the
+/// sound's first sample are both t = 0.
+pub fn mp4_words(folder: &Path, fps: u32, file: &Path, sound: Option<&Path>) -> Vec<String> {
     let filter = "scale=w=trunc(iw/2)*2:h=trunc(ih/2)*2:out_color_matrix=bt709:out_range=tv:\
                   flags=lanczos+accurate_rnd+full_chroma_int,format=yuv420p,\
                   setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
-    [
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-framerate",
-        &fps.to_string(),
-        "-i",
-        &folder.join("frame_%04d.png").display().to_string(),
-        "-vf",
-        filter,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "slow",
-        "-crf",
-        "16",
-        "-movflags",
-        "+faststart",
-        "-an",
-        &file.display().to_string(),
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
+    let (sound_in, sound_out) = sound::mux_words(sound);
+    let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let mut out = words(&["-hide_banner", "-loglevel", "error", "-y", "-framerate"]);
+    out.push(fps.to_string());
+    out.push("-i".into());
+    out.push(folder.join("frame_%04d.png").display().to_string());
+    out.extend(sound_in);
+    out.extend(words(&["-vf", filter]));
+    out.extend(words(&["-c:v", "libx264", "-preset", "slow", "-crf", "16"]));
+    out.extend(sound_out);
+    out.extend(words(&["-movflags", "+faststart"]));
+    out.push(file.display().to_string());
+    out
 }
 
-fn encode_mp4(folder: &Path, fps: u32, file: &Path) -> Result<()> {
+fn encode_mp4(folder: &Path, fps: u32, file: &Path, sound: Option<&Path>) -> Result<()> {
     let status = Command::new("ffmpeg")
-        .args(mp4_words(folder, fps, file))
+        .args(mp4_words(folder, fps, file, sound))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .status()
@@ -1294,7 +1338,7 @@ fps = 20
             "{}",
             input.display()
         );
-        let words = plans[0].play_words(Path::new("o"), None, &[], &[]);
+        let words = plans[0].play_words(Path::new("o"), None, &[], &[], true);
         assert!(!words[1].contains(".."), "{}", words[1]);
         // What the take still keeps: the scene as the list wrote it
         assert_eq!(plans[0].scene_named, "../relief.scene.toml");
@@ -1354,6 +1398,7 @@ fps = 20
             None,
             &["schemas".into()],
             &["--msaa".into(), "4".into()],
+            true,
         );
         let after = |flag: &str| {
             let i = words.iter().position(|w| w == flag).unwrap();
@@ -1369,6 +1414,15 @@ fps = 20
         assert_eq!(after("--pixels-per-point"), "2.000000");
         assert!(words.contains(&"--no-activate".to_string()));
         assert_eq!(words.last().unwrap(), "4");
+        // The take's sound beside its frames (#2067), and no volume flag:
+        // a stepped run opens no device
+        assert_eq!(
+            Path::new(&after("--sound-out")),
+            Path::new("o").join("sound.wav")
+        );
+        assert!(!words.iter().any(|w| w.ends_with("-volume")), "{words:?}");
+        let quiet = p.play_words(Path::new("o"), None, &[], &[], false);
+        assert!(!quiet.contains(&"--sound-out".to_string()));
     }
 
     #[test]
@@ -1449,12 +1503,27 @@ seconds = 2
 
     #[test]
     fn the_mp4_is_bt709_and_even() {
-        let words = mp4_words(Path::new("take"), 60, Path::new("take.mp4"));
+        let words = mp4_words(Path::new("take"), 60, Path::new("take.mp4"), None);
         let vf = &words[words.iter().position(|w| w == "-vf").unwrap() + 1];
         assert!(vf.contains("trunc(iw/2)*2"));
         assert!(vf.contains("color_primaries=bt709"));
         assert!(words.contains(&"60".to_string()));
         assert!(words.iter().any(|w| w.ends_with("frame_%04d.png")));
+        assert!(words.contains(&"-an".to_string()), "no sound, no audio");
+        assert_eq!(words.last().unwrap(), "take.mp4");
+        // With the take's sound: a second input, mapped, as AAC (#2067)
+        let sound = Path::new("take").join("sound.wav");
+        let words = mp4_words(Path::new("take"), 60, Path::new("take.mp4"), Some(&sound));
+        let inputs: Vec<&String> = words
+            .windows(2)
+            .filter(|w| w[0] == "-i")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(inputs.len(), 2);
+        assert!(inputs[1].ends_with("sound.wav"));
+        assert!(words.windows(2).any(|w| w == ["-c:a", "aac"]));
+        assert!(!words.contains(&"-an".to_string()));
+        assert_eq!(words.last().unwrap(), "take.mp4");
     }
 
     /// A list shaped like the showcase film's (flint-examples'

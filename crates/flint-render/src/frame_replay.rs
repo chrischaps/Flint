@@ -890,7 +890,7 @@ pub fn fresh_only(renderer: &crate::SceneRenderer, world: &FlintWorld) -> Vec<St
 }
 
 /// Each model and texture `world` names, `(kind, name)`, once each, sorted:
-/// what a capture hashes. A model's split part (`bench/bench`) is its file's.
+/// what a capture hashes (a texture: every field its schemas type one). A model's split part (`bench/bench`) is its file's.
 pub fn assets_named(world: &FlintWorld) -> Vec<(&'static str, String)> {
     use flint_core::components as comp;
     let mut out: Vec<(&'static str, String)> = Vec::new();
@@ -901,7 +901,9 @@ pub fn assets_named(world: &FlintWorld) -> Vec<(&'static str, String)> {
                 out.push(("model", file));
             }
         }
-        if let Some(texture) = world.view(info.id, comp::MATERIAL).opt_str("texture") {
+        // Each texture the renderer loaded for it: its schemas say (#1852)
+        let textures = world.asset_names(info.id, flint_core::project::AssetKind::Textures);
+        for texture in textures {
             if !out.iter().any(|(k, n)| *k == "texture" && n == texture) {
                 out.push(("texture", texture.to_string()));
             }

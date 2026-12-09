@@ -8,7 +8,7 @@
 //! whose spec can't live keeps its model and takes the plain path, as a still
 //! tree, with a warning saying why.
 //!
-//! The mesh goes up through the same `load_skinned_model` a skinned GLB does,
+//! The mesh goes up through the same `load_feature_model` a skinned GLB does,
 //! and each prop's bones through the rig package's render half (its
 //! `RigFeature`, this crate's `[with.rig]` part, #1744), so each one has its
 //! own bone buffer. The buffer is the prop's skeleton instance: a pose reaches

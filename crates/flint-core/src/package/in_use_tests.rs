@@ -375,3 +375,23 @@ components = [\"toy_spin\"]
         "a game's package is tier game"
     );
 }
+
+/// A `[packages]` requirement is held to the package's version on disk
+/// (#2116), naming the line, both numbers and the package's manifest.
+#[test]
+fn a_requirement_the_version_on_disk_misses_is_named_by_its_line() {
+    assert_eq!(
+        problems("[packages]\nmusic = \"^0.9\"\nliving = \"*\"\n"),
+        [
+            "packages.music: `music = \"^0.9\"` asks for a version the engine doesn't have: \
+          `music` is 0.1.0 (packages/music/package.toml) (write `music = \"^0.1\"` (the \
+          version on disk) or `music = \"*\"`)"
+        ]
+    );
+    // One a line, and a met one says nothing
+    assert_eq!(
+        problems("[packages]\nmusic = \">=0.2\"\nliving = \"=0.0.9\"\nprocgen = \"~0.1\"\n").len(),
+        2
+    );
+    assert!(in_use("[packages]\nmusic = \"^0.1\"\nliving = \"0.1.0\"\n").is_ok());
+}

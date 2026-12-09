@@ -29,6 +29,7 @@
 //! | [`fresh_only`](RenderFeature::fresh_only) | what of its share a replay draws fresh, a note each (#1882) | a captured frame |
 //! | [`capture_input`](RenderFeature::capture_input) / [`restore_input`](RenderFeature::restore_input) | its input as a section of a capture (#1737), and its files under `replay/<name>/` ([`InputFiles`], #1738) | a frame a host keeps, a replay |
 //! | [`knobs`](RenderFeature::knobs) / [`knob_mut`](RenderFeature::knob_mut) | its F4 rows, as descriptors | the render panel |
+//! | [`models`](RenderFeature::models) / [`models_mut`](RenderFeature::models_mut) | the models it holds and draws itself ([`FeatureModels`], #1843) | the model loader; the walk, the description, the memory count |
 //!
 //! **Every method is required.** None has a default body, so a feature that
 //! doesn't draw at a place still says so, as ADR 0118's selectors still say
@@ -53,6 +54,7 @@
 
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
+pub use flint_import::{ImportResult, ImportedMaterial};
 use std::any::{Any, TypeId};
 use std::sync::Arc;
 
@@ -252,6 +254,88 @@ pub trait RenderFeature: Any + Send {
 
     /// One of its knobs to read or write, by [`Knob::key`].
     fn knob_mut(&mut self, key: &str) -> Option<KnobMut<'_>>;
+
+    /// The models it holds and draws itself, ones the core's static meshes
+    /// can't draw (#1843: rig's skinned models). Read once, when the set is
+    /// made; `None`, the model loader never offers it one.
+    fn models(&self) -> Option<&dyn FeatureModels>;
+
+    /// [`models`](Self::models), to load into and let go of.
+    fn models_mut(&mut self) -> Option<&mut dyn FeatureModels>;
+}
+
+/// A model-load point on the seam (#1843): the models a render feature
+/// holds, by asset name, beside the core's [`MeshCache`](crate::MeshCache).
+/// The model loader offers a feature each imported model the core's static
+/// meshes can't draw (one with skinned meshes: `ImportResult::skeletons`
+/// and a mesh with joints), through
+/// [`SceneRenderer::load_feature_model`](crate::SceneRenderer::load_feature_model),
+/// before it uploads the model's static meshes too; the walk then leaves an
+/// entity of a model a feature holds to it, and
+/// [`SceneRenderer::has_model`](crate::SceneRenderer::has_model) (late
+/// models, physics' colliders, procgen) counts it loaded. With no feature to
+/// take it, the model isn't loaded and is said once.
+pub trait FeatureModels {
+    /// Upload `name`'s meshes if they are this feature's to draw. `false`:
+    /// it took nothing (the next feature is asked).
+    fn load_model(&mut self, cx: &ModelCx<'_>, name: &str, import: &ImportResult) -> bool;
+
+    /// Let go of `name`'s model; whether it held one.
+    fn unload_model(&mut self, name: &str) -> bool;
+
+    /// Whether it holds a model by `name`.
+    fn holds_model(&self, name: &str) -> bool;
+
+    /// Every model it holds, by name.
+    fn model_names(&self) -> Vec<String>;
+
+    /// Let go of every model (`SceneRenderer::clear_model_data`).
+    fn clear_models(&mut self);
+
+    /// Each of its meshes for a frame's description (#1084): the vertex
+    /// buffer's address (`Arc::as_ptr` of [`MeshRef::vertex`]), the asset's
+    /// name, the mesh's index among the asset's and its material's name.
+    fn name_meshes(&self, name: &mut dyn FnMut(usize, &str, usize, &str));
+
+    /// The GPU buffers its models hold, bytes, each counted once
+    /// (`SceneRenderer::gpu_memory`'s mesh buffers, #1091).
+    fn model_bytes(&self) -> u64;
+}
+
+/// What [`FeatureModels::load_model`] uploads with.
+pub struct ModelCx<'a> {
+    pub device: &'a wgpu::Device,
+    pub layouts: FeatureLayouts<'a>,
+    /// The import's materials, their textures named as the core uploaded
+    /// them (`<asset>::<texture>`, `#linear` for a data map's copy).
+    pub(crate) materials: &'a [ImportedMaterial],
+    /// What a mesh with no material draws with.
+    pub(crate) fallback_color: [f32; 4],
+}
+
+impl ModelCx<'_> {
+    /// Mesh `index`'s material (`ImportedMesh::material_index`), as the core
+    /// reads a model's: the import's, its textures the core's, else the
+    /// fallback (a plain, opaque material in the core's colour for a model
+    /// of this kind).
+    pub fn material(&self, index: Option<usize>) -> ImportedMaterial {
+        index
+            .and_then(|i| self.materials.get(i))
+            .cloned()
+            .unwrap_or_else(|| crate::gpu_mesh::fallback_material(self.fallback_color))
+    }
+
+    /// A vertex or index buffer of `contents` that nothing writes, kept on
+    /// the device by its bytes while `pipeline_cache` is on (#961), as the
+    /// core's imported meshes are.
+    pub fn geometry_buffer(
+        &self,
+        label: &str,
+        contents: &[u8],
+        usage: wgpu::BufferUsages,
+    ) -> Arc<crate::gpu_counts::CountedBuffer> {
+        crate::gpu_mesh::geometry_buffer(self.device, label, contents, usage)
+    }
 }
 
 /// What makes a feature: the shape a package registers (never an instance,

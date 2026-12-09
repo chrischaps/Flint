@@ -1,5 +1,7 @@
-# Selection outline bench (#602): one of each kind of thing a person picks
-# in `flint edit`, laid out so each can be selected and its outline judged.
+# Selection outline bench (#602), the sprite package's: the kernel's bench
+# (tests/fixtures/scenes/selection_outline.scene.toml, #1853) with the two
+# things it can't hold, a skinned YBot (the rig's) and a billboard wisp (the
+# sprite's), where they stand. Every other entity is the kernel's, as there.
 #
 #   static mesh ........ barrel           (glTF, one primitive)
 #   multi-primitive .... lantern          (glTF, several primitives)
@@ -11,10 +13,10 @@
 #   mesh-less parent ... cart             (children: cart_bed, cart_wheel_l, cart_wheel_r)
 #   occluded ........... crate            (half behind the glass and the barrel)
 #
-#   cargo run --bin flint -- render tests/fixtures/scenes/selection_outline.scene.toml --no-grid --select cart -o cart.png
+#   cargo run --bin flint -- render packages/sprite/goldens/scenes/selection_outline.scene.toml --no-grid --select wisp -o wisp.png
 #
-# The goldens in crates/flint-cli/tests/golden/selection.goldens.toml pin the
-# outline on several of these.
+# The goldens in ../sprite-with-rig.goldens.toml pin the outline on the
+# YBot and the wisp.
 
 [scene]
 name = "Selection Outline"

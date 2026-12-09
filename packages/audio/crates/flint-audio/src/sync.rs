@@ -3,13 +3,18 @@
 //! Follows the same pattern as PhysicsSync: discovers entities with audio components,
 //! starts their sounds, and steers placed ones to the listener each frame.
 //! Also propagates per-frame pitch/volume changes from ECS to Kira sound handles.
+//! A source with a `send` plays a second voice on that bus (#2102), as a
+//! script's sound does (#2077): paused, stopped and pitched with it, and
+//! steered each frame by [`AudioSync::steer_sends`].
 
 use crate::clock::{Observation, PlayClock};
 use crate::engine::account::{Asker, Playing};
+use crate::engine::Reading;
 use crate::engine::{
-    amplitude_to_db, AudioEngine, Bus, SoundHandle, SpatialTrack, DEFAULT_ROLLOFF, FRAME_TWEEN,
-    MIN_FADE,
+    amplitude_to_db, AudioEngine, Bus, SendTo, Sent, SoundHandle, SpatialTrack, DEFAULT_ROLLOFF,
+    FRAME_TWEEN, MIN_FADE,
 };
+use crate::level::Level;
 use crate::pan::{volume_and_pan, Ears, Falloff};
 use crate::remote::protocol::state;
 use flint_core::components as comp;
@@ -50,6 +55,10 @@ struct SpatialEntry {
     motion: crate::doppler::Motion,
     /// The Doppler shift its rate was last sent with: 1 is none
     shift: f64,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
+    /// Its send's voice (#2102)
+    send: Option<Sent>,
 }
 
 /// Non-spatial entry: sound handles + cached parameters
@@ -66,6 +75,31 @@ struct NonSpatialEntry {
     clock: PlayClock,
     /// Its bus, and when a one-shot will have played out (#1218)
     sounding: Sounding,
+    /// How loud the mixer heard it over the last frame (#2101)
+    level: Level,
+    /// Its send's voice (#2102)
+    send: Option<Sent>,
+}
+
+/// Every voice an entry plays: its own, then its send's. What is done to
+/// the sound (pause, resume, stop, a new rate) is done to both; its volume
+/// and pan are the sound's alone.
+fn voices<'a>(
+    handles: &'a mut [SoundHandle],
+    send: &'a mut Option<Sent>,
+) -> impl Iterator<Item = &'a mut SoundHandle> {
+    handles
+        .iter_mut()
+        .chain(send.iter_mut().map(|s| &mut s.handle))
+}
+
+/// The send `audio_source.send` names, `None` for none or a name that is no
+/// bus (reported once by the view, played unsent as a script's is).
+fn read_send(source: &flint_ecs::ComponentView<'_>, engine: &AudioEngine) -> Option<SendTo> {
+    let names: Vec<&str> = engine.buses().names().collect();
+    let bus = engine.bus(source.opt_choice("send", &names)?)?;
+    let volume = source.f64("send_volume", 1.0).max(0.0);
+    (volume > 0.0).then_some(SendTo { bus, volume })
 }
 
 /// What a source needs to say whether it is sounding on its bus (#1218):
@@ -187,12 +221,12 @@ impl AudioSync {
             ..Default::default()
         };
         for entry in self.spatial_map.values_mut() {
-            for handle in &mut entry.handles {
+            for handle in voices(&mut entry.handles, &mut entry.send) {
                 handle.stop(stop_tween);
             }
         }
         for entry in self.non_spatial_map.values_mut() {
-            for handle in &mut entry.handles {
+            for handle in voices(&mut entry.handles, &mut entry.send) {
                 handle.stop(stop_tween);
             }
         }
@@ -242,6 +276,7 @@ impl AudioSync {
             let name = source.choice("bus", &names, "sfx");
             engine.bus(name).unwrap_or(Bus::SFX)
         };
+        let send = read_send(&source, engine);
         let no_bus = source
             .raw("bus")
             .and_then(|v| v.as_str())
@@ -322,6 +357,8 @@ impl AudioSync {
                 doppler,
                 motion: Default::default(),
                 shift: 1.0,
+                level: Level::SILENCE,
+                send: None,
             };
             if self.old_mix {
                 match engine.create_spatial_track_with(
@@ -337,12 +374,19 @@ impl AudioSync {
                             {
                                 Ok(mut handle) => {
                                     handle.watch();
+                                    handle.meter();
                                     entry.handles.push(handle);
                                 }
                                 Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
                             }
                         }
                         entry.track = Some(track);
+                        if !entry.handles.is_empty() {
+                            let there = volume * engine.send_falloff(position, &falloff);
+                            entry.send = send.and_then(|to| {
+                                engine.start_send(file, there, pitch, looping, bus, to)
+                            });
+                        }
                     }
                     Err(e) => {
                         tracing::warn!("Failed to create spatial track: {:?}", e);
@@ -356,8 +400,13 @@ impl AudioSync {
                 match engine.start_panned(file, amplitude as f64, pan, pitch, looping, bus) {
                     Ok(mut handle) => {
                         handle.watch();
+                        handle.meter();
                         entry.handles.push(handle);
                         entry.sent = (amplitude, pan);
+                        // Heard from everywhere, at half the falloff's dB
+                        let there = volume * engine.send_falloff(position, &falloff);
+                        entry.send = send
+                            .and_then(|to| engine.start_send(file, there, pitch, looping, bus, to));
                     }
                     Err(e) => tracing::warn!("Failed to play '{}': {:?}", file, e),
                 }
@@ -366,11 +415,16 @@ impl AudioSync {
         } else {
             // Non-spatial: play directly on the main track
             let mut handles = Vec::new();
+            let mut sent = None;
             if autoplay && engine.has_sound(file) {
                 match engine.start_panned(file, volume, 0.0, pitch, looping, bus) {
                     Ok(mut handle) => {
                         handle.watch();
+                        handle.meter();
                         handles.push(handle);
+                        sent = send.and_then(|to| {
+                            engine.start_send(file, volume, pitch, looping, bus, to)
+                        });
                     }
                     Err(e) => {
                         tracing::warn!("Failed to play non-spatial '{}': {:?}", file, e)
@@ -388,6 +442,8 @@ impl AudioSync {
                     culled: false,
                     clock,
                     sounding,
+                    level: Level::SILENCE,
+                    send: sent,
                 },
             );
         }
@@ -434,16 +490,18 @@ impl AudioSync {
             duration: fade,
             ..Default::default()
         };
-        let (handles, culled) = if let Some(e) = self.spatial_map.get_mut(&entity) {
-            (&mut e.handles, &mut e.culled)
+        let (handles, send, culled) = if let Some(e) = self.spatial_map.get_mut(&entity) {
+            (&mut e.handles, &mut e.send, &mut e.culled)
         } else if let Some(e) = self.non_spatial_map.get_mut(&entity) {
-            (&mut e.handles, &mut e.culled)
+            (&mut e.handles, &mut e.send, &mut e.culled)
         } else {
             return;
         };
-        for mut handle in handles.drain(..) {
+        for handle in voices(handles, send) {
             handle.stop(tween);
         }
+        handles.clear();
+        *send = None;
         *culled = false;
     }
 
@@ -485,8 +543,9 @@ impl AudioSync {
             if (shift - entry.shift).abs() < SHIFT_STEP {
                 continue;
             }
-            for handle in &mut entry.handles {
-                handle.set_playback_rate(kira::PlaybackRate(entry.last_pitch * shift), FRAME_TWEEN);
+            let rate = kira::PlaybackRate(entry.last_pitch * shift);
+            for handle in voices(&mut entry.handles, &mut entry.send) {
+                handle.set_playback_rate(rate, FRAME_TWEEN);
             }
             entry.shift = shift;
         }
@@ -525,6 +584,29 @@ impl AudioSync {
         }
     }
 
+    /// Steer each source's send to what it should play at now (#2102): its
+    /// volume, a placed one's falloff at half the decibels, under the buses
+    /// its sound goes through and its send doesn't, as a script's send is
+    /// steered ([`AudioEngine::steer_sends`]). A culled source's send is
+    /// paused with it. Call once a frame, after
+    /// [`pan_sources`](Self::pan_sources).
+    pub fn steer_sends(&mut self, engine: &AudioEngine) {
+        let now = engine.now();
+        for e in self.spatial_map.values_mut() {
+            let Some(send) = e.send.as_mut().filter(|_| !e.culled) else {
+                continue;
+            };
+            let off = engine.send_falloff(e.position, &e.falloff);
+            engine.steer_send(send, e.last_volume * off, e.sounding.bus, now);
+        }
+        for e in self.non_spatial_map.values_mut() {
+            let Some(send) = e.send.as_mut().filter(|_| !e.culled) else {
+                continue;
+            };
+            engine.steer_send(send, e.last_volume, e.sounding.bus, now);
+        }
+    }
+
     /// Pause looping sources nobody can hear, and resume them when someone
     /// can (#138): a spatial loop past its `max_distance` from `listener`,
     /// and any loop at volume 0 (Float starts its songs, weather beds and
@@ -546,7 +628,7 @@ impl AudioSync {
                 listener.is_some_and(|l| (l - entry.position).length() > entry.falloff.max * reach);
             let cull = !self.old_mix && (far || entry.last_volume <= SILENT_VOLUME);
             if cull != entry.culled {
-                for handle in &mut entry.handles {
+                for handle in voices(&mut entry.handles, &mut entry.send) {
                     if cull {
                         handle.pause(CULL_TWEEN);
                     } else {
@@ -562,7 +644,7 @@ impl AudioSync {
             }
             let cull = !self.old_mix && entry.last_volume <= SILENT_VOLUME;
             if cull != entry.culled {
-                for handle in &mut entry.handles {
+                for handle in voices(&mut entry.handles, &mut entry.send) {
                     if cull {
                         handle.pause(CULL_TWEEN);
                     } else {
@@ -584,6 +666,8 @@ impl AudioSync {
             if remote || entry.track.is_some() {
                 counts.voices += entry.handles.len();
             }
+            // A send is a voice on a bus, which the engine doesn't hold
+            counts.voices += usize::from(entry.send.is_some());
             if remote {
                 counts.tracks += usize::from(entry.track.is_some());
             }
@@ -595,6 +679,7 @@ impl AudioSync {
             if remote {
                 counts.voices += entry.handles.len();
             }
+            counts.voices += usize::from(entry.send.is_some());
             if entry.culled {
                 counts.paused_voices += entry.handles.len();
             }
@@ -628,16 +713,16 @@ impl AudioSync {
             let vol_changed = entry.track.is_some() && (volume - entry.last_volume).abs() > 0.001;
             let pitch_changed = (pitch - entry.last_pitch).abs() > 0.001;
 
-            if vol_changed || pitch_changed {
+            if vol_changed {
                 for handle in &mut entry.handles {
-                    if vol_changed {
-                        handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
-                    }
-                    if pitch_changed {
-                        // Heard times its Doppler shift (#2075)
-                        let rate = pitch * entry.shift;
-                        handle.set_playback_rate(kira::PlaybackRate(rate), PARAM_TWEEN);
-                    }
+                    handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
+                }
+            }
+            if pitch_changed {
+                // Heard times its Doppler shift (#2075)
+                let rate = kira::PlaybackRate(pitch * entry.shift);
+                for handle in voices(&mut entry.handles, &mut entry.send) {
+                    handle.set_playback_rate(rate, PARAM_TWEEN);
                 }
             }
             entry.last_volume = volume;
@@ -652,11 +737,13 @@ impl AudioSync {
             let pitch_changed = (pitch - entry.last_pitch).abs() > 0.001;
 
             if vol_changed || pitch_changed {
-                for handle in &mut entry.handles {
-                    if vol_changed {
+                if vol_changed {
+                    for handle in &mut entry.handles {
                         handle.set_volume(amplitude_to_db(volume), PARAM_TWEEN);
                     }
-                    if pitch_changed {
+                }
+                if pitch_changed {
+                    for handle in voices(&mut entry.handles, &mut entry.send) {
                         handle.set_playback_rate(kira::PlaybackRate(pitch), PARAM_TWEEN);
                     }
                 }
@@ -709,6 +796,105 @@ impl AudioSync {
                 self.positions.insert(id, p);
             }
         }
+    }
+
+    /// Once a frame, after [`AudioEngine::update_levels`]: take what the
+    /// mixer measured of each source's sound since the last call (#2101);
+    /// a source that isn't sounding (culled, stopped, played out) is
+    /// silence.
+    pub fn update_levels(&mut self, now: Instant) {
+        let entries = self
+            .spatial_map
+            .values_mut()
+            .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled))
+            .chain(
+                self.non_spatial_map
+                    .values_mut()
+                    .map(|e| (&e.handles, &mut e.level, e.sounding, e.culled)),
+            );
+        for (handles, level, sounding, culled) in entries {
+            let taken = handles.first().and_then(|h| h.take_level());
+            if !sounding.now(handles, culled, now) {
+                *level = Level::SILENCE;
+            } else if let Some(l) = taken {
+                *level = l;
+            }
+        }
+    }
+
+    /// The entities whose `audio_source` has a sound started (#2101), in id
+    /// order.
+    pub fn started(&self) -> Vec<EntityId> {
+        let mut ids: Vec<EntityId> = self
+            .spatial_map
+            .iter()
+            .filter(|(_, e)| !e.handles.is_empty())
+            .map(|(id, _)| *id)
+            .chain(
+                self.non_spatial_map
+                    .iter()
+                    .filter(|(_, e)| !e.handles.is_empty())
+                    .map(|(id, _)| *id),
+            )
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// What a script reads back of `entity`'s `audio_source` (#2101), as of
+    /// the last [`update_levels`](Self::update_levels) and
+    /// [`sample_positions`](Self::sample_positions): the mixer's level of
+    /// its sound, its level at the source, its volume and pitch as set, the
+    /// rate it is heard at (its Doppler shift in it) and where it is. `None`
+    /// for an entity with no sound started.
+    pub fn reading(&self, entity: EntityId, engine: &AudioEngine) -> Option<Reading> {
+        let now = engine.now();
+        let (file, handles, level, volume, pitch, shift, looping, sounding, culled) = match (
+            self.spatial_map.get(&entity),
+            self.non_spatial_map.get(&entity),
+        ) {
+            (Some(e), _) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                e.shift,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, Some(e)) => (
+                &e.file,
+                &e.handles,
+                e.level,
+                e.last_volume,
+                e.last_pitch,
+                1.0,
+                e.looping,
+                e.sounding,
+                e.culled,
+            ),
+            (None, None) => return None,
+        };
+        if handles.is_empty() {
+            return None;
+        }
+        let heard_pitch = pitch * shift;
+        let position = self.position(entity);
+        let source = if sounding.now(handles, culled, now) {
+            engine.source_level(file, position, heard_pitch, looping, volume)
+        } else {
+            Level::SILENCE
+        };
+        Some(Reading {
+            level,
+            source,
+            volume,
+            pitch,
+            heard_pitch,
+            position,
+        })
     }
 
     /// Seconds into the sound `entity`'s `audio_source` is playing (wrapped,

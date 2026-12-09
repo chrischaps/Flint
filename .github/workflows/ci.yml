@@ -482,6 +482,14 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-cli --test schema_cli
 
+      # A terrain made from its recipe (#1697) drawn as its baked maps draw,
+      # and `flint check` holding the two together. Here for the same reason
+      # as the two steps above. Before #1840 no CI job ran it, and its check
+      # was red on main from #1804 (a broken recipe said twice), unseen
+      - name: cargo test -p flint-cli --test terrain_spec_cli
+        if: success() || failure()
+        run: cargo test -p flint-cli --test terrain_spec_cli
+
       # The kernel's goldens on a build with no package (#1745): every case
       # of crates/flint-cli/tests/golden/stylize.goldens.toml, and every
       # package's list skipped, saying so. The render_goldens step above ran

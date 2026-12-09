@@ -549,6 +549,82 @@ fn a_render_features_draws_are_timed_counted_in_the_overdraw_and_named_by_their_
 }
 
 #[test]
+fn a_render_features_band_place_is_counted_in_the_overdraw() {
+    // #1851: three 2D sprites stacked like cards, a layer each, so each is
+    // a batch of the sprite package's band place, `Scene(Sprites(10))`.
+    // Until #1665 the batches were the core's and drew in the overdraw view
+    // through `sprite2d`'s twin; from #1665 to #1817 the place was skipped
+    // there, and the view of a 2D scene was empty.
+    let dir = tmp("band_place");
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    for (file, colour) in [
+        ("sky.png", [60, 140, 230, 255]),
+        ("tile.png", [230, 120, 60, 255]),
+    ] {
+        image::RgbaImage::from_pixel(16, 16, image::Rgba(colour))
+            .save(dir.join("textures").join(file))
+            .unwrap();
+    }
+    let card = |name: &str, x: f32, size: f32, texture: &str, layer: i32| {
+        format!(
+            "[entities.{name}.transform]\nposition = [{x}, 0, 0]\n\n\
+             [entities.{name}.sprite]\nmode = \"sprite2d\"\ntexture = \"{texture}\"\n\
+             width = {size}\nheight = {size}\nlayer = {layer}\n\n"
+        )
+    };
+    let scene = format!(
+        "[scene]\nname = \"Three cards\"\n\n[camera]\nprojection = \"orthographic\"\n\
+         ortho_height = 10.0\nposition = [0, 0, 50]\ntarget = [0, 0, 0]\n\n{}{}{}",
+        card("back", -1.0, 8.0, "sky.png", 0),
+        card("middle", 0.0, 6.0, "tile.png", 1),
+        card("front", 1.0, 4.0, "sky.png", 2),
+    );
+    let path = dir.join("cards.scene.toml");
+    std::fs::write(&path, scene).unwrap();
+    let cap = dir.join("cards.flintframe");
+    if !capture_in(Some(&dir), &path, &cap, &schemas()) {
+        return;
+    }
+    let draws = pass_named(&manifest(&cap), "Scene")["draws"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let batches: Vec<&Value> = draws
+        .iter()
+        .filter(|d| d["kind"] == "Sprite batch")
+        .collect();
+    assert_eq!(batches.len(), 3, "a batch a layer: {draws:#?}");
+    assert_eq!(batches.len(), draws.len(), "nothing else drawn: {draws:#?}");
+
+    // Each batch steps the count up by one where it covers the last: the
+    // back card alone is one layer, the middle on it two, the front three
+    let mut shaded = Vec::new();
+    for n in 1..=3 {
+        let r = replay(
+            &cap,
+            &dir.join(format!("first_{n}.flintframe")),
+            &["--overdraw", "--draws", &n.to_string()],
+        );
+        let o = &r["overdraw"];
+        assert_eq!(o["max"], n, "{n} batches: {o:#}");
+        shaded.push(64 * 36 - o["empty"].as_u64().unwrap());
+    }
+    // The back card is the largest, and the others lie inside it
+    assert!(shaded[0] > 0, "the back card shades: {shaded:?}");
+    assert_eq!(shaded[0], shaded[1], "{shaded:?}");
+    assert_eq!(shaded[1], shaded[2], "{shaded:?}");
+
+    // The whole frame: replayed byte for byte, the batches counted
+    let r = replay(&cap, &dir.join("all.flintframe"), &["--overdraw"]);
+    assert_eq!(r["identical"], true, "{r:#}");
+    assert_eq!(r["overdraw"]["max"], 3, "{:#}", r["overdraw"]);
+    assert_eq!(
+        64 * 36 - r["overdraw"]["empty"].as_u64().unwrap(),
+        shaded[2]
+    );
+}
+
+#[test]
 fn more_draws_than_one_query_set_holds_are_timed_a_batch_a_frame() {
     // 2,100 boxes in a row before the camera: past the 2,048 draws one
     // query set times, so the replay times them over two frames

@@ -49,10 +49,7 @@ static PLACES: [PlaceAt; 1] = [PlaceAt {
 
 /// The components whose entities it draws: a sprite (and the text on it),
 /// and text alone.
-static COMPONENTS: [&str; 2] = [
-    flint_core::components::SPRITE,
-    flint_core::components::UI_TEXT,
-];
+static COMPONENTS: [&str; 2] = [crate::components::SPRITE, crate::components::UI_TEXT];
 
 /// One 2D instance collected in the walk: its texture's name and layer,
 /// which the batches sort by.
@@ -287,7 +284,7 @@ impl RenderFeature for SpriteFeature {
     ) -> bool {
         self.walking(cx.walk);
         let world_pos = [matrix[3][0], matrix[3][1], matrix[3][2]];
-        let sprite = world.view(id, flint_core::components::SPRITE);
+        let sprite = world.view(id, crate::components::SPRITE);
         if sprite.exists() {
             let turn = extract::Turn::of(&matrix);
             extract::sprite_entity(cx, world, id, &sprite, world_pos, turn, &mut self.collected);
@@ -458,6 +455,14 @@ impl RenderFeature for SpriteFeature {
     }
 
     fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
+        None
+    }
+
+    fn models(&self) -> Option<&dyn flint_render::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn flint_render::feature::FeatureModels> {
         None
     }
 }

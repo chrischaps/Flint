@@ -441,6 +441,10 @@ A terrain that sets none of these draws through the shader it always did, byte f
 
 A layer's surface is read when the scene loads. A script's `set_field` on `roughness` at run time moves the layers that take the terrain's, but `layerN_*` changes wait for the next load.
 
+To tune them by eye, open the recipe in the terrain editor (`flint edit x.terrain.toml`). Each row of its **Texture Layers** panel has the layer's colour and normal map paths (each with a browse button, which writes the picked file as a path from the recipe's folder), a **Roughness** slider and a **Triplanar** box. A layer with no roughness of its own shows the terrain's, dimmed and marked *terrain's*; dragging it gives the layer its own, and **Unset** hands it back. A roughness or a triplanar box draws on the next frame: it is written into the material in place, with no bake and no file read, so you can drag the ice from 0.4 to 0.15 and watch the sheen come up. A path is read again once you stop typing. Save writes only what you changed into the recipe as it lies on disk, so setting the ice to 0.15 adds `roughness = 0.15` under `[textures.layers.layer1]` and leaves every comment, blank line and other key where it was.
+
+The editor draws its heights quantized as a scene's terrain from the recipe has them, so its still (`flint edit x.terrain.toml --render out.png`, which takes `flint render`'s camera flags) is pixel for pixel `flint render`'s of a scene holding the recipe and nothing else, from the same camera.
+
 ## Component Schema
 
 A field left out is its recipe's when the terrain names one, and the default below otherwise. The schema writes no defaults into the component (since Flint#1697), so the scene file says only what it chose.

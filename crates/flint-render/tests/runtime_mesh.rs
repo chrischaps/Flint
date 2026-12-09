@@ -2422,7 +2422,7 @@ fn unlit_draws_its_colour_whatever_the_light() {
 #[test]
 fn every_instance_of_a_skinned_model_stays_skinned() {
     let gpu = gpu_or_skip!();
-    let mut renderer = gpu.renderer();
+    let mut renderer = gpu.skinned_renderer();
     let mut world = FlintWorld::new();
     let ids: Vec<_> = (0..3)
         .map(|i| {
@@ -2653,10 +2653,12 @@ fn a_skinned_model_still_draws_after_a_reload() {
     );
 }
 
-/// GPU skinning is the rig package's (#1744): a renderer with no render
-/// feature (a build without the rig) loads a skinned GLB and draws none of
-/// it, makes no skinned pipeline, and the frame's other draws are what they
-/// were; the same renderer with the rig's feature draws it skinned.
+/// GPU skinning is the rig package's (#1744), and so are skinned models
+/// (#1843): a renderer with no render feature to take one (a build without
+/// the rig) loads nothing of a skinned GLB, reads its file once however
+/// many entities name it, and draws nothing; the same scene with the rig's
+/// feature loads it into the feature, which draws it skinned, and its
+/// static meshes into the core's cache, as before.
 #[test]
 fn without_the_rig_feature_a_skinned_model_draws_nothing() {
     let gpu = gpu_or_skip!();
@@ -2667,12 +2669,18 @@ fn without_the_rig_feature_a_skinned_model_draws_nothing() {
     let config = flint_render::model_loader::ModelLoadConfig::from_scene_path(demo);
     let camera = Camera::default();
     let mut draws = Vec::new();
-    for mut renderer in [gpu.renderer(), gpu.skinned_renderer()] {
+    for (mut renderer, rig) in [(gpu.renderer(), false), (gpu.skinned_renderer(), true)] {
         let mut world = FlintWorld::new();
-        let id = world.spawn("ybot").unwrap();
-        let mut model = toml::Table::new();
-        model.insert("asset".into(), "YBotWithIdle".into());
-        world.set_component(id, "model", model.into()).unwrap();
+        let ids: Vec<_> = ["ybot", "ybot_2"]
+            .iter()
+            .map(|name| {
+                let id = world.spawn(*name).unwrap();
+                let mut model = toml::Table::new();
+                model.insert("asset".into(), "YBotWithIdle".into());
+                world.set_component(id, "model", model.into()).unwrap();
+                id
+            })
+            .collect();
         let loaded = flint_render::model_loader::load_models_from_world(
             &mut world,
             &mut renderer,
@@ -2680,17 +2688,55 @@ fn without_the_rig_feature_a_skinned_model_draws_nothing() {
             gpu.queue,
             &config,
         );
-        assert!(
-            loaded.skinned_entities.contains_key(&id),
-            "it loads skinned either way"
-        );
+        for id in &ids {
+            assert_eq!(
+                loaded.skinned_entities.contains_key(id),
+                rig,
+                "skinned only where a feature took it (rig: {rig})"
+            );
+        }
+        assert_eq!(renderer.has_model("YBotWithIdle"), rig);
+        assert_eq!(renderer.feature_holds_model("YBotWithIdle"), rig);
+        assert_eq!(renderer.mesh_cache().contains("YBotWithIdle"), rig);
+        assert_eq!(renderer.model_unheld("YBotWithIdle"), !rig);
+        assert_eq!(loaded.models.len(), if rig { 2 } else { 0 });
+        renderer.describe_next_frame();
         gpu.frame(&mut renderer, &world, &camera);
+        let described = renderer
+            .describe_frame(Some(&world), &flint_render::FrameHost::default())
+            .expect("the frame was described");
         let stats = renderer.collect_stats();
         draws.push((
             stats.skinned_draws,
             stats.draw_calls,
             renderer.feature_names().count(),
         ));
+        if rig {
+            // The description names the feature's meshes as the core's
+            let named = described
+                .all_passes()
+                .into_iter()
+                .flat_map(|p| p.draws.iter())
+                .filter(|d| d.kind == "Opaque skinned" || d.kind == "Blended skinned")
+                .filter(|d| {
+                    d.mesh
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with("YBotWithIdle#"))
+                })
+                .count();
+            assert!(named > 0, "the skinned draws name their meshes");
+            // The memory count holds the feature's buffers beside the cache's
+            let m = renderer.gpu_memory();
+            assert!(
+                m.mesh_buffers > renderer.mesh_cache().buffer_bytes(),
+                "the feature's skinned meshes are counted: {m:?}"
+            );
+        }
+        // Removing it lets go of the feature's model and the static meshes
+        if rig {
+            assert!(renderer.remove_mesh("YBotWithIdle"));
+            assert!(!renderer.has_model("YBotWithIdle"));
+        }
     }
     let (kernel, rig) = (draws[0], draws[1]);
     assert_eq!(kernel, (0, 0, 0), "the kernel draws no skinned mesh");

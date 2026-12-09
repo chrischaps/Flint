@@ -35,7 +35,7 @@ use winit::window::Window;
 pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
     let spec_path = PathBuf::from(&args.spec);
 
-    let mut spec = if flint_core::vfs::exists(&spec_path) {
+    let spec = if flint_core::vfs::exists(&spec_path) {
         TerrainSpec::from_file(&spec_path).map_err(|e| {
             anyhow::anyhow!("failed to load spec from {}: {}", spec_path.display(), e)
         })?
@@ -52,6 +52,10 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
         tracing::info!("Created new terrain spec: {}", spec_path.display());
         spec
     };
+    // As the file holds it, so a save writes what changed since (#1855):
+    // a `--seed` among it
+    let saved_spec = spec.clone();
+    let mut spec = spec;
 
     if let Some(seed_val) = args.seed {
         spec.seed.mode = SeedMode::Fixed;
@@ -67,8 +71,10 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
     let spec_issues = spec_issues(&spec_path);
     Ok(TerrainEditApp {
         spec,
+        saved_spec,
         spec_path,
         spec_issues,
+        material_dirty: false,
 
         // Edit mode
         edit_mode: EditMode::Generate,
@@ -128,7 +134,14 @@ enum EditMode {
 
 pub struct TerrainEditApp {
     spec: TerrainSpec,
+    /// The spec as the file held it at the load, the last save or reload:
+    /// a save writes only what differs from it (#1855, `save::patched`).
+    saved_spec: TerrainSpec,
     spec_path: PathBuf,
+    /// A layer's colour or normal map path changed (#1855): the material
+    /// is read again once the typing stops (`debounce_ms`), the chunks
+    /// and the bake kept.
+    material_dirty: bool,
 
     // Edit mode
     edit_mode: EditMode,
@@ -248,7 +261,9 @@ impl TerrainEditApp {
 
         // The same bake `flint gen x.terrain.toml` runs (#719)
         let maps = crate::bake(&self.spec, self.current_seed);
-        self.heightmap_data = maps.heights;
+        // Quantized as a scene's terrain from this recipe is (#1855,
+        // `png_heights`), so the editor draws the mesh the game draws
+        self.heightmap_data = maps.png_heights();
         self.splat_data = maps.splat;
 
         self.gen_time_ms = start.elapsed().as_secs_f64() * 1000.0;
@@ -277,11 +292,7 @@ impl TerrainEditApp {
             lod_distance: 0.0,
         };
         let terrain = Terrain::generate(&hm, &config);
-        let spec_dir = self
-            .spec_path
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-            .to_path_buf();
+        let spec_dir = self.spec_dir();
         let texture_tile = self.spec.textures.texture_tile;
         let metallic = self.spec.textures.metallic;
         let roughness = self.spec.textures.roughness;
@@ -304,6 +315,55 @@ impl TerrainEditApp {
                 &layer_paths,
                 &self.spec.layer_surfaces(),
                 &spec_dir,
+            );
+        }
+        // The material is the spec's again
+        self.material_dirty = false;
+    }
+
+    /// The folder the spec's paths are from.
+    fn spec_dir(&self) -> PathBuf {
+        self.spec_path
+            .parent()
+            .unwrap_or(std::path::Path::new("."))
+            .to_path_buf()
+    }
+
+    /// The layers' colours and normal maps read again and the material
+    /// made anew (#1855): a layer's file edited. The chunks, the splat map
+    /// and the bake are kept.
+    fn upload_material(&mut self) {
+        self.material_dirty = false;
+        let spec_dir = self.spec_dir();
+        let t = &self.spec.textures;
+        let feature = self.scene_renderer.as_mut().and_then(terrain_of);
+        if let (Some(context), Some(feature)) = (&self.render_context, feature) {
+            feature.reload_material(
+                &context.device,
+                &context.queue,
+                t.texture_tile,
+                t.metallic,
+                t.roughness,
+                &self.spec.layer_paths(),
+                &self.spec.layer_surfaces(),
+                &spec_dir,
+            );
+        }
+    }
+
+    /// The terrain's and the layers' numbers written into the material in
+    /// place (#1855): a roughness, a triplanar box, the PBR sliders. Drawn
+    /// the next frame; nothing read from disk.
+    fn upload_surfaces(&mut self) {
+        let t = &self.spec.textures;
+        let feature = self.scene_renderer.as_mut().and_then(terrain_of);
+        if let (Some(context), Some(feature)) = (&self.render_context, feature) {
+            feature.set_surfaces(
+                &context.queue,
+                t.texture_tile,
+                t.metallic,
+                t.roughness,
+                &self.spec.layer_surfaces(),
             );
         }
     }
@@ -427,6 +487,7 @@ impl TerrainEditApp {
         {
             match TerrainSpec::from_file(&self.spec_path) {
                 Ok(new_spec) => {
+                    self.saved_spec = new_spec.clone();
                     self.spec = new_spec;
                     self.spec_issues = spec_issues(&self.spec_path);
                     self.mark_dirty();
@@ -447,15 +508,27 @@ impl TerrainEditApp {
 
     // ─── Save / Export ───────────────────────────────────────────────────
 
-    fn save_spec(&mut self) {
+    /// The spec written to `path` (#1855): the file at the spec's own path
+    /// as it lies on disk with only what changed since the load (or the
+    /// last save) patched into it, its comments, order and the keys it left
+    /// out kept; a file that isn't there or doesn't parse is written whole.
+    fn write_spec(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.spec.seed.mode = SeedMode::Fixed;
         self.spec.seed.value = self.current_seed;
+        let text = flint_core::vfs::read_to_string(&self.spec_path).unwrap_or_default();
+        let out = super::save::patched(&text, &self.saved_spec, &self.spec)?;
+        std::fs::write(path, out)
+            .map_err(|e| format!("Failed to write '{}': {e}", path.display()))?;
+        self.saved_spec = self.spec.clone();
+        Ok(())
+    }
 
-        match self.spec.save(&self.spec_path) {
+    fn save_spec(&mut self) {
+        match self.write_spec(&self.spec_path.clone()) {
             Ok(()) => {
                 self.watcher_paused_until = Some(Instant::now() + Duration::from_millis(1000));
-                // A save writes only what the spec read, so an unknown key
-                // is gone; a value out of range is still there
+                // A save writes only what the editor changed, so a key
+                // nothing reads is still there, and still named
                 self.spec_issues = spec_issues(&self.spec_path);
                 self.set_status(&format!("Saved {}", self.spec_path.display()));
             }
@@ -480,9 +553,7 @@ impl TerrainEditApp {
         };
 
         if let Some(path) = dialog.save_file() {
-            self.spec.seed.mode = SeedMode::Fixed;
-            self.spec.seed.value = self.current_seed;
-            match self.spec.save(&path) {
+            match self.write_spec(&path) {
                 Ok(()) => {
                     self.spec_path = path.clone();
                     self.spec_issues = spec_issues(&self.spec_path);
@@ -579,6 +650,8 @@ impl TerrainEditApp {
         let mut want_save_as = false;
         let mut want_export = false;
         let mut want_randomize = false;
+        let mut browse = None;
+        let terrain_roughness = spec.textures.roughness;
 
         {
             let ctx = &ui.ctx().clone();
@@ -967,30 +1040,22 @@ impl TerrainEditApp {
                     egui::CollapsingHeader::new("Texture Layers")
                         .default_open(true)
                         .show(ui, |ui| {
-                            dirty |= render_texture_layer_ui(
-                                ui,
-                                "Layer 0 (R)",
-                                &mut spec.textures.layers.layer0,
-                                0,
-                            );
-                            dirty |= render_texture_layer_ui(
-                                ui,
-                                "Layer 1 (G)",
-                                &mut spec.textures.layers.layer1,
-                                1,
-                            );
-                            dirty |= render_texture_layer_ui(
-                                ui,
-                                "Layer 2 (B)",
-                                &mut spec.textures.layers.layer2,
-                                2,
-                            );
-                            dirty |= render_texture_layer_ui(
-                                ui,
-                                "Layer 3 (A)",
-                                &mut spec.textures.layers.layer3,
-                                3,
-                            );
+                            for (i, channel) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                                let row = render_texture_layer_ui(
+                                    ui,
+                                    &format!("Layer {i} ({channel})"),
+                                    layer_mut(&mut spec, i),
+                                    i,
+                                    terrain_roughness,
+                                );
+                                dirty |= row.dirty;
+                                if let Some(file) = row.browse {
+                                    browse = Some((i, file));
+                                }
+                                if i < 3 {
+                                    ui.separator();
+                                }
+                            }
                         });
 
                     // PBR params
@@ -1041,10 +1106,9 @@ impl TerrainEditApp {
 
         // Apply deferred mutations
         if dirty {
-            self.spec = spec;
-            self.current_seed = current_seed;
-            self.mark_dirty();
-        } else if current_seed != self.current_seed {
+            self.take_edit(spec);
+        }
+        if current_seed != self.current_seed {
             self.current_seed = current_seed;
             self.mark_dirty();
         }
@@ -1066,6 +1130,144 @@ impl TerrainEditApp {
         }
         if want_export {
             self.export_maps();
+        }
+        if let Some((layer, file)) = browse {
+            self.browse_layer_file(layer, file);
+        }
+    }
+
+    /// The panel's edit of the spec taken, asking of the GPU only what it
+    /// changed (#1855): a layer's roughness, its triplanar box or a PBR
+    /// slider is written into the material at once, a path is read again
+    /// once the typing stops, and only what the bake reads bakes again.
+    fn take_edit(&mut self, spec: TerrainSpec) -> Change {
+        let change = Change::between(&self.spec, &spec);
+        self.spec = spec;
+        match change {
+            Change::Bake => self.mark_dirty(),
+            Change::Files => {
+                self.material_dirty = true;
+                self.last_change = Instant::now();
+            }
+            Change::Numbers => self.upload_surfaces(),
+            Change::Nothing => {}
+        }
+        change
+    }
+
+    /// A file dialog for layer `layer`'s colour or normal map, from the
+    /// spec's folder; the picked file written as a path from that folder,
+    /// as the recipe's paths are.
+    fn browse_layer_file(&mut self, layer: usize, file: LayerFile) {
+        let dir = self.spec_dir();
+        let picked = flint_viewer::file_dialog::FileDialog::new()
+            .set_title(match file {
+                LayerFile::Colour => "Layer Texture",
+                LayerFile::Normal => "Layer Normal Map",
+            })
+            .add_filter("Image", &["png", "jpg", "jpeg", "ktx2"])
+            .set_directory(&dir)
+            .pick_file();
+        let Some(picked) = picked else {
+            return;
+        };
+        let path = relative_path(&picked, &dir);
+        let mut spec = self.spec.clone();
+        let Some(l) = layer_mut(&mut spec, layer).as_mut() else {
+            return;
+        };
+        match file {
+            LayerFile::Colour => l.path = path.clone(),
+            LayerFile::Normal => l.normal = Some(path.clone()),
+        }
+        self.spec = spec;
+        self.upload_material();
+        self.set_status(&format!("Layer {layer}: {path}"));
+    }
+}
+
+/// Which of a layer's files a browse button asks for (#1855).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayerFile {
+    Colour,
+    Normal,
+}
+
+/// Layer `i`'s table in `spec`.
+fn layer_mut(spec: &mut TerrainSpec, i: usize) -> &mut Option<crate::spec::TextureLayer> {
+    let l = &mut spec.textures.layers;
+    match i {
+        0 => &mut l.layer0,
+        1 => &mut l.layer1,
+        2 => &mut l.layer2,
+        _ => &mut l.layer3,
+    }
+}
+
+/// `file` as a path from `dir`, climbing with `..` as the recipes'
+/// shared textures do, `/` between the parts; `file` as it is when the two
+/// share no root (another drive).
+fn relative_path(file: &std::path::Path, dir: &std::path::Path) -> String {
+    use std::path::Component;
+    let parts = |p: &std::path::Path| {
+        std::path::absolute(p)
+            .unwrap_or_else(|_| p.to_path_buf())
+            .components()
+            .filter(|c| !matches!(c, Component::CurDir))
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    // Windows' names are one whatever their case
+    let alike = |a: &String, b: &String| {
+        if cfg!(windows) {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+    let (f, d) = (parts(file), parts(dir));
+    let common = f.iter().zip(&d).take_while(|(a, b)| alike(a, b)).count();
+    if common == 0 {
+        return file.to_string_lossy().replace('\\', "/");
+    }
+    let up = std::iter::repeat_n("..".to_string(), d.len() - common);
+    up.chain(f[common..].iter().cloned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// What an edit of the spec asks of the GPU (#1855), most first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// Something the bake reads: bake again and upload it all.
+    Bake,
+    /// A layer's colour or normal map path: the material read again.
+    Files,
+    /// Only numbers the material's uniforms hold: written in place.
+    Numbers,
+    Nothing,
+}
+
+impl Change {
+    fn between(old: &TerrainSpec, new: &TerrainSpec) -> Self {
+        let value = |s: &TerrainSpec| toml::Value::try_from(s).ok();
+        let (Some(toml::Value::Table(mut o)), Some(toml::Value::Table(mut n))) =
+            (value(old), value(new))
+        else {
+            return Change::Bake;
+        };
+        // `[textures]` is the material's alone: no bake or chunk reads it
+        let (ot, nt) = (o.remove("textures"), n.remove("textures"));
+        if o != n {
+            Change::Bake
+        } else if old.layer_paths() != new.layer_paths()
+            || old.layer_surfaces().map(|s| s.normal) != new.layer_surfaces().map(|s| s.normal)
+        {
+            Change::Files
+        } else if ot != nt {
+            Change::Numbers
+        } else {
+            Change::Nothing
         }
     }
 }
@@ -1179,6 +1381,13 @@ impl Editor for TerrainEditApp {
         // Debounced regeneration
         if self.should_regenerate() {
             self.regenerate();
+        }
+        // A layer's file, once the typing stops (a bake pending takes it)
+        if self.material_dirty
+            && !self.dirty
+            && self.last_change.elapsed() > Duration::from_millis(self.debounce_ms)
+        {
+            self.upload_material();
         }
 
         // Brush painting (continuous while held)
@@ -1590,32 +1799,306 @@ fn render_brush_params_ui(ui: &mut egui::Ui, params: &mut BrushParams) {
     });
 }
 
+/// What a layer's row did this frame: an edit, or a browse button pressed.
+#[derive(Default)]
+struct LayerRow {
+    dirty: bool,
+    browse: Option<LayerFile>,
+}
+
+/// The width of a layer's path fields, so a row fits the panel.
+const PATH_WIDTH: f32 = 150.0;
+
+/// One layer's row (#1855): its colour's path, and under it its surface:
+/// the normal map's path, its own roughness (unset follows the terrain's
+/// `terrain_roughness`, which the slider then shows dimmed) and triplanar.
+/// Each path has a browse button, which the caller opens after the UI.
 fn render_texture_layer_ui(
     ui: &mut egui::Ui,
     label: &str,
     layer: &mut Option<crate::spec::TextureLayer>,
     idx: usize,
-) -> bool {
-    let mut dirty = false;
+    terrain_roughness: f32,
+) -> LayerRow {
+    let mut row = LayerRow::default();
     ui.horizontal(|ui| {
-        ui.label(label);
-        if let Some(l) = layer {
-            let mut path = l.path.clone();
-            if ui.text_edit_singleline(&mut path).changed() {
-                l.path = path;
-                dirty = true;
-            }
-            if ui.small_button("X").clicked() {
+        ui.strong(label);
+        if layer.is_some() {
+            if ui
+                .small_button("X")
+                .on_hover_text("Take the layer out")
+                .clicked()
+            {
                 *layer = None;
-                dirty = true;
+                row.dirty = true;
             }
-        } else if ui.small_button("+").clicked() {
+        } else if ui
+            .small_button("+")
+            .on_hover_text("Add the layer")
+            .clicked()
+        {
             *layer = Some(crate::spec::TextureLayer {
                 label: format!("Layer {idx}"),
                 ..Default::default()
             });
-            dirty = true;
+            row.dirty = true;
         }
     });
-    dirty
+    let Some(l) = layer else {
+        return row;
+    };
+    egui::Grid::new(("terrain_layer", idx))
+        .num_columns(2)
+        .spacing([6.0, 3.0])
+        .show(ui, |ui| {
+            // The colour
+            ui.label("Texture");
+            ui.horizontal(|ui| {
+                let edit = egui::TextEdit::singleline(&mut l.path)
+                    .desired_width(PATH_WIDTH)
+                    .hint_text("none");
+                row.dirty |= ui.add(edit).changed();
+                if ui.small_button("…").on_hover_text("Browse").clicked() {
+                    row.browse = Some(LayerFile::Colour);
+                }
+            });
+            ui.end_row();
+
+            // The normal map: empty is none, written as no key
+            ui.label("Normal");
+            ui.horizontal(|ui| {
+                let mut normal = l.normal.clone().unwrap_or_default();
+                let edit = egui::TextEdit::singleline(&mut normal)
+                    .desired_width(PATH_WIDTH)
+                    .hint_text("flat");
+                if ui.add(edit).changed() {
+                    l.normal = (!normal.is_empty()).then_some(normal);
+                    row.dirty = true;
+                }
+                if ui
+                    .small_button("…")
+                    .on_hover_text("Browse (green up, as glTF's)")
+                    .clicked()
+                {
+                    row.browse = Some(LayerFile::Normal);
+                }
+            });
+            ui.end_row();
+
+            // Its own roughness, or the terrain's
+            ui.label("Roughness");
+            ui.horizontal(|ui| {
+                let own = l.roughness.is_some();
+                let mut value = l.roughness.unwrap_or(terrain_roughness);
+                let slider = egui::Slider::new(&mut value, 0.0..=1.0)
+                    .step_by(0.01)
+                    .fixed_decimals(2);
+                let changed = ui
+                    .scope(|ui| {
+                        if !own {
+                            ui.style_mut().visuals.override_text_color =
+                                Some(ui.visuals().weak_text_color());
+                        }
+                        ui.add(slider)
+                    })
+                    .inner
+                    .on_hover_text(if own {
+                        "The layer's own roughness"
+                    } else {
+                        "The terrain's roughness: drag to give the layer its own"
+                    })
+                    .changed();
+                if changed {
+                    // The slider's step, as an author types it
+                    l.roughness = Some(((value * 100.0).round() / 100.0).clamp(0.0, 1.0));
+                    row.dirty = true;
+                }
+                if own {
+                    if ui
+                        .small_button("Unset")
+                        .on_hover_text("Follow the terrain's roughness")
+                        .clicked()
+                    {
+                        l.roughness = None;
+                        row.dirty = true;
+                    }
+                } else {
+                    ui.weak("terrain's");
+                }
+            });
+            ui.end_row();
+
+            // Triplanar: unticked is no key
+            ui.label("");
+            let mut triplanar = l.triplanar.unwrap_or(false);
+            if ui
+                .checkbox(&mut triplanar, "Triplanar")
+                .on_hover_text("Sampled from all three axes, so it doesn't stretch on a cliff")
+                .changed()
+            {
+                l.triplanar = triplanar.then_some(true);
+                row.dirty = true;
+            }
+            ui.end_row();
+        });
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layered() -> TerrainSpec {
+        let mut spec = TerrainSpec::default_spec("t");
+        spec.textures.layers.layer0 = Some(crate::spec::TextureLayer {
+            path: "powder.png".into(),
+            normal: Some("ripples_normal.png".into()),
+            ..Default::default()
+        });
+        spec
+    }
+
+    #[test]
+    fn a_layers_numbers_are_written_in_place_its_files_read_again() {
+        let old = layered();
+        let edit = |f: &dyn Fn(&mut TerrainSpec)| {
+            let mut new = old.clone();
+            f(&mut new);
+            Change::between(&old, &new)
+        };
+        fn layer0(s: &mut TerrainSpec) -> &mut crate::spec::TextureLayer {
+            s.textures.layers.layer0.as_mut().unwrap()
+        }
+        assert_eq!(edit(&|_| {}), Change::Nothing);
+        assert_eq!(edit(&|s| layer0(s).roughness = Some(0.15)), Change::Numbers);
+        assert_eq!(edit(&|s| layer0(s).triplanar = Some(true)), Change::Numbers);
+        assert_eq!(edit(&|s| s.textures.roughness = 0.3), Change::Numbers);
+        assert_eq!(edit(&|s| layer0(s).normal = None), Change::Files);
+        assert_eq!(edit(&|s| layer0(s).path = "ice.png".into()), Change::Files);
+        assert_eq!(edit(&|s| s.textures.layers.layer0 = None), Change::Files);
+        assert_eq!(edit(&|s| s.geometry.height_scale = 3.0), Change::Bake);
+        assert_eq!(
+            edit(&|s| {
+                s.geometry.height_scale = 3.0;
+                layer0(s).roughness = Some(0.15);
+            }),
+            Change::Bake
+        );
+    }
+
+    /// The snow recipe (#1855): powder with a normal map and its own
+    /// roughness, glossy ice, triplanar rock.
+    fn snow() -> SpecEdit {
+        let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tests/fixtures/scenes/terrain/snow/snow.terrain.toml");
+        SpecEdit {
+            spec: recipe.to_string_lossy().into_owned(),
+            seed: None,
+            width: 160,
+            height: 96,
+            no_grid: true,
+            auto_orbit: false,
+        }
+    }
+
+    /// What the app draws into `ctx`, read back.
+    fn frame(app: &mut TerrainEditApp, ctx: &flint_render::HeadlessContext, gpu: &Gpu) -> Vec<u8> {
+        app.draw(&Target {
+            view: &ctx.color_view,
+            depth: ctx.depth_target(),
+            gpu,
+        });
+        pollster::block_on(ctx.read_pixels()).expect("pixels")
+    }
+
+    /// #1855's done-when on the GPU: a layer's roughness or triplanar box
+    /// edited in the panel draws on the next frame, with no bake and no
+    /// file read, exactly as the editor opened on a recipe that says it
+    /// draws; a normal map's path, read again, the same.
+    #[test]
+    fn a_layers_surface_edit_draws_at_once_as_a_fresh_load_draws_it() {
+        let Ok(ctx) = pollster::block_on(flint_render::HeadlessContext::new(160, 96)) else {
+            flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+            return;
+        };
+        let gpu = Gpu {
+            device: ctx.device.clone(),
+            queue: ctx.queue.clone(),
+            format: ctx.format,
+            width: ctx.width,
+            height: ctx.height,
+        };
+        let egui = egui::Context::default();
+        let open = |edit: &dyn Fn(&mut TerrainSpec)| {
+            let mut app = editor(snow()).expect("the snow recipe");
+            edit(&mut app.spec);
+            app.init(InitCx {
+                gpu: &gpu,
+                egui: &egui,
+                window: None,
+            })
+            .expect("init");
+            app
+        };
+        fn layer(s: &mut TerrainSpec, i: usize) -> &mut crate::spec::TextureLayer {
+            layer_mut(s, i).as_mut().expect("the recipe's layer")
+        }
+        // The ice as rough as the powder, the rock planar
+        let matte = |s: &mut TerrainSpec| {
+            layer(s, 1).roughness = Some(0.9);
+            layer(s, 2).triplanar = None;
+        };
+        let flat = |s: &mut TerrainSpec| {
+            matte(s);
+            layer(s, 0).normal = None;
+        };
+
+        let mut app = open(&|_| {});
+        let before = frame(&mut app, &ctx, &gpu);
+        assert_eq!(
+            frame(&mut app, &ctx, &gpu),
+            before,
+            "a still frame draws alike"
+        );
+
+        let mut edited = app.spec.clone();
+        matte(&mut edited);
+        assert_eq!(app.take_edit(edited), Change::Numbers);
+        assert!(!app.dirty && !app.material_dirty, "nothing to bake or read");
+        let numbers = frame(&mut app, &ctx, &gpu);
+        assert_ne!(numbers, before, "the edit shows on the next frame");
+        assert!(
+            numbers == frame(&mut open(&matte), &ctx, &gpu),
+            "the edit in place draws as the edited recipe opened"
+        );
+
+        let mut edited = app.spec.clone();
+        flat(&mut edited);
+        assert_eq!(app.take_edit(edited), Change::Files);
+        assert!(
+            !app.dirty && app.material_dirty,
+            "the material is read, not baked"
+        );
+        app.upload_material();
+        let files = frame(&mut app, &ctx, &gpu);
+        assert_ne!(files, numbers, "the ripples are gone");
+        assert!(
+            files == frame(&mut open(&flat), &ctx, &gpu),
+            "the material read again draws as the edited recipe opened"
+        );
+    }
+
+    #[test]
+    fn a_picked_file_is_a_path_from_the_specs_folder() {
+        let root = std::env::temp_dir().join("flint-terrain-relative");
+        let dir = root.join("examples").join("mountain");
+        assert_eq!(
+            relative_path(&dir.join("textures").join("crust.png"), &dir),
+            "textures/crust.png"
+        );
+        assert_eq!(
+            relative_path(&root.join("tests").join("snow").join("ice.png"), &dir),
+            "../../tests/snow/ice.png"
+        );
+    }
 }

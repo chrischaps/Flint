@@ -966,6 +966,14 @@ impl RenderFeature for ImpostorFeature {
     fn knob_mut(&mut self, _: &str) -> Option<KnobMut<'_>> {
         None
     }
+
+    fn models(&self) -> Option<&dyn flint_render::feature::FeatureModels> {
+        None
+    }
+
+    fn models_mut(&mut self) -> Option<&mut dyn flint_render::feature::FeatureModels> {
+        None
+    }
 }
 
 #[cfg(test)]

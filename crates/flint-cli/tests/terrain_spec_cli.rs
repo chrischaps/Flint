@@ -4,8 +4,9 @@
 //! with every setting copied into the scene by hand (how a scene did it
 //! before #1697), and from `spec = "land/meadow.terrain.toml"` alone. The
 //! two must be the same bytes, and so must the pair with a key written on
-//! the component, which wins over the recipe's. They skip themselves on a
-//! machine without a GPU.
+//! the component, which wins over the recipe's. The renders skip themselves
+//! on a machine without a GPU, unless `FLINT_REQUIRE_GPU=1`; `flint check`
+//! needs none. CI's WARP job runs them (#1840).
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -155,7 +156,8 @@ fn stderr(o: &Output) -> String {
 fn no_gpu(o: &Output) -> bool {
     let missing = !o.status.success() && stderr(o).contains("headless render context");
     if missing {
-        eprintln!("no GPU adapter: skipped");
+        // A failure instead under `FLINT_REQUIRE_GPU=1` (CI's WARP job)
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter for the meadow's render");
     }
     missing
 }
@@ -302,6 +304,58 @@ fn flint_check_holds_a_terrain_to_its_recipe() {
     );
     assert!(!passed);
     assert_eq!(found, [triple("missing-asset", "spec", "error")]);
+}
+
+/// #1845: a folder's check reads every recipe for the files it names, and
+/// says one that doesn't parse once: at the terrain that names it, else,
+/// with no scene to name it, as the file's `toml-parse`.
+#[test]
+fn a_recipe_that_does_not_parse_is_said_once_in_a_folders_check() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("terrain_spec_cli")
+        .join("unparsed");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("land")).unwrap();
+    std::fs::write(
+        dir.join("valley.scene.toml"),
+        format!("{WORLD}\n[entities.meadow.terrain]\nspec = \"land/broken.terrain.toml\"\n"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("land/broken.terrain.toml"), "[meta\nname = 1").unwrap();
+    std::fs::write(dir.join("land/lost.terrain.toml"), "[meta\nname = 1").unwrap();
+    let run = std::process::Command::new(FLINT)
+        .arg("--json")
+        .arg("check")
+        .arg(&dir)
+        .arg("--schemas")
+        .arg(repo().join("schemas"))
+        .output()
+        .expect("run flint check");
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&run.stdout)));
+    let mut found: Vec<(String, String, String)> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            let text = |k: &str| d[k].as_str().unwrap_or("").to_string();
+            let file = text("file");
+            let file = file.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            (text("code"), file, text("field"))
+        })
+        .collect();
+    found.sort();
+    let row = |code: &str, file: &str, field: &str| {
+        (code.to_string(), file.to_string(), field.to_string())
+    };
+    assert_eq!(
+        found,
+        [
+            row("bad-terrain-spec", "valley.scene.toml", "spec"),
+            row("toml-parse", "lost.terrain.toml", ""),
+        ],
+        "{report:#}"
+    );
 }
 
 #[test]

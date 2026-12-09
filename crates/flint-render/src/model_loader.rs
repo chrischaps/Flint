@@ -2,7 +2,10 @@
 //!
 //! Provides [`load_models_from_world`] and [`load_textures_from_world`] that handle
 //! the full pipeline: entity scanning, path resolution, GLB import, multi-node
-//! expansion, skinned mesh detection, and GPU upload.
+//! expansion, skinned mesh detection, and GPU upload. A skinned model goes to
+//! the render feature that draws it (`SceneRenderer::load_feature_model`,
+//! #1843: rig's), then up as static meshes too; with no such feature it is
+//! said once and not loaded.
 //!
 //! Callers can perform skeletal animation registration and catalog pre-resolution
 //! on top of the returned [`ModelLoadResult`].
@@ -473,7 +476,12 @@ fn load_models(
 
     // Pass 2: Load and expand
     for (entity_id, entity_name, asset_name, has_animator) in &entity_models {
-        if renderer.mesh_cache().contains(asset_name) {
+        // A skinned model no render feature here draws was said once, and
+        // its file isn't read again (#1843)
+        if renderer.model_unheld(asset_name) {
+            continue;
+        }
+        if renderer.has_model(asset_name) {
             // If this asset was previously expanded (same load call), expand for this entity too
             if let Some(cached_import) = expansion_cache.get(asset_name.as_str()) {
                 // The import was uploaded when it was read: draw from that
@@ -514,7 +522,7 @@ fn load_models(
             // the GLB from the first load, and expanding it there made the
             // figure vanish (#331).
             let file = if renderer.mesh_cache().is_procedural(asset_name)
-                || renderer.mesh_cache().contains_skinned(asset_name)
+                || renderer.feature_holds_model(asset_name)
                 || !recheck(asset_name)
             {
                 None
@@ -561,7 +569,7 @@ fn load_models(
                 }
             }
 
-            if renderer.mesh_cache().contains_skinned(asset_name) {
+            if renderer.feature_holds_model(asset_name) {
                 result
                     .skinned_entities
                     .insert(*entity_id, asset_name.clone());
@@ -643,7 +651,11 @@ fn load_models(
                 let node_map;
 
                 if is_skinned {
-                    renderer.load_skinned_model(device, queue, asset_name, &import_result);
+                    // A render feature's to draw (rig's, #1843); with none
+                    // to take it, it was said, and nothing of it loads
+                    if !renderer.load_feature_model(device, queue, asset_name, &import_result) {
+                        continue;
+                    }
                     renderer.load_model(device, queue, asset_name, &import_result);
                     result
                         .skinned_entities
@@ -712,7 +724,7 @@ fn load_models(
     result
 }
 
-/// Load texture files referenced by material and sprite components.
+/// Load the texture files and fonts the world's entities name.
 pub fn load_textures_from_world(
     world: &FlintWorld,
     renderer: &mut SceneRenderer,
@@ -725,6 +737,14 @@ pub fn load_textures_from_world(
 }
 
 /// [`load_textures_from_world`] for the entities `ids` alone (#1107).
+///
+/// What an entity names is what its schemas say (#1852,
+/// [`FlintWorld::asset_names`]): each field typed `asset` whose kinds
+/// include `textures` (`material.texture`, a package's sprite) is a texture
+/// found by the project's search, and each whose kinds include `fonts` (the
+/// bitmap fonts: a package's `ui_text.font`) is built into a glyph atlas and
+/// uploaded here, so extraction only lays text out (ADR 0113). No component
+/// is named.
 pub fn load_textures_of(
     world: &FlintWorld,
     ids: &[EntityId],
@@ -734,38 +754,26 @@ pub fn load_textures_of(
     config: &ModelLoadConfig,
 ) {
     let mut loaded = std::collections::HashSet::new();
+    let mut scope = None;
 
     for &id in ids {
-        let mut tex_names = Vec::new();
-
-        // Through the typed view (ADR 0115): a name that is no string is
-        // reported once, as the frame's own reads of it are
-        if let Some(tex) = world.view(id, comp::MATERIAL).opt_str("texture") {
-            tex_names.push(tex.to_string());
+        for font in world.asset_names(id, AssetKind::Fonts) {
+            let scope = scope.get_or_insert_with(|| {
+                flint_core::project::AssetScope::new(
+                    config.project.clone(),
+                    config.scene_dir.clone(),
+                )
+            });
+            renderer.load_ui_font(device, queue, font, scope);
         }
-        let sprite_texture = world.view(id, comp::SPRITE).str("texture", "");
-        if !sprite_texture.is_empty() {
-            tex_names.push(sprite_texture.to_string());
-        }
-        // Fonts ui_text names: built into glyph atlases and uploaded
-        // here, so extraction only lays text out (ADR 0113)
-        let font = world.view(id, comp::UI_TEXT).str("font", "");
-        if !font.is_empty() {
-            let scope = flint_core::project::AssetScope::new(
-                config.project.clone(),
-                config.scene_dir.clone(),
-            );
-            renderer.load_ui_font(device, queue, font, &scope);
-        }
-
-        for tex_name in tex_names {
-            load_texture_named(&tex_name, &mut loaded, renderer, device, queue, config);
+        for tex_name in world.asset_names(id, AssetKind::Textures) {
+            load_texture_named(tex_name, &mut loaded, renderer, device, queue, config);
         }
     }
 }
 
 /// Load the textures named `names`, each found by the project's search as
-/// a `sprite.texture` or `material.texture` is, with its `_normal` and
+/// a `material.texture` is, with its `_normal` and
 /// `_roughness` companions: what a package's own data names that no
 /// component of the world does yet (a flipbook clip's sheet, #1657). A
 /// name already uploaded is skipped; one not found is warned, naming every

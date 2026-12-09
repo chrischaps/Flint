@@ -16,7 +16,7 @@
 
 use super::scene_loading::build_model_load_config_of;
 use super::PlayerApp;
-use flint_core::components as comp;
+use flint_core::project::AssetKind;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use flint_render::model_loader::{self, Expansions, ModelLoadResult};
@@ -69,16 +69,16 @@ impl LateModels {
     }
 
     /// Of `ids`, those with an asset to load: a model not known missing, or
-    /// a material's or sprite's texture.
+    /// a texture or font a field its schemas type `asset` names (#1852).
     fn wanting_assets(&self, world: &FlintWorld, ids: &[EntityId]) -> Vec<EntityId> {
         ids.iter()
             .copied()
             .filter(|&id| {
                 let model = model_loader::model_assets_of(world, &[id]);
                 let model = model.iter().any(|(_, a)| !self.missing.contains(a));
-                let texture = [comp::MATERIAL, comp::SPRITE]
-                    .iter()
-                    .any(|table| world.view(id, table).opt_str("texture").is_some());
+                let texture = [AssetKind::Textures, AssetKind::Fonts]
+                    .into_iter()
+                    .any(|kind| world.asset_names(id, kind).next().is_some());
                 model || texture
             })
             .collect()
@@ -189,7 +189,7 @@ impl PlayerApp {
             &mut self.late_models.expansions,
         );
         for (_, asset) in wanted {
-            if !renderer.mesh_cache().contains(&asset) {
+            if !renderer.has_model(&asset) {
                 self.late_models.missing.insert(asset);
             }
         }

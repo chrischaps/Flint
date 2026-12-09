@@ -5,8 +5,8 @@
 //! nothing to play them on. (A capture refuses them by name before.)
 
 use super::module::{
-    BusReadout, BusTree, MixReadout, PlayingSound, SoundClock, SoundCommand, SoundFilter,
-    SoundPlay, SoundReadout, SoundRef,
+    BusReadout, BusTree, HeardSound, MixReadout, PlayingSound, SoundClock, SoundCommand,
+    SoundFilter, SoundKind, SoundPlay, SoundReadout, SoundRef,
 };
 use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
@@ -14,7 +14,7 @@ use crate::{AudioSystem, Buses, Moment, SceneBuses};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::Vec3;
 use flint_package::{ExitReport, ReportCtx, SceneCtx, Stage, StageCtx, Subsystem};
-use flint_runtime::{PlayerView, RuntimeSystem};
+use flint_runtime::{Eye, PlayerView, RuntimeSystem};
 use flint_script::context::ScriptCommand;
 use flint_script::ScriptSystem;
 use std::collections::HashSet;
@@ -54,6 +54,11 @@ pub struct AudioSubsystem {
     /// request it was until #1705.
     /// With its glide, seconds (#2074).
     lowpass: Option<(f32, f64)>,
+    /// A script's `set_listener_to_camera(true)` (#2098): the listener goes
+    /// where the frame is drawn from, every frame, a controller's eye or a
+    /// script's camera. The scene's: the next one starts with the rule
+    /// `follow_listener` keeps otherwise.
+    listener_to_camera: bool,
 }
 
 /// Every scene's: its sounds load as it is built, before its scripts'
@@ -115,6 +120,7 @@ pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         preload: ctx.preload_audio,
         generation,
         lowpass: None,
+        listener_to_camera: false,
     }))
 }
 
@@ -154,16 +160,61 @@ fn read_mix(system: &AudioSystem, r: &mut MixReadout) {
             },
         );
     }
+    r.listener = engine.listener_position();
     r.sounds.clear();
     for key in engine.playing_keys() {
-        let read = SoundReadout {
-            level: engine.keyed_level(key).unwrap_or_default(),
-            volume: engine.keyed_volume(key).unwrap_or(-1.0),
-            pitch: engine.keyed_pitch(key).unwrap_or(-1.0),
-            position: engine.keyed_playhead(key),
-        };
-        r.sounds.insert(key, read);
+        if let Some(read) = engine.keyed_reading(key) {
+            r.sounds.insert(key, SoundReadout::from(read));
+        }
     }
+    // Sources and triggers by entity (#2101); a source's own sound wins
+    // over a trigger's on the same entity
+    r.entities.clear();
+    for id in engine.sounding_triggers() {
+        if let Some(read) = engine.trigger_reading(id) {
+            r.entities.insert(id, SoundReadout::from(read));
+        }
+    }
+    for id in system.sync.started() {
+        if let Some(read) = system.sync.reading(id, engine) {
+            r.entities.insert(id, SoundReadout::from(read));
+        }
+    }
+}
+
+/// The sounds sources and triggers play, as `playing_sounds(#{ kind })`
+/// lists them (#2101).
+fn heard_sounds(system: &AudioSystem, world: &flint_ecs::FlintWorld, heard: &mut Vec<HeardSound>) {
+    use crate::engine::account::Asker;
+    use flint_core::components::{AUDIO_SOURCE, AUDIO_TRIGGER};
+    let buses = system.engine.buses();
+    heard.clear();
+    heard.extend(system.playing().into_iter().filter_map(|p| {
+        let (kind, component) = match p.asker {
+            Asker::Source => (SoundKind::Source, AUDIO_SOURCE),
+            Asker::Trigger => (SoundKind::Trigger, AUDIO_TRIGGER),
+            _ => return None,
+        };
+        let entity = p.entity?;
+        // Its component's group (#2102), as a group stop reads it
+        let group = world
+            .view(entity, component)
+            .raw("group")
+            .and_then(|g| g.as_str())
+            .map(str::to_string);
+        Some(HeardSound {
+            kind,
+            entity,
+            group,
+            bus: buses
+                .decl(p.bus)
+                .map_or_else(|| "sfx".to_string(), |d| d.name.clone()),
+            name: p.sound,
+            looping: p.looping,
+            placed: p.placed.is_some(),
+            culled: p.culled,
+        })
+    }));
 }
 
 /// A script's sound as the engine plays it, on the bus it names: any the
@@ -225,11 +276,91 @@ fn start_script_sound(
     }
 }
 
-/// Stop every script sound `filter` matches, fading over `fade`.
-fn stop_matching(system: &mut AudioSystem, filter: &SoundFilter, fade: Duration) {
+/// Stop every script sound `filter` matches, fading over `fade`. A filter
+/// that names a group reaches the scene's sounds in it too (#2102): each
+/// `audio_source` whose `group` it is (stopped until `play_audio`) and what
+/// a trigger of that `group` is playing. Without a group, a filter means
+/// the scripts' sounds alone, as it always did.
+fn stop_matching(
+    system: &mut AudioSystem,
+    world: &flint_ecs::FlintWorld,
+    filter: &SoundFilter,
+    fade: Duration,
+) {
     for handle in system.scripts.take_matching(filter) {
         system.engine.stop_keyed(handle, fade);
     }
+    if filter.group.is_none() {
+        return;
+    }
+    for id in grouped_sources(system, world, filter) {
+        system.sync.stop(id, fade);
+    }
+    let bus_name = |system: &AudioSystem, bus| {
+        let decl = system.engine.buses().decl(bus);
+        decl.map_or_else(|| "sfx".to_string(), |d| d.name.clone())
+    };
+    let names: Vec<String> = system
+        .trigger_sounds()
+        .iter()
+        .map(|t| bus_name(system, t.bus))
+        .collect();
+    let hit: HashSet<u64> = system
+        .trigger_sounds()
+        .iter()
+        .zip(&names)
+        .filter(|(t, bus)| {
+            filter.matches(&PlayingSound {
+                handle: t.key,
+                name: t.sound.clone(),
+                bus: (*bus).clone(),
+                group: Some(t.group.clone()),
+                looping: false,
+                placed: t.placed,
+                seconds: 0.0,
+                owner: t.entity,
+            })
+        })
+        .map(|(t, _)| t.key)
+        .collect();
+    system.stop_trigger_sounds(|t| hit.contains(&t.key), fade);
+}
+
+/// The `audio_source`s `filter` (one naming a group) matches: its `group`,
+/// its `file` as the name, its bus (`sfx` for one that is no bus), `loop`
+/// and `spatial` as placed.
+fn grouped_sources(
+    system: &AudioSystem,
+    world: &flint_ecs::FlintWorld,
+    filter: &SoundFilter,
+) -> Vec<flint_core::EntityId> {
+    let engine = &system.engine;
+    let source = flint_core::components::AUDIO_SOURCE;
+    world
+        .entities_with_component(source)
+        .iter()
+        .copied()
+        .filter(|&id| {
+            let view = world.view(id, source);
+            let Some(group) = view.raw("group").and_then(|g| g.as_str()) else {
+                return false;
+            };
+            let bus = view.raw("bus").and_then(|b| b.as_str()).unwrap_or("sfx");
+            let file = view.raw("file").and_then(|f| f.as_str()).unwrap_or("");
+            let flag =
+                |key: &str, default| view.raw(key).and_then(|v| v.as_bool()).unwrap_or(default);
+            filter.matches(&PlayingSound {
+                handle: 0,
+                name: file.to_string(),
+                bus: engine.bus(bus).map_or("sfx", |_| bus).to_string(),
+                group: Some(group.to_string()),
+                looping: flag("loop", false),
+                placed: flag("spatial", true),
+                seconds: 0.0,
+                owner: id,
+            })
+        })
+        .collect()
 }
 
 /// Settle the account as the frame begins: what ended is gone, and a
@@ -300,8 +431,19 @@ fn place(
 }
 
 impl AudioSubsystem {
-    /// The listener to `PlayerView::listener`, when the kernel moved it.
+    /// The listener to `PlayerView::listener`, when the kernel moved it;
+    /// or, once a script said `set_listener_to_camera(true)`, to the
+    /// frame's camera at `PostPhysics`, where it is final (#2098).
     fn follow_listener(&self, stage: Stage, ctx: &mut StageCtx) {
+        if self.listener_to_camera {
+            if stage == Stage::PostPhysics {
+                let ears = Eye::looking(ctx.camera.position, ctx.camera.target);
+                if let Some(system) = system_of_mut(ctx.resources) {
+                    system.update_listener(ears.position, ears.yaw, ears.pitch);
+                }
+            }
+            return;
+        }
         let Some(view) = ctx.resources.get::<PlayerView>() else {
             return;
         };
@@ -344,8 +486,15 @@ impl AudioSubsystem {
                 true,
             );
         }
-        // ...and decode it a few milliseconds a frame (#124).
-        system.engine.decode_queued(DECODE_BUDGET);
+        // ...and decode it a few milliseconds a frame (#124). A mix on the
+        // game clock takes the whole queue now: a wall-clock budget would
+        // let a slow machine's sound start frames later, and a stepped run
+        // (a filmed take, #2067) must sound the same every time
+        let budget = match system.engine.game_clock() {
+            Some(_) => Duration::MAX,
+            None => DECODE_BUDGET,
+        };
+        system.engine.decode_queued(budget);
 
         // Audio triggers from game events (skip when paused)
         if runs {
@@ -392,6 +541,7 @@ impl Subsystem for AudioSubsystem {
                     system.sample_positions();
                     let now = ctx.clock.total_time;
                     settle_account(system, ctx.script, now);
+                    let world = &*ctx.world;
                     ctx.script.with_module_state(|clock: &mut SoundClock| {
                         clock.positions.clone_from(system.sync.positions());
                         clock.output_latency = system.output_latency();
@@ -402,6 +552,7 @@ impl Subsystem for AudioSubsystem {
                             clock.playing.extend(system.scripts.handles());
                         }
                         system.scripts.hand_over(now, &mut clock.sounds);
+                        heard_sounds(system, world, &mut clock.heard);
                         // What sounds and what has started, for
                         // `sounds_playing` / `sounds_started` (#2070)
                         let account = system.engine.account();
@@ -421,7 +572,7 @@ impl Subsystem for AudioSubsystem {
                             *tree = BusTree::of(buses);
                         }
                     });
-                    system.engine.update_levels();
+                    system.update_levels();
                     ctx.script
                         .with_module_state(|r: &mut MixReadout| read_mix(system, r));
                 }
@@ -471,6 +622,11 @@ impl Subsystem for AudioSubsystem {
         let Some(command) = module.payload::<SoundCommand>() else {
             return false;
         };
+        // The scene's rule for the listener, sound or none (#2098)
+        if let C::ListenerToCamera { on } = command {
+            self.listener_to_camera = *on;
+            return true;
+        }
         // Held for this frame's `Stage::Sync`, sound or none
         if let C::SetAudioLowpass { cutoff_hz, fade } = command {
             self.lowpass = Some((*cutoff_hz, *fade));
@@ -585,11 +741,11 @@ impl Subsystem for AudioSubsystem {
                 }
             }
             C::StopSounds { filter, fade } => {
-                stop_matching(system, filter, Duration::from_secs_f64(*fade));
+                stop_matching(system, ctx.world, filter, Duration::from_secs_f64(*fade));
             }
             C::StopSoundGroup { group, fade } => {
                 let fade = Duration::from_secs_f64(*fade);
-                stop_matching(system, &SoundFilter::group(group), fade);
+                stop_matching(system, ctx.world, &SoundFilter::group(group), fade);
             }
             C::SetSoundVolume {
                 handle,
@@ -639,7 +795,9 @@ impl Subsystem for AudioSubsystem {
                     .sync
                     .stop(*entity, Duration::from_secs_f64(fade.max(0.0)));
             }
-            C::SetAudioLowpass { .. } => unreachable!("held above"),
+            C::SetAudioLowpass { .. } | C::ListenerToCamera { .. } => {
+                unreachable!("held above")
+            }
         }
         true
     }

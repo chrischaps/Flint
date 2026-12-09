@@ -278,6 +278,8 @@ impl SceneRenderer {
                 .map(|(_, t)| bytes_of(&t))
                 .sum::<u64>();
         let mesh_buffers = self.mesh_cache.buffer_bytes()
+            // The models a feature holds (#1843: rig's skinned meshes)
+            + self.features.models().map(|m| m.model_bytes()).sum::<u64>()
             + self
                 .box_mesh_cache
                 .values()

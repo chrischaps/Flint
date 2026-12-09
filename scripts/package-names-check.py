@@ -165,12 +165,6 @@ EXCEPTIONS = {
     ("flint-player", "string", "music", "crates/flint-player/src/logging.rs"): "a log "
     "target the engine's warnings are counted under (`flint_target`), as `load` and "
     "`perf` are: the music package logs as `music`, and so did the player before it",
-    ("flint-core", "string", "sprite", "crates/flint-core/src/components.rs"): "the "
-    "`sprite` component's name (`components::SPRITE`), the one spelling the kernel's "
-    "readers of a sprite's `texture` use (the renderer's texture loads, the player's late "
-    "and missing textures, `flint check`'s asset fields) and the packages that read its "
-    "size or rect (physics, flipbook). The component and its drawing are the sprite "
-    "package's (#1665); #1852 takes the kernel's reads out",
     # The frame's fixed-step part is named `physics` wherever the kernel
     # times or labels it, whichever package steps in it (#1617): the word,
     # not the package
@@ -229,6 +223,10 @@ HELD_COMPONENTS = {
     "collider": "#1688: the scene pass's needs and layers are collider.toml's own rules",
     "rigidbody": "#1688: read through flint_physics::components",
     "character_controller": "#1688: second-player is character_controller.toml's own rule",
+    "sprite": "#1852: its texture loads with the scene by its schema's `kind = textures`; "
+    "read through flint_sprite::components",
+    "ui_text": "#1852: its font loads with the scene by its schema's `kind = fonts`; "
+    "read through flint_sprite::components",
 }
 
 RENDERER = "flint-render"
@@ -281,11 +279,6 @@ RENDERER_WORDS = {
             "scene_renderer/render_passes.rs",
         ]
     },
-    ("crates/flint-render/src/model_loader.rs", "sprite"): (
-        {"SPRITE", "sprite_texture"},
-        "the core's load of a `sprite`'s texture by name, with the models' textures "
-        "(the flint-core `sprite` exception above); #1852 takes it out",
-    ),
     ("crates/flint-render/src/frame_capture.rs", "panels"): (
         {"PanelDescription", "panel", "panels"}, _VIEWS,
     ),

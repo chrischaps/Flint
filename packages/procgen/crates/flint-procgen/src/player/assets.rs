@@ -185,10 +185,9 @@ pub fn collect_requests_of(
                 want(name, AssetKind::Model, position);
             }
         }
-        for comp_name in [comp::MATERIAL, comp::SPRITE] {
-            if let Some(tex) = world.view(id, comp_name).opt_str("texture") {
-                want(tex, AssetKind::Texture, position);
-            }
+        // Each texture a field its schemas type `asset` names (#1852)
+        for tex in world.asset_names(id, flint_core::project::AssetKind::Textures) {
+            want(tex, AssetKind::Texture, position);
         }
     }
     requests
@@ -463,7 +462,7 @@ impl GpuSink<'_> {
 
 impl AssetSink for GpuSink<'_> {
     fn has_mesh(&self, name: &str) -> bool {
-        self.renderer.mesh_cache().contains(name)
+        self.renderer.has_model(name)
     }
 
     fn has_file(&self, name: &str, kind: AssetKind) -> bool {
@@ -542,7 +541,7 @@ impl AssetSink for GpuSink<'_> {
         // never asks for one.
         let import = super::import_of(name, rig);
         self.renderer
-            .load_skinned_model(self.device, self.queue, name, &import);
+            .load_feature_model(self.device, self.queue, name, &import);
     }
 
     /// A living rig's pose, to the rig package's render half (the

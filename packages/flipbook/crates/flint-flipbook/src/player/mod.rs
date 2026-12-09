@@ -113,7 +113,7 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
         .any(|&id| {
             ctx.world
                 .get_components(id)
-                .is_some_and(|comps| comps.has(comp::SPRITE))
+                .is_some_and(|comps| comps.has(crate::SPRITE))
         });
     let uses: &[&str] = if animated { &[comp::ANIMATOR] } else { &[] };
     flint_package::left_out_line(in_use, PACKAGE_NAME, uses, "show their first frame")

@@ -111,6 +111,47 @@ scene = "crates/flint-cli/tests/golden/fixtures/broken_style.scene.toml"
 args = ["--no-grid", "--style", "edges_view", "--style", "broken_inputs"]
 matches = ["--no-grid", "--style", "edges_view"]
 error = "broken_inputs.wgsl:11:9"
+# --- the editor's selection outline (#602) ---------------------------------
+#
+# Not a style, but it is drawn over the finished image, after every style,
+# so it lives with the styles. tests/fixtures/scenes/selection_outline.scene.toml
+# holds one of each kind of thing a person picks in `flint edit` that the
+# kernel draws (#1853); --select draws its outline. An outline is a thin
+# line, about 0.2% of the frame here, so these hold a share of 0.05%, not
+# the suite's 2%: losing a quarter of one fails, the shading noise between
+# adapters doesn't. No shadows: their edges are the part of this bench
+# likeliest to shade differently on another GPU. The skinned and billboard
+# outlines are packages' (a YBot is the rig's, a wisp the sprite's):
+# packages/sprite/goldens/sprite-with-rig.goldens.toml
+[[case]]
+name = "selection-static"
+scene = "tests/fixtures/scenes/selection_outline.scene.toml"
+args = ["--no-grid", "--no-shadows", "--select", "barrel"]
+tolerance = { level = 40, share = 0.0005, mean = 1.0 }
+
+# A parent with no mesh of its own: its children are outlined as one
+[[case]]
+name = "selection-parent"
+scene = "tests/fixtures/scenes/selection_outline.scene.toml"
+args = ["--no-grid", "--no-shadows", "--select", "cart"]
+tolerance = { level = 40, share = 0.0005, mean = 1.0 }
+
+# Glass is outlined, not filled
+[[case]]
+name = "selection-transparent"
+scene = "tests/fixtures/scenes/selection_outline.scene.toml"
+args = ["--no-grid", "--no-shadows", "--select", "glass"]
+tolerance = { level = 40, share = 0.0005, mean = 1.0 }
+
+# Selecting what draws nothing (a light) leaves the frame as it was, byte
+# for byte: the mask and outline passes do nothing without the selection's
+# draws, so an editor's frame with nothing outlined is the game's
+[[case]]
+name = "selection-nothing-drawn"
+scene = "tests/fixtures/scenes/selection_outline.scene.toml"
+args = ["--no-grid", "--no-shadows", "--select", "sun"]
+matches = ["--no-grid", "--no-shadows"]
+
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
 # --- packages' cases ----------------------------------------------------------

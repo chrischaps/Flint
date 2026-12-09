@@ -5,10 +5,12 @@ use crate::drawn::Drawn;
 use crate::entity::EntityInfo;
 use crate::view::ReadReports;
 use crate::written::{WriteLog, WriteMark};
+use flint_core::project::AssetKind;
 use flint_core::toml_util::{toml_to_vec3, toml_vec4};
 use flint_core::{mat4_mul, EntityId, FlintError, Result, Transform, Vec3};
-use flint_schema::SchemaRegistry;
+use flint_schema::{AssetFields, SchemaRegistry};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Static empty set returned by `entities_with_component` for missing components.
 static EMPTY_ENTITY_SET: BTreeSet<EntityId> = BTreeSet::new();
@@ -74,6 +76,10 @@ pub struct FlintWorld {
     /// Where the frame draws the bodies physics moves between steps
     /// (#1683, `drawn.rs`): laid over the transforms, read only by what draws
     pub(crate) drawn: Drawn,
+    /// The fields the schemas its scene was loaded under type `asset`
+    /// (#1852): what [`asset_names`](Self::asset_names) reads. Empty for a
+    /// world no scene filled
+    asset_fields: Arc<AssetFields>,
 }
 
 impl Default for FlintWorld {
@@ -95,7 +101,42 @@ impl FlintWorld {
             read_reports: ReadReports::new(),
             written: WriteLog::new(),
             drawn: Drawn::default(),
+            asset_fields: Arc::default(),
         }
+    }
+
+    /// The fields its scene's schemas type `asset` (#1852), which the
+    /// scene's loader sets ([`set_asset_fields`](Self::set_asset_fields)).
+    pub fn asset_fields(&self) -> &AssetFields {
+        &self.asset_fields
+    }
+
+    /// Take `fields` as the world's asset fields: what a scene's loader
+    /// does with its registry's ([`AssetFields::of`]). A [`clear`](Self::clear)
+    /// keeps them.
+    pub fn set_asset_fields(&mut self, fields: Arc<AssetFields>) {
+        self.asset_fields = fields;
+    }
+
+    /// The names entity `id` gives an asset of `kind`, one a field its
+    /// schemas type `asset` with `kind` among its kinds (#1852): each
+    /// field's string, by component then field, through the typed view (a
+    /// wrong type is reported once), leaving out an empty one and one whose
+    /// `unless` sibling is true. So the kernel loads a scene's textures and
+    /// fonts by what its schemas say, never by a component's name.
+    pub fn asset_names(&self, id: EntityId, kind: AssetKind) -> impl Iterator<Item = &str> + '_ {
+        self.asset_fields.of_kind(kind).filter_map(move |f| {
+            let view = self.view(id, &f.component);
+            if !view.exists() {
+                return None;
+            }
+            if let Some(unless) = &f.unless {
+                if view.bool(unless, false) {
+                    return None;
+                }
+            }
+            view.opt_str(&f.field).filter(|name| !name.is_empty())
+        })
     }
 
     /// An empty world whose ids start past every id `previous` gave out:
@@ -106,6 +147,7 @@ impl FlintWorld {
     pub fn after(previous: &FlintWorld) -> Self {
         Self {
             next_id: previous.next_id,
+            asset_fields: previous.asset_fields.clone(),
             ..Self::new()
         }
     }
@@ -1907,5 +1949,61 @@ intensity = 1.0
         assert!(again.write_stamp(a2).unwrap() > stamp(&world));
         world.despawn(a).unwrap();
         assert_eq!(world.write_stamp(a), None);
+    }
+
+    /// What `asset_names` reads is the schemas' asset fields (#1852): a
+    /// package's field loads by its kind, an empty name and an `unless`
+    /// field that is set name nothing, and a world no scene filled has none.
+    #[test]
+    fn asset_names_follow_the_schemas_fields() {
+        let mut registry = SchemaRegistry::new();
+        for text in [
+            "[component.material.fields]\ntexture = { type = \"asset\", kind = [\"textures\", \"specs\"] }\n",
+            "[component.sprite.fields]\ntexture = { type = \"asset\", kind = [\"textures\", \"specs\"], default = \"\" }\n",
+            "[component.ui_text.fields]\nfont = { type = \"asset\", kind = [\"glyph-sets\", \"fonts\"] }\n",
+            "[component.model.fields]\nasset = { type = \"asset\", kind = [\"models\"], unless = \"runtime\" }\nruntime = { type = \"bool\" }\n",
+        ] {
+            registry.load_component_string(text).unwrap();
+        }
+        let mut world = FlintWorld::new();
+        let id = world.spawn("hero").unwrap();
+        let value = |text: &str| toml::from_str::<toml::Value>(text).unwrap();
+        world
+            .set_component(id, "material", value("texture = \"stone\""))
+            .unwrap();
+        world
+            .set_component(id, "sprite", value("texture = \"hero.png\""))
+            .unwrap();
+        world
+            .set_component(id, "ui_text", value("font = \"pixel\""))
+            .unwrap();
+        world
+            .set_component(id, "model", value("asset = \"mesh\"\nruntime = true"))
+            .unwrap();
+        fn names(world: &FlintWorld, id: EntityId, kind: AssetKind) -> Vec<String> {
+            world.asset_names(id, kind).map(String::from).collect()
+        }
+        assert!(
+            names(&world, id, AssetKind::Textures).is_empty(),
+            "no scene, no fields"
+        );
+
+        world.set_asset_fields(Arc::new(AssetFields::of(&registry)));
+        assert_eq!(
+            names(&world, id, AssetKind::Textures),
+            ["stone", "hero.png"]
+        );
+        assert_eq!(names(&world, id, AssetKind::Fonts), ["pixel"]);
+        assert!(
+            names(&world, id, AssetKind::Models).is_empty(),
+            "runtime = true"
+        );
+
+        world
+            .set_component(id, "sprite", value("texture = \"\""))
+            .unwrap();
+        assert_eq!(names(&world, id, AssetKind::Textures), ["stone"]);
+        let after = FlintWorld::after(&world);
+        assert_eq!(after.asset_fields(), world.asset_fields(), "kept across");
     }
 }

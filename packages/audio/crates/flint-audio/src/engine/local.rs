@@ -412,6 +412,16 @@ impl<B: Hosts> MixerBackend for Local<B> {
         }
     }
 
+    // A device's samples go to the speakers on its own clock: only a mix
+    // on the game clock keeps them (#2067)
+    fn keep_mix(&mut self) -> bool {
+        self.game_clock.as_ref().map(|c| c.keep()).is_some()
+    }
+
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        self.game_clock.as_ref()?.take()
+    }
+
     // kira's desktop stream doesn't say what its device adds.
     fn output_latency(&self) -> Option<f64> {
         None

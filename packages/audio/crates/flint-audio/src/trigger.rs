@@ -5,10 +5,13 @@
 //! the rule a script's `on_interact` is called by) and a trigger volume's
 //! enter and exit. A trigger's volume, pitch, bus and distances apply to
 //! each of its sounds, and a collision can be as loud as it was hard
-//! (`impulse_volume`, #2072).
+//! (`impulse_volume`, #2072). A trigger sends as a script's sound does,
+//! caps its sound's one-shots at its own `max_same`, belongs to a `group`
+//! that `stop_sound_group` reaches, and is silent while `enabled` is false,
+//! read live (#2102).
 
 use crate::bus::{Bus, Buses};
-use crate::engine::{DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
+use crate::engine::{SendTo, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
 use flint_core::components as comp;
 use flint_core::diagnostic::{codes, Diagnostic};
 use flint_core::toml_util::toml_f32;
@@ -22,6 +25,9 @@ use std::collections::BTreeMap;
 pub enum AudioCommand {
     /// Play a sound, at its entity's place when it has one
     Play {
+        /// The trigger that played it, which reads its sound back by it
+        /// (#2101).
+        entity: EntityId,
         sound: String,
         position: Option<Vec3>,
         /// Linear amplitude: the trigger's `volume`, times the impact's
@@ -33,6 +39,13 @@ pub enum AudioCommand {
         /// `(min, max)` metres: full volume within `min`, silent past `max`.
         distances: (f32, f32),
         rolloff: f32,
+        /// A second voice on another bus (#2077, #2102).
+        send: Option<SendTo>,
+        /// How many of its sound may play at once, placed, this one
+        /// included (#2073's cap; `None`: the project's).
+        max_same: Option<usize>,
+        /// The trigger's `group`, which `stop_sound_group` stops.
+        group: Option<String>,
     },
 }
 
@@ -51,6 +64,9 @@ struct Voice {
     pitch_spread: f64,
     /// Seconds a play keeps the trigger quiet after it.
     min_gap: f64,
+    send: Option<SendTo>,
+    max_same: Option<usize>,
+    group: Option<String>,
 }
 
 /// Rules for which sounds to play on which events
@@ -140,6 +156,34 @@ impl AudioTrigger {
                 pair
             });
             let (near, far) = DEFAULT_DISTANCES;
+            // A name that is no bus is reported once, and the sound plays
+            // unsent, as a script's does
+            let send = trigger
+                .opt_choice("send", &names)
+                .and_then(|name| buses.get(name))
+                .map(|bus| SendTo {
+                    bus,
+                    volume: trigger.f64("send_volume", 1.0).max(0.0),
+                })
+                .filter(|to| to.volume > 0.0);
+            let max_same = trigger
+                .raw("max_same")
+                .is_some()
+                .then(|| trigger.f64("max_same", 0.0))
+                .filter(|&n| {
+                    let whole = n >= 1.0 && n.fract() == 0.0;
+                    if !whole {
+                        trigger.report("max_same", || {
+                            Diagnostic::error(
+                                codes::BAD_TYPE,
+                                format!("expected a whole number, 1 or more, got {n}"),
+                            )
+                            .hint("the project's oneshots_per_sound caps it")
+                        });
+                    }
+                    whole
+                })
+                .map(|n| n as usize);
 
             let rules = TriggerRules {
                 on_collision: sound("on_collision"),
@@ -158,6 +202,9 @@ impl AudioTrigger {
                     impulse,
                     pitch_spread: trigger.f64("pitch_spread", 0.0).abs(),
                     min_gap: trigger.f64("min_gap", 0.0),
+                    send,
+                    max_same,
+                    group: sound("group"),
                 },
                 seed: name_seed(&entity.name),
                 plays: 0,
@@ -225,6 +272,13 @@ impl AudioTrigger {
         now: f64,
     ) -> Option<AudioCommand> {
         let rules = self.entity_rules.get_mut(&entity)?;
+        // Switched off, read live: nothing it hears plays or counts (#2102)
+        if !world
+            .view(entity, comp::AUDIO_TRIGGER)
+            .bool("enabled", true)
+        {
+            return None;
+        }
         let sound = match heard {
             Heard::Collision(_) => &rules.on_collision,
             Heard::Interact => &rules.on_interact,
@@ -251,6 +305,7 @@ impl AudioTrigger {
             1.0
         };
         Some(AudioCommand::Play {
+            entity,
             sound: sound.clone(),
             position: sound_position(entity, world),
             volume: voice.volume * share,
@@ -258,6 +313,9 @@ impl AudioTrigger {
             bus: voice.bus,
             distances: voice.distances,
             rolloff: voice.rolloff,
+            send: voice.send,
+            max_same: voice.max_same,
+            group: voice.group.clone(),
         })
     }
 }
@@ -285,19 +343,19 @@ fn sound_position(entity: EntityId, world: &FlintWorld) -> Option<Vec3> {
 
 /// Whether `entity` is within its `interactable` reach (`range`, 3 m by
 /// default, while `enabled`) of `player`: flint-script's rule for calling
-/// `on_interact` (`interact.rs`), so a sound and a script agree.
+/// `on_interact` (`interact.rs`), so a sound and a script agree. Measured
+/// where both are in the world (#2099), as the sound is placed (#2079).
 fn in_reach(entity: EntityId, world: &FlintWorld, player: Option<EntityId>) -> bool {
     let reach = world.view(entity, comp::INTERACTABLE);
     if !reach.bool("enabled", true) {
         return false;
     }
     let (Some(p), Some(e)) = (
-        player.and_then(|p| world.get_transform(p)),
-        world.get_transform(entity),
+        player.and_then(|p| sound_position(p, world)),
+        sound_position(entity, world),
     ) else {
         return false;
     };
-    let (p, e) = (p.position, e.position);
     let d = [p.x - e.x, p.y - e.y, p.z - e.z].map(f64::from);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= reach.f64("range", 3.0)
 }

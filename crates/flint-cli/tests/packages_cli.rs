@@ -1323,3 +1323,72 @@ fn a_packages_scene_rules_run_while_it_is_on_and_not_once_left_out() {
         "{doc:#}"
     );
 }
+
+/// #2116's done-when: a `[packages]` requirement the package's version on
+/// disk doesn't meet stops `flint check` and `flint build --dry-run`, naming
+/// the line, both numbers and `flint.toml`; `"*"` and the version's own
+/// caret pass. A game package whose `engine` range the kernel's `api` is
+/// outside is named by `flint check` too, as `flint build` refuses it.
+#[test]
+fn a_range_the_versions_on_disk_miss_is_refused_naming_both_numbers() {
+    let game = game("ranges");
+    std::fs::remove_file(game.join("scenes/grove.scene.toml")).unwrap();
+    std::fs::remove_file(game.join("scripts/tune.rhai")).unwrap();
+    set_packages(&game, "vehicle = \"^0.9\"\n");
+    let o = flint(&game, &["check", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let doc = json(&o);
+    let errors: Vec<&serde_json::Value> = doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "error")
+        .collect();
+    assert_eq!(errors.len(), 1, "{doc:#}");
+    let bad = errors[0];
+    assert_eq!(bad["code"], "bad-manifest");
+    assert_eq!(bad["field"], "packages.vehicle");
+    assert!(
+        bad["file"].as_str().unwrap().ends_with("flint.toml"),
+        "{bad}"
+    );
+    let message = bad["message"].as_str().unwrap();
+    assert!(
+        message.contains("`vehicle = \"^0.9\"`") && message.contains("`vehicle` is 0.1.0"),
+        "{message}"
+    );
+    assert_eq!(
+        bad["hint"],
+        "write `vehicle = \"^0.1\"` (the version on disk) or `vehicle = \"*\"`"
+    );
+    let o = flint(&game, &["build", "--dry-run"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    assert!(said(&o).contains("`vehicle = \"^0.9\"`"), "{}", said(&o));
+
+    for passes in ["vehicle = \"^0.1\"\n", "vehicle = \"*\"\n"] {
+        set_packages(&game, passes);
+        let o = flint(&game, &["check"]);
+        assert!(o.status.success(), "{passes}: {}", said(&o));
+    }
+
+    // A game's own package asking for an engine API this one isn't
+    let mine = game.join("packages/mine");
+    std::fs::create_dir_all(&mine).unwrap();
+    std::fs::write(
+        mine.join("package.toml"),
+        "[package]\nname = \"mine\"\nversion = \"0.1.0\"\ntier = \"game\"\n\
+         summary = \"A package from a newer engine\"\nengine = \"^0.2\"\n",
+    )
+    .unwrap();
+    let o = flint(&game, &["check", "--json"]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    let doc = json(&o);
+    let bad = with_code(&doc, "bad-package");
+    assert_eq!(bad.len(), 1, "{doc:#}");
+    assert_eq!(bad[0]["field"], "package.engine");
+    let message = bad[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`engine = \"^0.2\"`") && message.contains("`api` is 0.1.0"),
+        "{message}"
+    );
+}

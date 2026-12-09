@@ -152,6 +152,9 @@ pub struct LaunchOptions {
     /// to an entity the player spawns in every scene it enters (`playtest`,
     /// then `playtest_2` ...), loaded beside the scene's own scripts.
     pub test_scripts: Vec<std::path::PathBuf>,
+    /// `--sound-out FILE` (#2067): the stepped run's mix, kept from its
+    /// first sample and written there as a WAV at the exit.
+    pub sound_out: Option<std::path::PathBuf>,
     /// `--inspect-listen` (#713): the loopback socket that answers queries
     /// about the live world, handed to its subsystem at the start.
     #[cfg(not(target_arch = "wasm32"))]
@@ -198,6 +201,7 @@ impl Default for LaunchOptions {
             load_report: false,
             headless_screen: None,
             test_scripts: Vec::new(),
+            sound_out: None,
             #[cfg(not(target_arch = "wasm32"))]
             inspect: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -245,6 +249,7 @@ impl std::fmt::Debug for LaunchOptions {
             load_report,
             headless_screen,
             test_scripts,
+            sound_out,
             #[cfg(not(target_arch = "wasm32"))]
             inspect,
             #[cfg(not(target_arch = "wasm32"))]
@@ -282,7 +287,8 @@ impl std::fmt::Debug for LaunchOptions {
             .field("save_seed", save_seed)
             .field("load_report", load_report)
             .field("headless_screen", headless_screen)
-            .field("test_scripts", test_scripts);
+            .field("test_scripts", test_scripts)
+            .field("sound_out", sound_out);
         #[cfg(not(target_arch = "wasm32"))]
         s.field("inspect", &inspect.is_some())
             .field("world_dump", &world_dump.is_some());
@@ -604,6 +610,9 @@ pub(super) struct Outcome {
     /// read from and why (#723). The scene playing then is kept, and the run
     /// exits non-zero when it ends.
     pub(super) scene_failure: Option<String>,
+    /// Why `--sound-out`'s file wasn't written at the exit (#2067).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) sound_out_failure: Option<String>,
 }
 
 /// What the styles keep between frames.

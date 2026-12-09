@@ -13,6 +13,7 @@
 //! | a one-shot that played | a cross, fading over two seconds |
 //! | one refused, past its `max` | a red X where it would have been |
 //! | one stolen by the cap | an amber X where it was |
+//! | the listener, when it is not the camera (a walker's eye under a script's camera, #2098) | a small white sphere where the ears are |
 //!
 //! Each is its bus's colour ([`bus_color`]). In the player the sounds
 //! scripts place are drawn with the scene's sources, as they play; a capture
@@ -56,6 +57,10 @@ pub const CULLED: [f32; 4] = [0.62, 0.62, 0.66, 0.6];
 pub const REFUSED: [f32; 4] = [1.0, 0.27, 0.22, 1.0];
 /// A one-shot stopped to make room for another.
 pub const STOLEN: [f32; 4] = [1.0, 0.72, 0.15, 1.0];
+/// The listener, drawn where it is when that is not the camera (#2098).
+pub const EARS: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
+/// The listener's sphere, metres.
+const EARS_SIZE: f32 = 0.25;
 
 const MIN_WIDTH: f32 = 2.0;
 const MAX_WIDTH: f32 = 1.25;
@@ -216,6 +221,11 @@ fn draw_reaches(
         let f = eye.forward;
         at_eye + Vec3::new(f[0], f[1], f[2]) * AHEAD - Vec3::new(0.0, BELOW, 0.0)
     } else {
+        // Ears away from the camera (a walker's eye while a script flies
+        // the camera, #2098): where they are, so the lines say whose they are
+        if parts.listening {
+            sphere(out, ears, EARS_SIZE, EARS, LISTEN_WIDTH, false);
+        }
         ears
     };
     let mut drawn = Drawn {

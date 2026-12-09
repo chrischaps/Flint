@@ -669,12 +669,21 @@ impl PlayerArgs {
             world.entity_count()
         );
 
-        let mut app = PlayerApp::new(
+        // A stepped run mixes on the game clock with no device (#2067): its
+        // sound keeps time with its frames, whatever the wall clock does, and
+        // is the same every run (a filmed take's `--sound-out`). Nothing
+        // reaches the speakers
+        let output = match args.frame_step {
+            Some(step) if step > 0.0 => flint_package::sound::Output::Stepped,
+            _ => flint_package::sound::Output::Device,
+        };
+        let mut app = PlayerApp::with_audio(
             world,
             scene,
             args.fullscreen,
             args.input_config.clone(),
             scene_file.scene.input_config.clone(),
+            output,
         );
         // Msaa, render scale, quality, styles, touch, frame step and seed,
         // perf...: what the web and Android set through the same call

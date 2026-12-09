@@ -321,6 +321,13 @@ impl MixerBackend for Remote {
     fn game_clock(&self) -> Option<f64> {
         None
     }
+    // Its samples are the worklet's, on the browser's clock.
+    fn keep_mix(&mut self) -> bool {
+        false
+    }
+    fn take_mix(&mut self) -> Option<flint_core::sound::Mix> {
+        None
+    }
 
     /// Commands sent while the worklet starts wait for it, as every call's
     /// do; the clock's ticks come back in its reports.

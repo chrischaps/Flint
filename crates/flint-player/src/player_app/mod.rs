@@ -111,6 +111,9 @@ pub mod playtest_warnings;
 #[cfg(test)]
 mod procgen_extension_tests;
 mod quality;
+// A rebind captures a whole stick for an axis2d action (#1828)
+#[cfg(test)]
+mod rebind_capture_tests;
 pub mod render_scale;
 mod sampler_marks;
 mod scene_entry;
@@ -132,6 +135,10 @@ mod script_duck_tests;
 mod script_meter_tests;
 #[cfg(test)]
 mod script_sound_tests;
+#[cfg(test)]
+mod script_source_meter_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod sound_out;
 mod state;
 mod stats_view;
 pub mod style_commands;
