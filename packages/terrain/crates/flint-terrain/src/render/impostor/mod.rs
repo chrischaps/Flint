@@ -277,8 +277,8 @@ struct GpuKind {
     /// This camera's tiles, nearest first.
     order: Vec<u32>,
     bind: wgpu::BindGroup,
-    // Kept alive for the bind group
-    _textures: [wgpu::Texture; 2],
+    // Kept alive for the bind group, and counted (`texture_bytes`)
+    textures: [wgpu::Texture; 2],
     _buffers: [CountedBuffer; 2],
 }
 
@@ -672,7 +672,7 @@ fn upload_kind(
         tiles,
         order: Vec::new(),
         bind,
-        _textures: [albedo, normal],
+        textures: [albedo, normal],
         _buffers: [kind_buffer, trees],
     }
 }
@@ -829,6 +829,15 @@ impl RenderFeature for ImpostorFeature {
 
     fn targets(&self) -> Vec<(&'static str, wgpu::Texture)> {
         Vec::new()
+    }
+
+    /// Each kind's atlas, albedo and normals (#1924).
+    fn texture_bytes(&self) -> u64 {
+        self.kinds
+            .iter()
+            .flat_map(|k| &k.textures)
+            .map(flint_render::gpu_counts::bytes_of)
+            .sum()
     }
 
     fn entity_components(&self) -> &'static [&'static str] {
