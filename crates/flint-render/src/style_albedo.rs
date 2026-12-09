@@ -36,6 +36,8 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// One opaque mesh, with its cached transform and material bind groups.
 pub(crate) struct AlbedoMesh<'a> {
     pub vertex_buffer: &'a wgpu::Buffer,
+    /// Where its vertices start in `vertex_buffer`, in bytes.
+    pub vertex_offset: wgpu::BufferAddress,
     pub index_buffer: &'a wgpu::Buffer,
     pub index_count: u32,
     pub transform_bind_group: &'a wgpu::BindGroup,
@@ -277,7 +279,7 @@ impl StyleAlbedoPass {
             if let Some(bones) = m.bones {
                 pass.set_bind_group(3, bones, &[]);
             }
-            pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(0, m.vertex_buffer.slice(m.vertex_offset..));
             pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.index_count, 0, 0..1);
         }

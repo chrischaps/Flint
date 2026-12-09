@@ -732,6 +732,10 @@ pub type Aabb = ([f32; 3], [f32; 3]);
 #[derive(Clone)]
 pub struct MeshRef {
     pub vertex: Arc<crate::gpu_counts::CountedBuffer>,
+    /// Where its vertices start in [`vertex`](Self::vertex), in bytes:
+    /// meshes that share one buffer each draw from their own offset
+    /// (#1948: a streamed terrain tile's chunks); 0 for a buffer of its own.
+    pub vertex_offset: wgpu::BufferAddress,
     pub index: Arc<crate::gpu_counts::CountedBuffer>,
     pub index_count: u32,
     /// Its model matrix: the shadow pass writes it into its own slots.

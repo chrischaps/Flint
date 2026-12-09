@@ -25,6 +25,8 @@ use std::sync::Arc;
 #[derive(Clone, Copy)]
 pub(super) struct MeshView<'a> {
     pub vertex: &'a wgpu::Buffer,
+    /// Where its vertices start in `vertex`, in bytes ([`MeshRef::vertex_offset`](crate::feature::MeshRef::vertex_offset)).
+    pub vertex_offset: wgpu::BufferAddress,
     pub index: &'a wgpu::Buffer,
     pub index_count: u32,
     /// Group 0, the core's transform layout.
@@ -253,6 +255,7 @@ impl<'a> Answers<'a> {
     fn static_mesh(&self, d: &'a super::DrawCall) -> MeshView<'a> {
         MeshView {
             vertex: &d.vertex_buffer,
+            vertex_offset: 0,
             index: &d.index_buffer,
             index_count: d.index_count,
             transform: &d.transform_bind_group,
@@ -273,6 +276,7 @@ impl<'a> Answers<'a> {
     ) -> MeshView<'a> {
         MeshView {
             vertex: &m.vertex,
+            vertex_offset: m.vertex_offset,
             index: &m.index,
             index_count: m.index_count,
             transform: &m.transform,

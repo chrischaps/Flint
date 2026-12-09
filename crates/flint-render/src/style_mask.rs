@@ -1232,6 +1232,8 @@ impl FieldUniform {
 pub(crate) enum MaskShape<'a> {
     Mesh {
         vertex_buffer: &'a wgpu::Buffer,
+        /// Where its vertices start in `vertex_buffer`, in bytes.
+        vertex_offset: wgpu::BufferAddress,
         index_buffer: &'a wgpu::Buffer,
         index_count: u32,
         transform_bind_group: &'a wgpu::BindGroup,
@@ -1278,6 +1280,8 @@ impl MaskDraw<'_> {
 /// (#290): its own cached transform and material bind groups.
 pub(crate) struct VeilMesh<'a> {
     pub vertex_buffer: &'a wgpu::Buffer,
+    /// Where its vertices start in `vertex_buffer`, in bytes.
+    pub vertex_offset: wgpu::BufferAddress,
     pub index_buffer: &'a wgpu::Buffer,
     pub index_count: u32,
     pub transform_bind_group: &'a wgpu::BindGroup,
@@ -2144,7 +2148,7 @@ impl StyleMaskPass {
             if let Some(bones) = m.bones {
                 pass.set_bind_group(3, bones, &[]);
             }
-            pass.set_vertex_buffer(0, m.vertex_buffer.slice(..));
+            pass.set_vertex_buffer(0, m.vertex_buffer.slice(m.vertex_offset..));
             pass.set_index_buffer(m.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.index_count, 0, 0..1);
         }
@@ -2366,6 +2370,7 @@ fn record_draws(
         match &d.shape {
             MaskShape::Mesh {
                 vertex_buffer,
+                vertex_offset,
                 index_buffer,
                 index_count,
                 transform_bind_group,
@@ -2401,7 +2406,7 @@ fn record_draws(
                 if let Some(bones) = bones {
                     pass.set_bind_group(2, *bones, &[]);
                 }
-                pass.set_vertex_buffer(0, vertex_buffer.slice(..));
+                pass.set_vertex_buffer(0, vertex_buffer.slice(*vertex_offset..));
                 pass.set_index_buffer(index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*index_count, 0, 0..1);
             }

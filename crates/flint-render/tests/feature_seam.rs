@@ -411,6 +411,7 @@ impl RenderFeature for Toy {
                 self.meshes.push(ToyMesh {
                     mesh: MeshRef {
                         vertex: Arc::new(vertex),
+                        vertex_offset: 0,
                         index: Arc::new(index),
                         index_count: indices.len() as u32,
                         model: identity,

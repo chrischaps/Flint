@@ -251,6 +251,7 @@ impl SceneRenderer {
                         if let Some(material) = mesh.material {
                             veil.meshes.push(crate::style_mask::VeilMesh {
                                 vertex_buffer: mesh.vertex,
+                                vertex_offset: mesh.vertex_offset,
                                 index_buffer: mesh.index,
                                 index_count: mesh.index_count,
                                 transform_bind_group: mesh.transform,
@@ -558,6 +559,7 @@ fn mask_draw<'a>(
         Geometry::Mesh(m) => (
             MaskShape::Mesh {
                 vertex_buffer: m.vertex,
+                vertex_offset: m.vertex_offset,
                 index_buffer: m.index,
                 index_count: m.index_count,
                 transform_bind_group: m.transform,
@@ -594,6 +596,7 @@ fn mask_draw<'a>(
 fn albedo_mesh(a: Answers<'_>) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
     let MeshView {
         vertex,
+        vertex_offset,
         index,
         index_count,
         transform,
@@ -603,6 +606,7 @@ fn albedo_mesh(a: Answers<'_>) -> Option<crate::style_albedo::AlbedoMesh<'_>> {
     } = a.albedo()?;
     Some(crate::style_albedo::AlbedoMesh {
         vertex_buffer: vertex,
+        vertex_offset,
         index_buffer: index,
         index_count,
         transform_bind_group: transform,

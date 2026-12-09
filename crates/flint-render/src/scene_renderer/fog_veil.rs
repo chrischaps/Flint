@@ -513,7 +513,7 @@ impl SceneRenderer {
             if let Some(bones) = m.bones {
                 pass.set_bind_group(3, bones, &[]);
             }
-            pass.set_vertex_buffer(0, m.vertex.slice(..));
+            pass.set_vertex_buffer(0, m.vertex.slice(m.vertex_offset..));
             pass.set_index_buffer(m.index.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..m.index_count, 0, 0..1);
         }
