@@ -39,6 +39,7 @@ use flint_render::gpu_counts::CountedQueue;
 use pipeline::{GrassDrawArgsPair, GrassPipeline};
 use serde::{Deserialize, Serialize};
 use state::GrassRenderer;
+pub use state::TerrainPatch;
 use std::sync::Arc;
 
 /// The package's name: the feature's, its capture section's.

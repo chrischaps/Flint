@@ -791,14 +791,13 @@ tile = [1, 0]
 - **Snow:** each tile reads the window of the range's splat map it covers, with a texel or two of its neighbours' past the edge, so the blend runs on over the border.
 - **Levels of detail:** with `lod_distance`, a chunk on a border with another tile hangs its skirts there too, so either side may draw any level.
 - **What grows on it:** a recipe's `[[scatter]]` is placed over the whole range and each tile spawns what stands on its own area, so no tree stands twice on a seam and none is missing from one.
+- **Grass:** a scene grows one grass field, and over a range's tiles it is the whole range's (Flint#1923): the tiles' heights and splat windows laid back together into the range's own maps, so the tufts run on over a border as if it weren't there. Every tile whose grass is on grows; one with `"grass.enabled" = false` is left bare, and the field's other settings are the first growing tile's (a tile whose `grass.*` differ is told so at the load).
 
 **What the whole bake costs.** Time and memory grow with the range's texels, not the tiles in view. The package's Range (6 km at 2 m texels, 3073 x 3073) bakes in about 5 s in a release build and holds 72 MB of heights and splat; the disk cache answers in 50 ms after that, so the cost is paid once for each recipe and machine. The same 6 km at 1 m (6145 x 6145) bakes in about 20 s and holds 288 MB, and each tile's own load grows with it (its chunks are four times as many). A bake can't be split by tile and give the same ground: a falloff's `sink` and the final normalization read the whole range, and erosion carries material across borders. The measurements are in Flint's `docs/design/range-bake-1925.md` (Flint#1925).
 
 A tile stands where its entity's transform puts the range's corner, plus its column's widths and its row's depths. A recipe with `tiles` named by a terrain with no `tile` draws the whole range as one terrain. A tile takes no `heightmap` or `splat_map` of its own (it is cut from its recipe), and `flint check` names a tile outside its range or a resolution that can't be cut.
 
-**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame.
-
-**Not yet:** grass, one field a scene, grows on the first tile.
+**The ground is every tile's.** `terrain_height`, `terrain_normal`, `terrain_slope` and `terrain_surface` (and a package's `SceneGround::at`) answer for whichever tile a point is on. A ball rolled across the corner where four tiles meet rolls the range's own path: in the package's test it is within 0.2 mm of the same ball on the range drawn whole after 3 s and 50 m, crossing each border on the same frame. The grass is the range's too: a 2 x 2 meadow with `[grass]` on its recipe, looked at across the corner, draws within one level of 255 of the same recipe drawn whole, in all but 51 pixels of 960 x 540 (`tests/fixtures/scenes/terrain/meadow_range.scene.toml`).
 
 ## Tiles That Stream
 
@@ -851,7 +850,9 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 
 **A tile that isn't in still stands (Flint#1893).** A range is in view from anywhere on it, out to its far edge kilometres off, so every tile that streams keeps a *stand-in* from the scene's load on: the tile as one mesh at its coarsest level of detail (every fourth vertex of a 64-quad chunk, each with the position, normal and uv the tile's own chunk gives it), a skirt hung round its edge, with the tile's own material. It draws, and casts its shadow, whenever the tile isn't in, and goes the frame the tile's chunks are all up. A tile past twice its `lod_distance` draws exactly those triangles, so with a load radius past that (the Range example's 600 m against 320) nothing of the shape changes as a tile comes or goes. The trees a tile's `[[scatter]]` places are handed to the [impostors](#trees-past-a-distance) at the load too, every tile's, so the far forest stands on the stand-ins: a tile that streams in spawns its trees' meshes, which fade in near the camera over cards already there, and one that streams out leaves its cards. A [far ring](#a-far-ring) stands round the whole range, the tiles not in as well, stitched to their border. On the bench the eight stand-ins (and their trees) are made in 90 ms at the load from the bake cache, about 450 ms with the Range example's 66,000 trees to place.
 
-**Not yet:** grass grows on the first tile the scene's load built. Saving a far ring's recipe while the game runs doesn't rebake it (Flint#1945), and a tile's stand-in keeps the recipe it was loaded with.
+**Grass comes with its tile.** The range's grass field is laid at the load with the tiles that are in, and the rest of it left bare; a tile that streams in is written into the field the frame it arrives, so its grass is there before the camera is (Flint#1923). One that streams out leaves its part of the field as it was, which is the range's, and grows nothing out of the camera's reach anyway.
+
+**Not yet:** saving a far ring's recipe while the game runs doesn't rebake it (Flint#1945), and a tile's stand-in keeps the recipe it was loaded with.
 
 ## A Far Ring
 
@@ -934,7 +935,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 
 - **A far ring is fixed at the load** --- its steps and its hole are made for the ground the scene starts with (every tile of a streamed range, in or not), and saving its recipe while the game runs doesn't rebake it (Flint#1945)
 - **A body needs its tile in** --- physics stands a body only on ground that is in, which is ground within a tile's load radius of the camera: a dynamic body the camera leaves behind falls through once its tile streams out (Flint#1975)
-- **One grass field a scene** --- of several terrains, grass grows on the first
+- **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
 - **CPU-side simulation** --- no GPU compute for terrain generation
