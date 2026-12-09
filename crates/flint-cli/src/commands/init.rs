@@ -36,6 +36,8 @@ use flint_core::package::{self, Package, Packages, Tier};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod scene_cut;
+
 #[derive(clap::Args)]
 pub struct InitArgs {
     /// The directory to create. Its last part is the project's name. With
@@ -96,6 +98,9 @@ macro_rules! template {
         include_str!(concat!("../../templates/", $path))
     };
 }
+
+/// Where each template's first scene goes.
+const SCENE: &str = "scenes/main.scene.toml";
 
 /// In every project, whatever the template.
 const SHARED: &[File] = &[
@@ -167,6 +172,14 @@ impl Template {
                 ("scripts/player.rhai", template!("2d/scripts/player.rhai")),
             ],
         }
+    }
+
+    /// The text of the template's first scene, [`SCENE`].
+    fn scene(self) -> &'static str {
+        self.files()
+            .iter()
+            .find(|(path, _)| *path == SCENE)
+            .map_or("", |(_, text)| text)
     }
 
     /// One sentence for the agent guide's opening.
@@ -363,14 +376,42 @@ pub fn run(args: InitArgs) -> Result<()> {
         EngineMode::Path => Some(slashed(&engine_checkout(args.engine_path.as_deref())?)),
         EngineMode::Subtree => Some("engine".to_string()),
         EngineMode::None => None,
-    };
-    let schemas = match &engine_dir {
+    }; // The standard packages this flint lacks, which it would refuse the
+       // project for listing (#2189): of the engine named by path, else of the
+       // tree this flint was built from
+    let lacking = standard_lacking(
+        match args.engine {
+            EngineMode::Path => engine_dir.as_deref().map(Path::new),
+            _ => None,
+        },
+        crate::commands::package::lacks_package,
+    );
+    write_project(
+        &args,
+        engine_dir.as_deref(),
+        &lacking,
+        &this_flint(),
+        (&name, &id),
+    )
+}
+
+/// The project, written for a flint that lacks the standard packages
+/// `lacking` (the running one's, from [`run`]; any set, in a test).
+fn write_project(
+    args: &InitArgs,
+    engine_dir: Option<&str>,
+    lacking: &[Package],
+    flint: &str,
+    (name, id): (&str, &str),
+) -> Result<()> {
+    let dir = Path::new(args.dir());
+    let schemas = match engine_dir {
         Some(engine) => format!("[\"{engine}/schemas\", \"schemas\"]"),
         None => "[\"schemas\"]".to_string(),
     };
     // A bundle holds the engine's schemas at engine/schemas wherever they
     // came from, so a path outside the game is mounted there
-    let bundle_engine = match (args.engine, &engine_dir) {
+    let bundle_engine = match (args.engine, engine_dir) {
         (EngineMode::Path, Some(engine)) => format!(
             "\n# The engine's schemas live outside this project (flint.toml names them by\n\
              # path), so they are packed from there to engine/schemas in the bundle.\n\
@@ -397,17 +438,25 @@ pub fn run(args: InitArgs) -> Result<()> {
         ),
     };
     let template = args.template;
-    // The standard packages this flint lacks, which it would refuse the
-    // project for listing (#2189): of the engine named by path, else of the
-    // tree this flint was built from
-    let lacking = standard_lacking(
-        match args.engine {
-            EngineMode::Path => engine_dir.as_deref().map(Path::new),
-            _ => None,
-        },
-        crate::commands::package::lacks_package,
-    );
-    let packages = PackageLines::of(template, &lacking, &this_flint());
+    let names: Vec<String> = lacking.iter().map(|p| p.name.clone()).collect();
+    let packages = PackageLines::of(template, &names, flint);
+    // The scene without what the packages set false for this flint provide,
+    // which `flint check` would refuse it for using (#2227)
+    let off: Vec<&Package> = lacking
+        .iter()
+        .filter(|p| packages.left_out.contains(&p.name))
+        .collect();
+    let (scene_text, scene_cut) = scene_cut::cut(template.scene(), &off);
+    let blurb = match scene_cut::packages(&scene_cut).as_slice() {
+        [] => template.blurb().to_string(),
+        cut => format!(
+            "{} The flint that wrote it was built without {}, so the scene was written \
+             without what needs {}; a note at its top says what.",
+            template.blurb(),
+            scene_cut::list(cut),
+            if cut.len() == 1 { "it" } else { "them" },
+        ),
+    };
     // Where `import "menu"` finds the menu helpers
     let menu_lib = match args.engine {
         EngineMode::Subtree => "engine/scripts/lib/menu.rhai",
@@ -419,16 +468,16 @@ pub fn run(args: InitArgs) -> Result<()> {
         ("schemas_section", schemas_section.trim_end()),
         ("script_docs", script_docs.trim_end()),
         ("bundle_engine", &bundle_engine),
-        ("template_blurb", template.blurb()),
+        ("template_blurb", &blurb),
         ("scripts_note", template.scripts_note()),
         ("controls", template.controls()),
         ("menu_lib", menu_lib),
         ("template", template.name()),
         ("packages", &packages.lines),
-        ("engine", engine_dir.as_deref().unwrap_or("")),
+        ("engine", engine_dir.unwrap_or("")),
         ("schemas", &schemas),
-        ("name", &name),
-        ("id", &id),
+        ("name", name),
+        ("id", id),
     ];
 
     let mut written = Vec::new();
@@ -438,6 +487,10 @@ pub fn run(args: InitArgs) -> Result<()> {
         _ => &[MENU_LIB],
     };
     for (path, text) in SHARED.iter().chain(template.files()).chain(menu_copy) {
+        let text = match *path {
+            SCENE => scene_text.as_str(),
+            _ => text,
+        };
         let to = dir.join(path);
         if to.exists() {
             kept.push(*path);
@@ -451,12 +504,7 @@ pub fn run(args: InitArgs) -> Result<()> {
     }
 
     report(
-        &args,
-        &name,
-        engine_dir.as_deref(),
-        &packages,
-        &written,
-        &kept,
+        args, name, engine_dir, &packages, &scene_cut, &written, &kept,
     );
     Ok(())
 }
@@ -470,24 +518,23 @@ fn this_flint() -> String {
 }
 
 /// The standard packages `lacks` says this flint lacks (#2189), by name,
-/// read from `engine`'s `packages/` (an `--engine path` checkout, which
+/// each once, their manifests read from `engine`'s `packages/` (an `--engine path` checkout, which
 /// `flint check` reads them from too), else from the manifests compiled
 /// into this flint. A project that lists one (an empty `[packages]` lists
 /// every standard package) is refused by this same flint as
 /// `unbuilt-package`.
-fn standard_lacking(engine: Option<&Path>, lacks: impl Fn(&Package) -> bool) -> Vec<String> {
+fn standard_lacking(engine: Option<&Path>, lacks: impl Fn(&Package) -> bool) -> Vec<Package> {
     let manifests = engine
         .map(|e| Packages::read(&e.join(package::PACKAGES_DIR)).packages)
         .filter(|read| !read.is_empty())
         .unwrap_or_else(crate::commands::absent::manifests);
-    let mut names: Vec<String> = manifests
-        .iter()
+    let mut lacking: Vec<Package> = manifests
+        .into_iter()
         .filter(|m| m.tier == Tier::Standard && lacks(m))
-        .map(|m| m.name.clone())
         .collect();
-    names.sort();
-    names.dedup();
-    names
+    lacking.sort_by(|a, b| a.name.cmp(&b.name));
+    lacking.dedup_by(|a, b| a.name == b.name);
+    lacking
 }
 
 /// What init writes under flint.toml's `[packages]`: the template's lines,
@@ -589,6 +636,7 @@ fn report(
     name: &str,
     engine: Option<&str>,
     packages: &PackageLines,
+    scene_cut: &[scene_cut::Dropped],
     written: &[&str],
     kept: &[&str],
 ) {
@@ -645,6 +693,24 @@ fn report(
         say!("  This flint was built without {it}, and refuses the project while {is}");
         say!("  listed, so flint.toml sets {it} false. To have {back} and");
         say!("  run `flint build`, which builds a flint with what flint.toml lists.");
+        say!();
+    }
+    // What the scene was written without, so `flint check` takes it (#2227)
+    let cut = scene_cut::packages(scene_cut);
+    if !cut.is_empty() {
+        say!(
+            "So {SCENE} is written without what needs {}",
+            if cut.len() == 1 { "it:" } else { "them:" }
+        );
+        let pad = cut.iter().map(|n| n.len()).max().unwrap_or(0) + 2;
+        for name in &cut {
+            let first = format!("  {name:<pad$}");
+            let rest = format!("  {:pad$}", "");
+            for line in scene_cut::wrapped(&first, &rest, &scene_cut::said(scene_cut, name), 78) {
+                say!("{line}");
+            }
+        }
+        say!("  A note at the scene's top says the same.");
         say!();
     }
     for missing in &packages.listed_lacking {
@@ -710,6 +776,9 @@ fn report(
         }
         if !packages.listed_lacking.is_empty() {
             doc["listed_lacking"] = serde_json::json!(packages.listed_lacking);
+        }
+        if !scene_cut.is_empty() {
+            doc["scene_left_out"] = scene_cut.iter().map(|d| d.json()).collect();
         }
         doc
     });
@@ -984,7 +1053,7 @@ mod tests {
         let lacking = standard_lacking(Some(&built_from()), |_| false);
         assert!(lacking.is_empty(), "{lacking:?}");
         for t in [Template::Walk, Template::Blank, Template::TwoD] {
-            let p = PackageLines::of(t, &lacking, "flint");
+            let p = PackageLines::of(t, &[], "flint");
             assert_eq!(p.lines, t.packages(), "{}", t.name());
             assert!(p.left_out.is_empty() && p.listed_lacking.is_empty());
         }
@@ -1000,7 +1069,10 @@ mod tests {
     fn a_flint_without_procgen_makes_a_project_it_takes() {
         let lacks = |m: &Package| m.name == "procgen" || crate::commands::package::lacks_package(m);
         let engine = built_from();
-        let lacking = standard_lacking(Some(&engine), lacks);
+        let lacking: Vec<String> = standard_lacking(Some(&engine), lacks)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
         assert!(lacking.contains(&"procgen".to_string()), "{lacking:?}");
 
         let dir = std::env::temp_dir().join(format!("flint-2189-{}", std::process::id()));
@@ -1034,6 +1106,67 @@ mod tests {
             assert_eq!(packages_table(&p.lines)["procgen"].as_bool(), Some(false));
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// #2227: a flint lacking physics (and first-person) wrote blank and walk
+    /// projects whose scenes used them, so the first `flint check` the
+    /// summary names failed. A flint with no standard package at all, the
+    /// CI bootstraps' start, now makes each template a project `flint check`
+    /// takes: the scene is written without what the left-out packages
+    /// provide. The template's own scene in that project is still refused,
+    /// so the check sees the packages left out. (2d's `sprite`, which it
+    /// lists, is a warning in the summary: this flint has it, so this check
+    /// can't see that.)
+    #[test]
+    fn a_flint_without_any_standard_package_makes_projects_flint_check_takes() {
+        let engine = built_from();
+        let lacking = standard_lacking(Some(&engine), |_| true);
+        assert!(lacking.iter().any(|p| p.name == "physics"), "{lacking:?}");
+        let root = std::env::temp_dir().join(format!("flint-2227-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let checked = |dir: &Path| {
+            let files = crate::commands::bundle::project_files(dir).unwrap();
+            let subject = crate::check::Subject::project(dir, files, &[]);
+            let report = crate::check::run(&subject, crate::check::Checks::ALL);
+            report
+                .diagnostics
+                .into_iter()
+                .filter(|d| d.severity == flint_core::Severity::Error)
+                .map(|d| format!("{}: {}", d.code, d.message))
+                .collect::<Vec<_>>()
+        };
+        for t in [Template::Walk, Template::Blank, Template::TwoD] {
+            let dir = root.join(t.name());
+            let args = InitArgs {
+                name: Some(slashed(&dir)),
+                package: None,
+                template: t,
+                engine: EngineMode::Path,
+                engine_path: Some(engine.clone()),
+                force: false,
+            };
+            let engine_dir = slashed(&engine_checkout(Some(&engine)).unwrap());
+            write_project(&args, Some(&engine_dir), &lacking, "flint", ("x", "x")).unwrap();
+            assert_eq!(checked(&dir), Vec::<String>::new(), "{}", t.name());
+
+            let scene = dir.join(SCENE);
+            let written = fs::read_to_string(&scene).unwrap();
+            let whole = fill(t.scene(), &[("name", "x")]);
+            if t == Template::TwoD {
+                // It uses nothing the flint lacks that it doesn't list
+                assert_eq!(written, whole);
+                continue;
+            }
+            assert!(written.contains("was built without"), "{written}");
+            fs::write(&scene, whole).unwrap();
+            let refused = checked(&dir);
+            assert!(
+                refused.iter().any(|e| e.starts_with("unlisted-package")),
+                "{}: {refused:?}",
+                t.name()
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// The 2d template sets physics false itself and lists sprite: a flint

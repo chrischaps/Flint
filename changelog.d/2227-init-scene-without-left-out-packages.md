@@ -1,0 +1,4 @@
+### `flint init` writes a scene its flint takes when the flint lacks physics or first-person (#2227)
+**Package.** engine
+**What changed.** A flint built without a standard package already set it `false` in the new project's `[packages]` (#2189), but the blank and walk templates' scenes still used physics' `rigidbody` and `collider` and first-person's `player`, so the first `flint check` the summary named failed. Now the scene is written without what the left-out packages provide: the walk's player goes, and the ground, box, plinth and stones keep their look but lose their bodies and colliders. A note at the top of `scenes/main.scene.toml` lists what went, the summary says it after `Left out:`, and `--json` adds `scene_left_out`. A flint with every standard package writes the same project as before.
+**What to do.** Nothing. To get the parts back, delete the `= false` lines, run `flint build`, and run `flint init` with the flint it builds to get the whole scene.
