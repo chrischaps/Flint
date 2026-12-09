@@ -1,0 +1,4 @@
+### A range's tiles share their layer textures; the perf report counts the terrain's (#1924)
+**Package.** terrain
+**What changed.** The tiles of a range (`[geometry] tiles`) that name the same layer or normal-map file now hold one texture for it, not one a tile: a 2 x 2 range with four 2048² colours and four 2048² normal maps holds about 450 MB less. A layer named twice in one recipe (two layers of the same file) is loaded once too. Each tile keeps its own splat map. A layer file saved during play is read again at the next rebake, once for the whole range. `[perf] GPU memory at exit`, F2 and the perf report's `model_textures_mb` now include the terrain's splat maps and layers and the impostor atlases, which they used to leave out, so the figure for a scene with terrain is larger than before.
+**What to do.** Nothing.
