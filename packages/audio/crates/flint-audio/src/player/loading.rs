@@ -60,9 +60,9 @@ pub fn load_audio_from_world(
     // Load audio files referenced by audio_source components: a `file` is a
     // path from the scene's directory or from any directory up to the
     // project root (`audio/hit.ogg`), by the project's one search.
-    for entity in world.all_entities() {
+    for &id in world.entities_with_component(comp::AUDIO_SOURCE) {
         // Through the typed view (ADR 0115), as flint-audio reads it
-        let source = world.view(entity.id, comp::AUDIO_SOURCE);
+        let source = world.view(id, comp::AUDIO_SOURCE);
         let Some(file_name) = source.opt_str("file") else {
             continue;
         };
