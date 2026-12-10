@@ -892,6 +892,12 @@ fn scale_galley(galley: &egui::Galley, s: f32) -> egui::Galley {
     };
     let ppp = galley.pixels_per_point;
     let snap = |p: egui::Pos2| egui::pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp);
+    // The HUD's jobs are one section each (`text_layout_job`); a job of
+    // several has no one spacing, and its pens are found without it
+    let letter_spacing = match galley.job.sections.as_slice() {
+        [one] => one.format.extra_letter_spacing,
+        _ => 0.0,
+    };
     let mut out = galley.clone();
     out.rect = rect(galley.rect);
     out.mesh_bounds = rect(galley.mesh_bounds);
@@ -899,26 +905,37 @@ fn scale_galley(galley: &egui::Galley, s: f32) -> egui::Galley {
         placed.pos = snap(pos(placed.pos));
         let mut row = (*placed.row).clone();
         row.size *= s;
-        // Each glyph's quad: its corner moved by the scale and put back on
-        // a whole pixel, as egui lays its own glyphs, so the rung's texels
-        // fall near the screen's pixels and the text stays crisp; its size
-        // scaled, so the glyphs grow with the text
-        let quads: Vec<usize> = row
+        // Each glyph's quad: its corner moved by the scale and put on a
+        // whole pixel, as egui lays its own glyphs, so the rung's texels
+        // fall on the screen's pixels and the text stays crisp (a quarter
+        // pixel's place reads soft: #2238 measured 0.52 of the ink solid
+        // where whole pixels keep 0.77); its size scaled, so the glyphs
+        // grow with the text. Which pixel is `spaced_pixels`' (#2238)
+        let pens = exact_pens(&row.glyphs, ppp, letter_spacing);
+        let vertices = &mut row.visuals.mesh.vertices;
+        let quads: Vec<(usize, egui::Pos2, f32)> = row
             .glyphs
             .iter()
-            .filter(|g| !g.uv_rect.is_nothing())
-            .map(|g| g.first_vertex as usize)
+            .zip(&pens)
+            .filter(|(g, _)| !g.uv_rect.is_nothing())
+            .filter_map(|(g, pen)| {
+                let first = g.first_vertex as usize;
+                let quad = vertices.get(first..first + 4)?;
+                let corner = quad
+                    .iter()
+                    .fold(egui::pos2(f32::MAX, f32::MAX), |m, v| m.min(v.pos));
+                // where the corner was before egui rounded the pen, scaled
+                let exact_px = (corner.x + pen - g.pos.x) * s * ppp;
+                Some((first, corner, exact_px))
+            })
             .collect();
-        let vertices = &mut row.visuals.mesh.vertices;
+        let xs = spaced_pixels(quads.iter().map(|q| q.2));
         let mut moved = vec![false; vertices.len()];
-        for first in quads {
+        for ((first, corner, _), x) in quads.into_iter().zip(xs) {
             let Some(quad) = vertices.get_mut(first..first + 4) else {
                 continue;
             };
-            let corner = quad
-                .iter()
-                .fold(egui::pos2(f32::MAX, f32::MAX), |m, v| m.min(v.pos));
-            let to = snap(pos(corner));
+            let to = egui::pos2(x / ppp, (corner.y * s * ppp).round() / ppp);
             for v in quad {
                 v.pos = to + (v.pos - corner) * s;
             }
@@ -942,6 +959,99 @@ fn scale_galley(galley: &egui::Galley, s: f32) -> egui::Galley {
         placed.row = Arc::new(row);
     }
     out
+}
+
+/// Whole pixels for a row's glyphs whose exact places, in pixels and in
+/// order, are `exact`, chosen for even gaps (#2238). Each glyph rounded to
+/// its nearest pixel is within half a pixel of its place, but a gap
+/// between two is then within a whole one: one glyph half a pixel left and
+/// the next half a pixel right, and the line read "s tepped". What the eye
+/// sees is the gaps, so each glyph takes one of the two pixels either side
+/// of its place (within a pixel of it), the row chosen together so the
+/// squares of the gaps' errors add up least, with a little pull to the
+/// places so the row doesn't wander: a gap's error then grows, now and
+/// then, to just over half a pixel, where rounding leaves it up to one.
+fn spaced_pixels(exact: impl IntoIterator<Item = f32>) -> Vec<f32> {
+    /// What a glyph's own error costs beside its gap's: enough to keep a
+    /// row near its places, little enough that gaps come first.
+    const PULL: f32 = 0.05;
+    let places: Vec<f32> = exact.into_iter().collect();
+    let Some(&first) = places.first() else {
+        return Vec::new();
+    };
+    // Each glyph's two pixels: 0 the one below its place, 1 the one above
+    let pixel = |x: f32, side: usize| x.floor() + side as f32;
+    let error = |x: f32, side: usize| pixel(x, side) - x;
+    // cost[side]: the least cost of the row so far ending on that side;
+    // from[i][side]: the side glyph i - 1 took on that row
+    let mut cost = [0, 1].map(|side| PULL * error(first, side).powi(2));
+    let mut from: Vec<[usize; 2]> = Vec::with_capacity(places.len());
+    from.push([0, 0]);
+    for pair in places.windows(2) {
+        let (before, x) = (pair[0], pair[1]);
+        let mut next = [f32::MAX; 2];
+        let mut took = [0; 2];
+        for side in 0..2 {
+            for (prev, so_far) in cost.iter().enumerate() {
+                let step = error(x, side) - error(before, prev);
+                let c = so_far + step * step + PULL * error(x, side).powi(2);
+                if c < next[side] {
+                    next[side] = c;
+                    took[side] = prev;
+                }
+            }
+        }
+        cost = next;
+        from.push(took);
+    }
+    let mut side = if cost[0] <= cost[1] { 0 } else { 1 };
+    let mut out = vec![0.0; places.len()];
+    for i in (0..places.len()).rev() {
+        out[i] = pixel(places[i], side);
+        side = from[i][side];
+    }
+    out
+}
+
+/// Where egui's pen was for each of a row's `glyphs`, in points, before it
+/// put the glyph on a whole pixel (#2238). Without subpixel bins (the
+/// ladder twins) egui keeps only the rounded place, `Glyph::pos`; its pen
+/// is the first glyph's place plus each advance, and `letter_spacing`
+/// (points) before every glyph that advances (a ligature's continuation and
+/// a combining mark advance nothing and take none), which this adds up
+/// again. A sum that doesn't round to the place egui gave (a mark the
+/// shaper offset, a job of several spacings) takes that place, and the pen
+/// goes on from it.
+fn exact_pens(glyphs: &[egui::epaint::text::Glyph], ppp: f32, letter_spacing: f32) -> Vec<f32> {
+    // f32 sums of advances may land a hair the other side of a half pixel
+    const SLACK_PX: f32 = 1e-3;
+    let mut pens = Vec::with_capacity(glyphs.len());
+    let mut pen: Option<f32> = None; // in pixels
+    for g in glyphs {
+        let placed = g.pos.x * ppp;
+        let advances = g.advance_width > 0.0;
+        let summed = pen.map(|p| {
+            if advances {
+                p + letter_spacing * ppp
+            } else {
+                p
+            }
+        });
+        let exact = match summed {
+            Some(x) if (x - placed).abs() <= 0.5 + SLACK_PX => x,
+            Some(x) if !advances => {
+                // offset by the shaper: drawn where egui put it, and the
+                // pen stays where the sum is
+                pens.push(placed / ppp);
+                pen = Some(x);
+                continue;
+            }
+            _ => placed,
+        };
+        pens.push(exact / ppp);
+        pen = Some(exact + g.advance_width * ppp);
+    }
+    pens
 }
 
 #[cfg(test)]
@@ -1518,6 +1628,110 @@ monospace = "terminal"
         assert_eq!(alias_key("a/../B.ttf").as_deref(), Some("B"));
         assert_eq!(alias_key("/abs/x.ttf"), None);
         assert_eq!(alias_key("C:/fonts/x.ttf"), None);
+    }
+
+    /// #2238: whole pixels for 11 800 gaps between glyphs at random places,
+    /// each glyph within a pixel of its place: the worst gap is under 0.7
+    /// of a pixel off its exact width and one in sixteen is over half,
+    /// where each glyph rounded to its nearest pixel leaves gaps nearly a
+    /// whole pixel off, and one in four over half.
+    #[test]
+    fn spaced_pixels_keep_the_gaps_even() {
+        let mut seed = 0x2238_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut worst_spaced, mut worst_nearest) = (0.0f32, 0.0f32);
+        let (mut over_spaced, mut over_nearest, mut gaps) = (0, 0, 0);
+        for _ in 0..200 {
+            let mut x = next() * 40.0 - 20.0;
+            let places: Vec<f32> = (0..60)
+                .map(|_| {
+                    x += 2.0 + next() * 10.0;
+                    x
+                })
+                .collect();
+            let pixels = spaced_pixels(places.iter().copied());
+            assert_eq!(pixels.len(), places.len());
+            for (i, (&px, &at)) in pixels.iter().zip(&places).enumerate() {
+                assert_eq!(px, px.round(), "a whole pixel");
+                assert!((px - at).abs() <= 1.0, "{px} for {at}");
+                if i > 0 {
+                    let off = (px - pixels[i - 1]) - (at - places[i - 1]);
+                    let nearest = (at.round() - places[i - 1].round()) - (at - places[i - 1]);
+                    worst_spaced = worst_spaced.max(off.abs());
+                    worst_nearest = worst_nearest.max(nearest.abs());
+                    over_spaced += usize::from(off.abs() > 0.5);
+                    over_nearest += usize::from(nearest.abs() > 0.5);
+                    gaps += 1;
+                }
+            }
+        }
+        let report = format!(
+            "worst gap {worst_spaced} ({over_spaced} of {gaps} over half a pixel), \
+             nearest {worst_nearest} ({over_nearest})"
+        );
+        assert!(worst_spaced < 0.7, "{report}");
+        assert!(over_spaced * 10 < gaps, "{report}");
+        assert!(worst_nearest > 0.9 && over_nearest * 5 > gaps, "{report}");
+        assert!(spaced_pixels(std::iter::empty()).is_empty());
+        assert_eq!(spaced_pixels([3.4]), [3.0], "the first is rounded");
+    }
+
+    /// #2238: the pens `exact_pens` finds are egui's own, before it put
+    /// each glyph on a whole pixel: every glyph's pen is the one before's
+    /// plus its advance and the spacing (none of them fell back on the
+    /// rounded place), with letter spacing and a ligature's continuation,
+    /// at 1 and 1.5 pixels a point.
+    #[test]
+    fn exact_pens_are_the_pens_egui_rounded() {
+        for ppp in [1.0f32, 1.5] {
+            let ctx = egui::Context::default();
+            install_fonts(&ctx, default_definitions());
+            let input = egui::RawInput {
+                viewports: std::iter::once((
+                    egui::ViewportId::ROOT,
+                    egui::ViewportInfo {
+                        native_pixels_per_point: Some(ppp),
+                        ..Default::default()
+                    },
+                ))
+                .collect(),
+                ..Default::default()
+            };
+            let _ = flint_debug_ui::run_headless_frame(&ctx, input, |_| {});
+            for spacing in [0.0f32, 1.3] {
+                for line in ["stepped at the fixed rate", "fifty office waffles, 0.25 s"] {
+                    let galley = ctx.fonts_mut(|f| {
+                        let font =
+                            egui::FontId::new(11.5, ladder_family(&egui::FontFamily::Proportional));
+                        f.layout_job(text_layout_job(line, font, egui::Color32::WHITE, spacing))
+                    });
+                    assert_eq!(galley.pixels_per_point, ppp);
+                    let glyphs = &galley.rows[0].glyphs;
+                    let pens = exact_pens(glyphs, ppp, spacing);
+                    assert!(
+                        pens.iter().any(|p| (p * ppp).fract().abs() > 0.01),
+                        "{line}: not the rounded places"
+                    );
+                    for i in 1..glyphs.len() {
+                        let gap = if glyphs[i].advance_width > 0.0 {
+                            spacing
+                        } else {
+                            0.0
+                        };
+                        let want = pens[i - 1] + glyphs[i - 1].advance_width + gap;
+                        assert!(
+                            (pens[i] - want).abs() < 1e-3,
+                            "{line:?} at {ppp}, spacing {spacing}: {:?} at {} for {want}",
+                            glyphs[i].chr,
+                            pens[i]
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

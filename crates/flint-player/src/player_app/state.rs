@@ -436,8 +436,12 @@ pub(super) struct Hud {
     pub(super) egui_input: egui_input::EguiInputGate,
     /// Set after the first egui pass: `Context::fonts()` panics before then,
     /// so the script `measure_text` closure falls back to an estimate until
-    /// this flips.
+    /// this flips. The fonts' install makes that pass (`build_fonts`,
+    /// #2237), so scripts never see the estimate.
     pub(super) egui_fonts_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// The texture updates of a pass no frame drew (`build_fonts`): the
+    /// font atlas, uploaded with the next frame's.
+    pub(super) pending_textures: PendingTextures,
     /// Script-driven 2D draw commands
     pub(super) draw_commands: Vec<DrawItem>,
     /// Depth-tested world text queued this frame (ADR 0104), laid out in
@@ -488,6 +492,7 @@ impl Default for Hud {
             egui_renderer: None,
             egui_input: Default::default(),
             egui_fonts_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            pending_textures: Default::default(),
             draw_commands: Vec::new(),
             world_texts: Vec::new(),
             world_lines: Vec::new(),
@@ -504,6 +509,27 @@ impl Default for Hud {
             key_table_open: false,
             debug: None,
         }
+    }
+}
+
+/// egui texture updates waiting for a frame to upload them (#2237). A run
+/// that never draws one (a playtest without `--render`) drops them unused:
+/// egui asserts on an unhandled delta (#944), so they are cleared first.
+#[derive(Default)]
+pub(super) struct PendingTextures(pub(super) egui::TexturesDelta);
+
+impl PendingTextures {
+    /// These, then `newer`: the delta a frame uploads.
+    pub(super) fn take_before(&mut self, newer: egui::TexturesDelta) -> egui::TexturesDelta {
+        let mut delta = std::mem::take(&mut self.0);
+        delta.append(newer);
+        delta
+    }
+}
+
+impl Drop for PendingTextures {
+    fn drop(&mut self) {
+        self.0.clear();
     }
 }
 

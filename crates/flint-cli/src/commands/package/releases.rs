@@ -13,7 +13,7 @@
 //! default source's (section 5): `FLINT_PACKAGE_SOURCE`, else `[sources]
 //! default`, else the engine repository.
 
-use super::game::{engine_move, newest, newest_stable, Game, Release, Releases};
+use super::game::{engine_move, needs_older, newest, newest_stable, Game, Release, Releases};
 use super::shown;
 use crate::commands::build::sources;
 use crate::output::{self, Answer};
@@ -143,9 +143,11 @@ pub(super) fn outdated(args: OutdatedArgs) -> Result<()> {
                 });
             }
         }
-        if let Some(n) = newest_stable(&all)
-            .filter(|n| !admits(&n.engine, &game.api) && fits.is_none_or(|f| n.version > f.version))
-        {
+        if let Some(n) = newest_stable(&all).filter(|n| {
+            !admits(&n.engine, &game.api)
+                && !needs_older(&n.engine, &game.api)
+                && fits.is_none_or(|f| n.version > f.version)
+        }) {
             let (tag, words) = engine_move(&game, &mut releases, &engine_source, n);
             row["newer"] = json!({
                 "version": n.version.to_string(),

@@ -92,8 +92,11 @@ TREE_BYTES = 107 * MB
 # pages (packages/<name>/docs/, #1563) and docs/' notes and ADRs.
 AREAS = [
     # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages); 11.0 at #1842,
-    # with room for Phase 4a's pages and their images (#1734)
-    ("book", ("docs/",), 14 * MB),
+    # with room for Phase 4a's pages and their images (#1734); 14.0 at 2026-12-10,
+    # when the cap went: docs/ is 1.8, the rest packages' pages and images. It
+    # is still counted, apart from the engine's area, and the tree's budget holds
+    # it. None is no cap.
+    ("book", ("docs/",), None),
     # 45.7 (#984: the 19.2 MB the fixtures borrowed); 49.9 after Phase 4a's
     # package lists (#1905), held at 37.7 by packing the goldens (#1918)
     ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)
@@ -311,12 +314,13 @@ def check(files: list[Path], names: set[str], report: bool) -> list[str]:
     if total > TREE_BYTES:
         problems.append(f"the tree is {total / MB:.1f} MB, over its {TREE_BYTES // MB} MB budget (ADR 0122)")
     for name, _, budget in AREAS:
-        if sizes[name] > budget:
+        if budget is not None and sizes[name] > budget:
             problems.append(f"{name} is {sizes[name] / MB:.1f} MB, over its {budget // MB} MB budget (ADR 0122)")
     if report:
         print(f"size-check: {len(files)} files, {total / MB:.1f} MB of {TREE_BYTES // MB} MB")
         for name, _, budget in AREAS:
-            print(f"  {name:14} {sizes[name] / MB:7.1f} MB of {budget // MB:4d} MB")
+            of = "no cap" if budget is None else f"of {budget // MB:4d} MB"
+            print(f"  {name:14} {sizes[name] / MB:7.1f} MB {of}")
     return problems
 
 

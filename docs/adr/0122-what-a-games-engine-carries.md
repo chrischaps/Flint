@@ -360,3 +360,19 @@ own repository since #1813) no longer reads it from here.
 
 Chris decided to raise it (2026-12-04), by the rule: the measurement plus
 about a tenth, as at #1842. The tree's budget stays the tripwire for bulk.
+
+### The book's area loses its cap (#2254, 2026-12-10)
+
+The book's area reached 14.0 MB of its 14, and main's `rustfmt` job (which
+runs `size-check.py`) went red on it from #2241. The area is `docs/` (1.8 MB:
+this ADR and the notes) and every package's own pages (#1563), and 82% of it is
+images: 9.8 MB of PNG and 1.2 MB of JPEG against 2.4 MB of Markdown, by file
+size on disk. The book itself left in #1753; what stayed is what a package
+carries. The cap did what the tree's budget already does, and with a few
+hundred bytes left it fired on ordinary growth.
+
+Chris decided to drop the cap (2026-12-10), not raise it. The area is still
+counted by `--report`, apart from the engine's, and the tree's 107 MB budget
+holds it with the rest. Where a package's pages and images should live as
+packages mature (the book's repository, the package's own) is a separate
+question, #2258.
