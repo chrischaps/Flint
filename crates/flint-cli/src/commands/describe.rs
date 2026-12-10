@@ -6,6 +6,7 @@
 //! flint describe --json     # the document
 //! flint describe --files    # and the project's files: what each holds (#2185)
 //! flint describe --file scenes/track.scene.toml   # one of them in full, with values
+//! flint describe --book      # the book's frame page: stages against perf phases (#2260)
 //! ```
 //!
 //! With `--files` or `--file`, `project` gains the project's id, the
@@ -23,8 +24,20 @@
 //! switch and a callback each say `package`, which is a `packages[]`
 //! entry's `name`; a script function says `module`, a `script_modules[]`
 //! entry's `name`; a step stage says `within`, a `stages[]` entry's
+//! `label`; a stage says `phase` (and `phases`), a `phases[]` entry's
 //! `label`. Modules and public items of a crate stay
 //! `tools/arch-analyzer`'s, joined by crate name.
+//!
+//! **The frame, two ways** (#2260): a package author thinks in the 17
+//! `stages[]`, and the perf readout (F2, `--perf`, the perf report, a
+//! hitch's line, a trace's `phases` track) in the 10 `phases[]`. Each stage
+//! has its `doc` (its variant's doc comment, `Stage::doc`, so one text) and
+//! the phase its subsystem calls are counted in, `flint_player::STAGE_PHASES`,
+//! which a test holds to the player's frame. A stage is named for the work
+//! it follows and a phase for the work it holds, so a subsystem at
+//! `scripts` is timed under `physics`. `pre_render` is two calls in two
+//! phases: `phases` lists both, `phase` is the last (`render`). Each phase
+//! has its `doc` and `wait` (the swapchain's time, not the player's).
 //!
 //! **The older commands are views of this one.** Each section is built by
 //! the function its command calls, so the two can't drift:
@@ -86,6 +99,7 @@ use std::collections::BTreeMap;
 /// The document's shape: see the module docs.
 pub const VERSION: u32 = 1;
 
+mod book;
 mod files;
 mod glossary;
 
@@ -102,9 +116,27 @@ pub struct DescribeArgs {
     /// them, the other files as path, kind and counts
     #[arg(long, value_name = "PATH")]
     pub file: Option<String>,
+
+    /// Write the book's table of the stages against the perf phases, the
+    /// stage-phases region of src/architecture/frame.md (#2260). DIR is the
+    /// book (the folder holding `src/`); default `docs/book`
+    #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = "docs/book",
+          conflicts_with_all = ["files", "file", "check_book"])]
+    pub book: Option<std::path::PathBuf>,
+
+    /// As --book, but write nothing: exit 1 when the region is stale (CI)
+    #[arg(long, value_name = "DIR", num_args = 0..=1, default_missing_value = "docs/book",
+          conflicts_with_all = ["files", "file"])]
+    pub check_book: Option<std::path::PathBuf>,
 }
 
 pub fn run(args: DescribeArgs) -> Result<()> {
+    if let Some(dir) = args.check_book.as_deref() {
+        return book::run(dir, true);
+    }
+    if let Some(dir) = args.book.as_deref() {
+        return book::run(dir, false);
+    }
     let project = flint_core::project::Project::current()?;
     let read = super::package::project_packages(&project)?;
     let in_use = super::package::project_in_use()?;
@@ -165,6 +197,7 @@ pub(crate) fn document(
         "crates": crates(read),
         "stages": stages(),
         "step_stages": step_stages(),
+        "phases": phases(),
         "render_passes": render_passes(),
         "subsystems": subsystems(),
         "render_features": render_features(),
@@ -253,6 +286,13 @@ fn stages() -> Vec<Value> {
                 Stage::PreRender => ("render", "Subsystem::frame_inputs and post_encode"),
                 _ => ("update", "Subsystem::update"),
             };
+            // The perf phases its subsystem calls are counted in (#2260):
+            // `phase` the last of them (`pre_render`'s `post_encode`), all
+            // of them in `phases`
+            let phases: Vec<&str> = flint_player::Phase::of_stage(*stage)
+                .iter()
+                .map(|p| p.label())
+                .collect();
             json!({
                 "label": stage.label(),
                 "order": order,
@@ -260,6 +300,28 @@ fn stages() -> Vec<Value> {
                 "heard_by": heard_by,
                 // The host runs it, not the core's step (a capture skips it)
                 "host": *stage == Stage::Clock,
+                "doc": stage.doc(),
+                "phase": phases.last(),
+                "phases": phases,
+            })
+        })
+        .collect()
+}
+
+/// The perf readout's phases in frame order (#2260): what F2, `--perf`,
+/// the perf report, a hitch's line and a trace's `phases` track time,
+/// each with what the player does in it and whether it is a wait on the
+/// swapchain rather than the player's work.
+fn phases() -> Vec<Value> {
+    flint_player::Phase::ALL
+        .iter()
+        .enumerate()
+        .map(|(order, phase)| {
+            json!({
+                "label": phase.label(),
+                "order": order,
+                "doc": phase.doc(),
+                "wait": phase.is_wait(),
             })
         })
         .collect()
@@ -276,6 +338,7 @@ fn step_stages() -> Vec<Value> {
                 "order": order,
                 "kind": "step",
                 "within": flint_package::Stage::FixedStep.label(),
+                "doc": stage.doc(),
             })
         })
         .collect()
@@ -448,6 +511,7 @@ const SECTIONS: &[&str] = &[
     "crates",
     "stages",
     "step_stages",
+    "phases",
     "render_passes",
     "subsystems",
     "render_features",
@@ -623,6 +687,7 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     let functions = names("script_api", "name");
     let crates = names("crates", "name");
     let stages = names("stages", "label");
+    let phases = names("phases", "label");
     let mut out = Vec::new();
     let mut each =
         |section: &str, key: &str, targets: &std::collections::BTreeSet<String>, what| {
@@ -647,10 +712,24 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("debug_keys", "package", &packages, "package");
     each("script_api", "module", &modules, "script module");
     each("step_stages", "within", &stages, "stage");
+    each("stages", "phase", &phases, "phase");
     each("components", "package", &packages, "package");
     each("scene_tables", "package", &packages, "package");
     each("archetypes", "package", &packages, "package");
     each("commands", "package", &packages, "package");
+    // Every phase a stage's calls are counted in (#2260)
+    for (i, s) in doc["stages"].as_array().into_iter().flatten().enumerate() {
+        let listed = s["phases"].as_array();
+        if listed.is_none_or(|l| l.is_empty()) {
+            out.push(format!("stages[{i}].phases: none"));
+        }
+        for p in listed.into_iter().flatten() {
+            let p = p.as_str().unwrap_or("");
+            if !phases.contains(p) {
+                out.push(format!("stages[{i}].phases: no phase `{p}`"));
+            }
+        }
+    }
     // Each name a package's list gives has its entry, of its package (#2236)
     let described: Vec<(Kind, std::collections::BTreeSet<(String, String)>)> = [
         Kind::Component,
@@ -921,6 +1000,7 @@ mod tests {
         }
         assert_eq!(doc["version"], VERSION);
         assert_eq!(doc["stages"].as_array().unwrap().len(), 17);
+        assert_eq!(doc["phases"].as_array().unwrap().len(), 10);
     }
 
     /// The join test fails on a name with no entry: one planted in each
@@ -945,6 +1025,14 @@ mod tests {
         planted(
             &|d| d["step_stages"][0]["within"] = json!("nostage"),
             "no stage `nostage`",
+        );
+        planted(
+            &|d| d["stages"][3]["phase"] = json!("nophase"),
+            "no phase `nophase`",
+        );
+        planted(
+            &|d| d["stages"][16]["phases"][0] = json!("elsewhere"),
+            "stages[16].phases: no phase `elsewhere`",
         );
         planted(
             &|d| d["env"][0]["package"] = Value::Null,
@@ -1079,5 +1167,73 @@ mod tests {
             .collect();
         assert_eq!(steps, ["control", "sync_in", "forces", "integrate"]);
         assert_eq!(doc["render_passes"][0]["label"], "Scene");
+    }
+
+    /// Each stage says what has happened by then (its doc comment) and
+    /// which perf phase its time is in; the phases say what they hold and
+    /// which are waits (#2260).
+    #[test]
+    fn each_stage_says_its_doc_and_the_phase_its_time_is_counted_in() {
+        let doc = doc();
+        let stage = |label: &str| -> Value {
+            doc["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["label"] == label)
+                .unwrap()
+                .clone()
+        };
+        for s in doc["stages"].as_array().unwrap() {
+            assert!(s["doc"].as_str().is_some_and(|d| d.len() > 20), "{s}");
+            assert!(s["phase"].is_string(), "{s}");
+        }
+        for s in doc["step_stages"].as_array().unwrap() {
+            assert!(s["doc"].as_str().is_some_and(|d| d.len() > 20), "{s}");
+        }
+        assert_eq!(
+            stage("scripts")["doc"],
+            "After `on_update`, before the fixed physics steps."
+        );
+        // The names that mislead: each stage's time is in the next phase
+        assert_eq!(stage("scripts")["phase"], "physics");
+        assert_eq!(stage("physics")["phase"], "script ui");
+        assert_eq!(stage("script_ui")["phase"], "anim/fx");
+        assert_eq!(stage("pre_render")["phases"], json!(["sync", "render"]));
+        assert_eq!(stage("pre_render")["phase"], "render");
+
+        let phases: Vec<&str> = doc["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                "input",
+                "scripts",
+                "physics",
+                "script ui",
+                "anim/fx",
+                "sync",
+                "acquire",
+                "render",
+                "hud",
+                "present"
+            ]
+        );
+        let waits: Vec<&str> = doc["phases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["wait"] == true)
+            .map(|p| p["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(waits, ["acquire", "present"]);
+        assert!(doc["phases"][2]["doc"]
+            .as_str()
+            .unwrap()
+            .contains("fixed physics steps"));
     }
 }

@@ -68,6 +68,8 @@ pub use player_app::input_checks::CheckOutcome;
 pub use player_app::input_script::{Applied, InputScript, PointerEvent, ScriptEvent};
 #[cfg(not(target_arch = "wasm32"))]
 pub use player_app::inspect::InspectListener;
+/// The perf readout's phases, and the phase each stage is counted in (#2260)
+pub use player_app::perf::{Phase, STAGE_PHASES};
 pub use player_app::playtest::{
     run as playtest, Ended as PlaytestEnded, Failure as PlaytestFailure, PlaytestOptions,
     PlaytestReport, SaveReport as PlaytestSave, DEFAULT_STEP as PLAYTEST_STEP,

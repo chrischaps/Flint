@@ -111,7 +111,7 @@ pub(crate) mod missing_features;
 mod mute_tests;
 pub(crate) mod offscreen;
 mod pacing;
-mod perf;
+pub(crate) mod perf;
 mod perf_report;
 mod persist;
 pub mod playtest;
@@ -147,6 +147,9 @@ mod script_sound_tests;
 mod script_source_meter_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod sound_out;
+// The stage-to-phase table held to the frame (#2260)
+#[cfg(test)]
+mod stage_phase_tests;
 mod state;
 mod stats_view;
 pub mod style_commands;

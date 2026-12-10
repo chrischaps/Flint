@@ -78,6 +78,9 @@ pub use registry::{
     left_out_line, BuildForScene, LeftOutLine, Package, Registry, RunResources, SceneRead,
     SettleScene,
 };
+/// `frame_enum!`'s reader of a doc comment (#2260), for the macro alone.
+#[doc(hidden)]
+pub use stage::prose as __frame_enum_prose;
 pub use stage::{Stage, StepStage};
 pub use subsystem::Subsystem;
 
