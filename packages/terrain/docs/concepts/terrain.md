@@ -873,6 +873,12 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 
 **Grass comes with its tile.** The range's grass field is laid at the load with the tiles that are in, and the rest of it left bare; a tile that streams in is written into the field the frame it arrives, so its grass is there before the camera is (Flint#1923). One that streams out leaves its part of the field as it was, which is the range's, and grows nothing out of the camera's reach anyway.
 
+**What stands on a tile that goes (Flint#1975).** Its collider goes with it, so physics holds still every dynamic body whose centre is over a tile that isn't in, velocity and all, until its ground is back: a ball left resting is there, to the bit, when the camera returns; a sled sliding slides on. The F3 Physics panel counts what it holds.
+
+```bash
+flint playtest tests/fixtures/scenes/terrain/stream_return.scene.toml   # a ball rests, its tile goes and comes back
+```
+
 **Not yet:** a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
 
 ## A Far Ring
@@ -964,7 +970,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 ## Limitations
 
 - **A far ring stands round the ground the scene starts with** --- its steps, hole and stitch are made for every tile of the range, in or not, and kept: saving the range's own recipe while the game runs doesn't move the ring's border to the new heights (Flint#1950)
-- **A body needs its tile in** --- physics stands a body only on ground that is in, which is ground within a tile's load radius of the camera: a dynamic body the camera leaves behind falls through once its tile streams out (Flint#1975)
+- **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975)
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play

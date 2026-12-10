@@ -21,6 +21,7 @@ mod watch;
 use crate::components as comp;
 use crate::scene::bind_terrain;
 use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
+use flint_package::surfaces::GroundGaps;
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
@@ -115,8 +116,15 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     } else {
         Vec::new()
     };
-    // A range's tiles that stream by distance (#1889)
+    // A range's tiles that stream by distance (#1889), and where their
+    // ground is out, for physics to hold what stands there (#1975)
     let streamer = Streamer::of(ctx);
+    match &streamer {
+        Some(streamer) => streamer.publish_gaps(ctx.resources),
+        None => {
+            ctx.resources.remove::<GroundGaps>();
+        }
+    }
     Some(Box::new(TerrainSubsystem {
         live,
         watches,
@@ -174,6 +182,11 @@ impl Subsystem for TerrainSubsystem {
                     live.rebase(ctx.world, Some(&recipe), &self.scene_dir);
                 }
             }
+            // Where the ground is out now, after the streaming and any
+            // start over, before physics' steps (#1975)
+            if let Some(streamer) = &self.streamer {
+                streamer.publish_gaps(ctx.resources);
+            }
             return;
         }
         if stage != Stage::Sync {
@@ -190,5 +203,6 @@ impl Subsystem for TerrainSubsystem {
         self.watches.clear();
         // A tile's work under way runs on and is dropped
         self.streamer = None;
+        ctx.resources.remove::<GroundGaps>();
     }
 }

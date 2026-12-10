@@ -92,6 +92,9 @@ pub struct PhysicsStats {
     /// Dynamic bodies awake and asleep.
     pub awake: usize,
     pub asleep: usize,
+    /// Dynamic bodies held still over ground that isn't in (#1975), among
+    /// the asleep and awake.
+    pub held: usize,
     /// Every collider, sensors among them.
     pub colliders: usize,
     pub sensors: usize,
@@ -119,6 +122,7 @@ impl PhysicsSystem {
             step_ms: self.last_step_ms,
             steps: self.steps_taken,
             gravity: [w.gravity.x, w.gravity.y, w.gravity.z],
+            held: self.held.len(),
             ..Default::default()
         };
         for (_, body) in w.rigid_body_set.iter() {

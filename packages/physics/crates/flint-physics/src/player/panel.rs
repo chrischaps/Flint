@@ -98,7 +98,14 @@ impl DebugPanel for PhysicsDebugPanel {
                 ));
                 ui.end_row();
                 ui.label("Dynamic");
-                ui.label(format!("{} awake · {} asleep", s.awake, s.asleep));
+                if s.held > 0 {
+                    ui.label(format!(
+                        "{} awake · {} asleep · {} held (no ground)",
+                        s.awake, s.asleep, s.held
+                    ));
+                } else {
+                    ui.label(format!("{} awake · {} asleep", s.awake, s.asleep));
+                }
                 ui.end_row();
                 ui.label("Colliders");
                 ui.label(format!("{} ({} sensors)", s.colliders, s.sensors));
