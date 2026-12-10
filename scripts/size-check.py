@@ -92,8 +92,9 @@ TREE_BYTES = 107 * MB
 # pages (packages/<name>/docs/, #1563) and docs/' notes and ADRs.
 AREAS = [
     # 70.2; 75.3 at #1753, then 9.5 (7.9 the packages' pages); 11.0 at #1842,
-    # with room for Phase 4a's pages and their images (#1734)
-    ("book", ("docs/",), 14 * MB),
+    # with room for Phase 4a's pages and their images (#1734); 14.0 at 2026-12-10
+    # (docs/ is 1.8, the rest packages' pages and images), raised to 16
+    ("book", ("docs/",), 16 * MB),
     # 45.7 (#984: the 19.2 MB the fixtures borrowed); 49.9 after Phase 4a's
     # package lists (#1905), held at 37.7 by packing the goldens (#1918)
     ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)
