@@ -638,8 +638,7 @@ pub fn bind_terrain(
 /// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is
 /// ground, not a far ring.
 fn streams(world: &FlintWorld, entity: EntityId) -> bool {
-    let view = world.view(entity, crate::components::TERRAIN);
-    crate::stream::Radii::of(&view).is_some() && FarRing::of(&view).is_none()
+    crate::stream::streams(&world.view(entity, crate::components::TERRAIN))
 }
 
 /// `entity`'s stand-in (#1893, [`crate::stand_in`]) made of `made` and put

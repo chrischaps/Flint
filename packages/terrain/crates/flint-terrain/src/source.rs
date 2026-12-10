@@ -489,13 +489,25 @@ pub fn make_terrain(
 }
 
 /// [`make_terrain`] with its recipe already baked (a hot reload's worker
-/// baked it): the settings and the maps.
+/// baked it): the settings and the maps. A terrain that streams reads its
+/// recipe's scatter rules with no `impostor` as having the default one
+/// ([`crate::stream::default_impostors`], #1979).
 pub fn made_from(
     view: &flint_ecs::ComponentView<'_>,
     recipe: Option<Recipe>,
     project: &Project,
     scene_dir: &Path,
 ) -> Result<MadeTerrain, String> {
+    // A streamed range's props past the load radius stand as cards (#1979)
+    let mut recipe = recipe;
+    if let Some(recipe) = recipe.as_mut().filter(|_| crate::stream::streams(view)) {
+        crate::stream::default_impostors(
+            &mut recipe.source.spec,
+            &recipe.source.path,
+            project,
+            scene_dir,
+        );
+    }
     let base = match &recipe {
         Some(recipe) => TerrainConfig::from_spec(&recipe.source, scene_dir),
         None => TerrainConfig::default(),
