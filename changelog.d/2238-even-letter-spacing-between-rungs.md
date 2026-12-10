@@ -1,4 +1,0 @@
-### `draw_text` between the size ladder's rungs spaces its letters evenly (#2238)
-**Package.** engine
-**What changed.** Text drawn at a size off the ladder (a zooming canvas's 11.4 pt, a pulse) no longer reads "s tepped at the fixed rate": each glyph was put on a whole pixel twice, once in the rung's layout and again after the scale, and a pair of letters could sit 1.7 px wider than at the rung. Now each glyph's place is its exact pen scaled, and the row's whole pixels are chosen together for even gaps (at most 0.8 px off the rung's over the tested lines). Glyphs stay on whole pixels, as crisp as before, and the font atlas is the size it was; text at a whole size or on a rung draws as it always has, pixel for pixel.
-**What to do.** Nothing. A golden of HUD text at a size between rungs may move a pixel here and there; bless it.
