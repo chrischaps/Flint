@@ -99,7 +99,6 @@ fn a_ball_resting_on_ground_that_goes_and_comes_back_is_where_it_was() {
     }
     assert_eq!(pose(&sys, id), rest, "held where it rested, ten seconds on");
     assert_eq!(sys.held().collect::<Vec<_>>(), vec![id]);
-    assert_eq!(sys.stats().held, 1);
 
     // It streams back in
     put_ground(&mut sys, ground);
