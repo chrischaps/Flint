@@ -245,6 +245,11 @@ impl SceneRenderer {
             out.push(fc::target("hdr_scene", &r.hdr_texture));
             out.push(fc::target("ssao", &r.ssao_texture));
             out.push(fc::target("ssao_blur", &r.ssao_blur_texture));
+            if let Some(h) = r.ssao_half.get() {
+                out.push(fc::target("ssao_half_depth", &h.depth));
+                out.push(fc::target("ssao_half", &h.ao));
+                out.push(fc::target("ssao_half_blur", &h.ao_blur));
+            }
             out.push(fc::target("volumetric", &r.volumetric_texture));
             out.push(fc::target("volumetric_blur", &r.volumetric_blur_texture));
             for (i, mip) in r.bloom_mips.iter().enumerate() {

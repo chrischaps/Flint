@@ -97,6 +97,10 @@ flint_schema::post_effects!(post_process_config {
     pub ground_fog_falloff: f32 = 0.5,
     /// Steps each view ray marches through it, 1..=64 (clamped at upload).
     pub ground_fog_steps: u32 = 24,
+    /// SSAO drawn at half resolution (#1976): the quality key
+    /// `ssao_half_res`, never a scene's. Off is the full-resolution pass,
+    /// byte for byte.
+    pub ssao_half_res: bool = false,
     /// This frame's drawing, from the wooze field. Whoever owns the clock stamps
     /// it each frame with `SceneRenderer::set_boil`; a scene with no field never
     /// does, and its amount of 0 turns both boils off.

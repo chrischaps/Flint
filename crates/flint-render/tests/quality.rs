@@ -310,6 +310,16 @@ fn toggling_every_setting_brings_the_frame_back() {
             ..d.clone()
         },
         QualitySettings {
+            ssao_half_res: true,
+            ..d.clone()
+        },
+        QualitySettings {
+            ssao_half_res: true,
+            render_scale: 0.75,
+            msaa: 4,
+            ..d.clone()
+        },
+        QualitySettings {
             render_scale: 0.6,
             msaa: 4,
             shadow_cascades: 1,
@@ -440,6 +450,58 @@ fn each_setting_changes_what_is_drawn() {
     assert!(
         shadow(&one_near) > 0.9 * full,
         "one cascade over 40 m is sharp"
+    );
+}
+
+/// SSAO at half resolution (#1976) finds the occlusion the full pass
+/// finds, and the frame with it off again is the full pass's byte for byte.
+#[test]
+fn ssao_at_half_resolution_darkens_what_the_full_pass_does() {
+    let gpu = gpu_or_skip!();
+    let (mut renderer, world) = scene(&gpu);
+    let d = QualitySettings::default();
+    let mut at = |q: QualitySettings| {
+        renderer.set_quality(gpu.device, &q);
+        gpu.frame(&mut renderer, &world)
+    };
+    let full = at(d.clone());
+    let unoccluded = at(QualitySettings {
+        ssao: false,
+        ..d.clone()
+    });
+    let half = at(QualitySettings {
+        ssao_half_res: true,
+        ..d.clone()
+    });
+    let full_again = at(d.clone());
+
+    assert_eq!(
+        differing(&full, &full_again, 0),
+        0,
+        "with the key off again, the frame is the full pass's"
+    );
+    let darkened = |f: &[u8]| brightness(&unoccluded) as f64 - brightness(f) as f64;
+    let (dark_full, dark_half) = (darkened(&full), darkened(&half));
+    eprintln!("SSAO darkens: full {dark_full}, half {dark_half}");
+    // FLINT_QUALITY_PNG=<dir> writes the frames, to look at.
+    if let Some(dir) = flint_core::env::QUALITY_PNG.path() {
+        for (name, px) in [
+            ("ssao_full", &full),
+            ("ssao_off", &unoccluded),
+            ("ssao_half", &half),
+        ] {
+            let path = dir.join(format!("{name}.png"));
+            image::save_buffer(path, px, SIZE, SIZE, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    assert!(dark_full > 0.0, "the scene has occlusion to find");
+    assert!(
+        dark_half > 0.5 * dark_full && dark_half < 1.5 * dark_full,
+        "half resolution darkened {dark_half} against the full pass's {dark_full}"
+    );
+    assert!(
+        differing(&full, &half, 0) > 0,
+        "half resolution is drawn: its frame differs from the full pass's"
     );
 }
 

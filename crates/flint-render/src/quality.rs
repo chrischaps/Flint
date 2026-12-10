@@ -17,6 +17,8 @@ pub fn mask_post_process(
     c.bloom_enabled &= quality.bloom;
     c.ssao_enabled &= quality.ssao;
     c.ssao_samples = c.ssao_samples.min(quality.ssao_samples);
+    // Not a cap: the scene has no say in it (#1976)
+    c.ssao_half_res = quality.ssao_half_res;
     c.fog_enabled &= quality.fog;
     c.fog_height_enabled &= quality.fog;
     if !quality.fog {
