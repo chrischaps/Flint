@@ -73,6 +73,7 @@ pub(crate) mod shadow;
 pub(crate) mod sky_pipeline;
 pub(crate) mod skybox_pipeline;
 pub mod split_view;
+pub(crate) mod ssao_half;
 pub(crate) mod style_albedo;
 pub mod style_mask;
 /// A style for the kernel's tests (#1915, ADR 0143 decision 4): one of

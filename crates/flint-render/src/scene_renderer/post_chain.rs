@@ -79,7 +79,17 @@ impl SceneRenderer {
                 )
             });
             scopes.note("SSAO", |p| {
-                p.reads(&[sd]).writes(&["ssao", "ssao_blur"]);
+                if config.ssao_half_res {
+                    // At half resolution (#1976): down, occlusion, blur, up
+                    p.reads(&[sd]).writes(&[
+                        "ssao_half_depth",
+                        "ssao_half",
+                        "ssao_half_blur",
+                        "ssao_blur",
+                    ]);
+                } else {
+                    p.reads(&[sd]).writes(&["ssao", "ssao_blur"]);
+                }
             });
             self.tap_pass(device, scopes, encoder, "SSAO");
         } else {

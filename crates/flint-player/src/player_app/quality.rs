@@ -30,6 +30,7 @@ impl PlayerApp {
             render_scale: self.launch.render_scale.scale,
             render_scale_auto: self.launch.render_scale.dynamic,
             msaa: self.launch.msaa_sample_count,
+            ssao_half_res: self.gpu_is_integrated(),
             features,
             ..QualitySettings::from_env()
         };
@@ -37,6 +38,16 @@ impl PlayerApp {
             tracing::warn!("--quality: {e}");
         }
         q.clamped()
+    }
+
+    /// True when the window's GPU is a laptop's or desktop's on-chip one
+    /// (`GpuInfo::class` "integrated"), whose SSAO starts at half
+    /// resolution (#1976: 7.95 ms of the Range's 19.4 at 1080p on Intel
+    /// Graphics). `--quality ssao_half_res=off` puts the full pass back.
+    fn gpu_is_integrated(&self) -> bool {
+        self.render_context
+            .as_ref()
+            .is_some_and(|c| flint_render::gpu_info(&c.adapter).class == "integrated")
     }
 
     /// Apply the startup settings and tell scripts what the GPU is. Call
