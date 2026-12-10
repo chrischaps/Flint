@@ -39,6 +39,8 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
     };
     let scene_dir = at.scene.parent().unwrap_or(Path::new(""));
     let mut out = Vec::new();
+    // A range's tiles share a recipe: its rules are said once
+    let mut seen_far = std::collections::HashSet::new();
     for entity in world.all_entities() {
         let view = world.view(entity.id, comp::TERRAIN);
         let on_terrain = |d: Diagnostic, field: &str| {
@@ -91,6 +93,13 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
                 .hint("the terrain isn't drawn")
         }));
         out.extend(missing_models(&source, &path, &entity.name, at, scene_dir));
+        if crate::stream::streams(&view) {
+            out.extend(
+                streamed_without_cards(&source, &path, &entity.name, at, scene_dir)
+                    .into_iter()
+                    .filter(|d| seen_far.insert((path.clone(), d.field.clone()))),
+            );
+        }
         out.extend(grass_keys(&source, at.registry).into_iter().map(|d| {
             // A near name the schema found says more than whose recipe
             match d.hint {
@@ -152,6 +161,54 @@ pub fn check(at: &TableCheck) -> Vec<Diagnostic> {
         }
     }
     out
+}
+
+/// Each `[[scatter]]` rule of a streamed terrain's recipe (#1979) whose
+/// props draw nothing on a tile that isn't in: one with no `impostor` that
+/// the load can't give the default to, a model of it having no glTF file
+/// to bake a card of ([`crate::stream::bakes_cards`]: a procgen spec's
+/// name). A warning on the recipe, at the rule. A model not found at all is
+/// [`missing_models`]'s.
+fn streamed_without_cards(
+    source: &SpecSource,
+    recipe: &Path,
+    terrain: &str,
+    at: &TableCheck,
+    scene_dir: &Path,
+) -> Vec<Diagnostic> {
+    source
+        .spec
+        .scatter
+        .iter()
+        .enumerate()
+        .filter(|(_, rule)| {
+            let found = |name: &str| {
+                let asset = model_asset(name, recipe, scene_dir);
+                at.project
+                    .resolve(AssetKind::Models, &asset, scene_dir)
+                    .is_ok()
+                    || at.project.resolve(AssetKind::Specs, name, scene_dir).is_ok()
+            };
+            rule.impostor.is_none()
+                && rule.choices().iter().all(|(name, _)| found(name))
+                && !crate::stream::bakes_cards(rule, recipe, at.project, scene_dir)
+        })
+        .map(|(i, rule)| {
+            Diagnostic::warning(
+                codes::BAD_TERRAIN_SPEC,
+                format!(
+                    "scatter rule '{}' has no `impostor` and no model file to bake one of: on a streamed range its props draw only within `load_radius`",
+                    rule.name
+                ),
+            )
+            .file(recipe)
+            .field(format!("scatter[{i}]"))
+            .hint(format!(
+                "the recipe of entity '{terrain}' in {}: a tile that isn't in draws its stand-in and its far trees' cards; draw the rule with a `.glb` model to give it cards",
+                flint_core::project::shown(at.scene),
+            ))
+        })
+        .collect()
 }
 
 /// Each model a `[[scatter]]` rule names that is found neither as a model

@@ -203,6 +203,54 @@ mod tests {
         assert!(matches!(made.splat, source::SplatMap::Baked(_)));
     }
 
+    /// A streamed range's props past the load radius (#1979): on a terrain
+    /// that streams, a scatter rule with no `impostor` whose models are glTF
+    /// files reads as having the default one, so a tile that isn't in
+    /// stands its cards; a rule written with one keeps it, and a procgen
+    /// spec's name (no file to bake) has none. A terrain that doesn't
+    /// stream, and a far ring, read the recipe as written.
+    #[test]
+    fn a_streamed_terrains_rules_with_no_impostor_take_the_default() {
+        let dir = std::env::temp_dir().join(format!("flint-terrain-cards-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("land")).unwrap();
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("models/rock.glb"), b"glTF").unwrap();
+        std::fs::write(
+            dir.join("land/hill.terrain.toml"),
+            "[meta]\nname = \"hill\"\n[geometry]\nresolution = 9\n\
+             [[height_layers]]\nop = \"noise\"\noctaves = 2\n\
+             [[scatter]]\nname = \"rocks\"\nmodel = \"../models/rock.glb\"\n\
+             [[scatter]]\nname = \"shrubs\"\nmodel = \"shrub\"\n\
+             [[scatter]]\nname = \"pines\"\nmodel = \"../models/rock.glb\"\n\
+             impostor = { distance = 400.0, fade = 10.0 }\n",
+        )
+        .unwrap();
+        let project = flint_core::project::Project::for_scene(&dir.join("hill.scene.toml"));
+        let rules = |component: &str| {
+            let (world, id) = world_with(comp::TERRAIN, component);
+            let made =
+                source::make_terrain(&world.view(id, comp::TERRAIN), &project, &dir).unwrap();
+            made.recipe.unwrap().source.spec.scatter
+        };
+        let streamed = rules("spec = \"land/hill.terrain.toml\"\nload_radius = 100.0");
+        let whole = rules("spec = \"land/hill.terrain.toml\"");
+        let ring = rules("spec = \"land/hill.terrain.toml\"\nload_radius = 100.0\nfar = true");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(streamed[0].impostor, Some(spec::ScatterImpostor::default()));
+        assert_eq!(
+            streamed[1].impostor, None,
+            "a spec's name has no file to bake"
+        );
+        assert_eq!(streamed[2].impostor.map(|i| i.distance), Some(400.0));
+        assert!(
+            streamed[0].spawns(),
+            "the boulders are still meshes up close"
+        );
+        assert!(whole.iter().take(2).all(|r| r.impostor.is_none()));
+        assert!(ring.iter().take(2).all(|r| r.impostor.is_none()));
+    }
+
     /// A layer's surface (#1823) layers as its texture does: the recipe's
     /// `[textures.layers.layerN]` `normal` (a path from the spec's folder),
     /// `roughness` and `triplanar`, each under the component's key of the

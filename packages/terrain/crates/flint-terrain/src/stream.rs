@@ -66,6 +66,61 @@ impl Radii {
     }
 }
 
+/// Whether a `terrain` component streams (#1889: its `load_radius`) and is
+/// ground, not a far ring.
+pub fn streams(view: &flint_ecs::ComponentView<'_>) -> bool {
+    Radii::of(view).is_some() && crate::far::FarRing::of(view).is_none()
+}
+
+/// A streamed range's props past the load radius (#1979). A tile that isn't
+/// in has no entities: what stands on it from the camera is its stand-in
+/// and its far trees' cards (#1893), which only a rule with an `impostor`
+/// gives. So on a streamed terrain a rule with none takes the default
+/// ([`ScatterImpostor::default`](crate::spec::ScatterImpostor): the mesh
+/// dithers to a card from 250 m) when a card can be baked of every model it
+/// draws ([`bakes_cards`]), and its boulders stand 2 km off as its trees
+/// do. Returns the names of the rules it gave one. A terrain that doesn't
+/// stream reads its recipe as written.
+pub fn default_impostors(
+    spec: &mut crate::spec::TerrainSpec,
+    recipe: &std::path::Path,
+    project: &Project,
+    scene_dir: &std::path::Path,
+) -> Vec<String> {
+    let mut given = Vec::new();
+    for rule in &mut spec.scatter {
+        if rule.impostor.is_none() && bakes_cards(rule, recipe, project, scene_dir) {
+            rule.impostor = Some(Default::default());
+            given.push(rule.name.clone());
+        }
+    }
+    given
+}
+
+/// Whether a card can be baked of every model `rule` draws (#1892's bake
+/// reads a glTF file): each is a `.glb` or `.gltf` the scene's search finds
+/// where the spawn looks ([`crate::scatter::model_asset`]). A procgen
+/// spec's name has no file, and one not found draws nothing anyway.
+pub fn bakes_cards(
+    rule: &crate::spec::ScatterRule,
+    recipe: &std::path::Path,
+    project: &Project,
+    scene_dir: &std::path::Path,
+) -> bool {
+    let choices = rule.choices();
+    !choices.is_empty()
+        && choices.iter().all(|(name, _)| {
+            let asset = crate::scatter::model_asset(name, recipe, scene_dir);
+            project
+                .resolve(flint_core::project::AssetKind::Models, &asset, scene_dir)
+                .is_ok_and(|path| {
+                    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf")
+                    })
+                })
+        })
+}
+
 /// The ground a terrain covers in plan: world x and z from its first
 /// corner to its last.
 #[derive(Debug, Clone, Copy, PartialEq)]

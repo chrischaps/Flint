@@ -226,6 +226,70 @@ fn check_names_a_scatter_rules_unknown_key_and_missing_model() {
     }
 }
 
+/// A streamed range's props past the load radius (#1979): a tile that isn't
+/// in draws only its stand-in and its far trees' cards, and a rule with no
+/// `impostor` gets the default one when its models are glTF files. One whose
+/// model is a procgen spec's name has no file to bake a card of, so
+/// `flint check` says its props draw only within `load_radius`, once for
+/// the recipe however many tiles name it; the pine, a bare name the search
+/// finds as `models/pine.glb`, isn't named. Not streamed, nothing is said.
+#[test]
+fn check_names_a_streamed_rule_that_cant_stand_past_the_load_radius() {
+    let dir = game("streamed", "collider = false");
+    let recipe = std::fs::read_to_string(dir.join("forest.terrain.toml")).unwrap()
+        + "\n[[scatter]]\nname = \"boulders\"\nmodel = \"boulder\"\ndensity = 0.001\nspacing = 20.0\n";
+    std::fs::write(dir.join("forest.terrain.toml"), recipe).unwrap();
+    std::fs::create_dir_all(dir.join("specs")).unwrap();
+    std::fs::write(
+        dir.join("specs/boulder.procgen.toml"),
+        "generator = \"rock_v1\"\n\n[meta]\nname = \"boulder\"\n",
+    )
+    .unwrap();
+    let schemas = repo().join("schemas").to_string_lossy().into_owned();
+    let check = |terrain: &str| -> Vec<Value> {
+        let scene = format!(
+            "[scene]\nname = \"Streamed Pines\"\n\n\
+             [entities.east]\narchetype = \"terrain\"\n\
+             [entities.east.terrain]\nspec = \"forest.terrain.toml\"\n{terrain}\n\n\
+             [entities.west]\narchetype = \"terrain\"\n\
+             [entities.west.transform]\nposition = [-200.0, 0.0, 0.0]\n\
+             [entities.west.terrain]\nspec = \"forest.terrain.toml\"\n{terrain}\n"
+        );
+        std::fs::write(dir.join("streamed.scene.toml"), scene).unwrap();
+        let out = Command::new(FLINT)
+            .current_dir(&dir)
+            .args([
+                "--json",
+                "check",
+                "streamed.scene.toml",
+                "--schemas",
+                &schemas,
+            ])
+            .output()
+            .unwrap();
+        let d: Value = serde_json::from_slice(&out.stdout).unwrap();
+        d["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| {
+                x["code"] == "bad-terrain-spec"
+                    && x["message"].as_str().unwrap().contains("load_radius")
+            })
+            .cloned()
+            .collect()
+    };
+    let said = check("load_radius = 50.0");
+    assert_eq!(said.len(), 1, "once for the recipe: {said:#?}");
+    assert_eq!(said[0]["field"], "scatter[1]", "{said:#?}");
+    assert_eq!(said[0]["severity"], "warning", "{said:#?}");
+    assert!(
+        said[0]["message"].as_str().unwrap().contains("'boulders'"),
+        "{said:#?}"
+    );
+    assert!(check("").is_empty(), "a terrain that doesn't stream");
+}
+
 /// The done-when's two runs: a ball thrown at a trunk stops at its capsule,
 /// and with `collider = false` the same throw flies on through the tree.
 /// Each run reads the tree where the recipe placed it, and two runs of one
