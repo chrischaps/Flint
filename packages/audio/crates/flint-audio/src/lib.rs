@@ -561,8 +561,11 @@ impl RuntimeSystem for AudioSystem {
             self.sync.move_sources(dt, ear, ear_v);
         }
 
-        // Reload trigger rules for any new entities
-        self.triggers.load_rules(world, self.engine.buses());
+        // Read the rules of any trigger new since the last frame
+        {
+            flint_core::scope!("audio::trigger_rules");
+            self.triggers.load_rules(world, self.engine.buses());
+        }
 
         // Clean up finished one-shot spatial sounds
         self.engine.cleanup_finished_oneshots();

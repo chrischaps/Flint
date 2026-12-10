@@ -235,6 +235,52 @@ fn a_trigger_switched_off_plays_nothing_until_switched_on() {
     assert!(trigger.process_events(&bounce, &world, at(5.0)).is_empty());
 }
 
+/// #1968: the rules are read from the component index every frame, so a
+/// trigger that turns up mid-run (a new entity, or one that had none) plays
+/// from the next frame, and one already read is never read again.
+#[test]
+fn a_trigger_added_mid_run_plays_from_the_next_frame() {
+    let mut world = FlintWorld::new();
+    let player = put(&mut world, "player", 0.0, &[]);
+    let rock = put(&mut world, "rock", 2.0, &[]);
+    let mut trigger = rules_of(&world);
+    assert!(trigger.entity_rules.is_empty(), "no trigger, no rules");
+    assert!(trigger
+        .process_events(&[hit(player, rock, None)], &world, at(0.0))
+        .is_empty());
+
+    // A spawned bell and the rock given a trigger, between frames
+    let bell = put(
+        &mut world,
+        "bell",
+        4.0,
+        &[("audio_trigger", "on_collision = \"ding\"")],
+    );
+    let knock: toml::Value = toml::from_str("on_collision = \"knock\"").unwrap();
+    world.set_component(rock, "audio_trigger", knock).unwrap();
+    trigger.load_rules(&world, &Buses::default());
+    assert_eq!(
+        trigger.entity_rules.keys().copied().collect::<Vec<_>>(),
+        vec![rock, bell],
+        "both read, in id order"
+    );
+    let played = |trigger: &mut AudioTrigger, world: &FlintWorld, with, now| {
+        trigger
+            .process_events(&[hit(player, with, None)], world, at(now))
+            .into_iter()
+            .map(|AudioCommand::Play { sound, .. }| sound)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(played(&mut trigger, &world, rock, 1.0), ["knock"]);
+    assert_eq!(played(&mut trigger, &world, bell, 1.0), ["ding"]);
+
+    // Read once: a later frame keeps what it had (its play count too)
+    let seed = trigger.entity_rules[&bell].seed;
+    trigger.load_rules(&world, &Buses::default());
+    assert_eq!(trigger.entity_rules[&bell].plays, 1);
+    assert_eq!(seed, name_seed("bell"), "seeded from the entity's name");
+}
+
 #[test]
 fn test_no_trigger_no_command() {
     let mut world = FlintWorld::new();
