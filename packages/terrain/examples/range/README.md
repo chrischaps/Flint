@@ -22,8 +22,9 @@ The forest is two `[[scatter]]` rules over the same ground, the valley's
 slopes below the treeline: 4,136 **pines**, meshes within 250 m and cards
 past it (#1892), each with a trunk collider, and 62,175 **stands** drawn
 only as cards, no entity, mesh or collider, thinned past 1.5 km. 66,311
-trees in all, and the world never holds more than the pines of the tiles
-in round the camera: about 2,900 where the four forest tiles meet.
+trees in all, and the world holds only the pines near the camera: each
+tile's are spawned in 64 m patches within their 290 m reach (and a 64 m
+lead), the rest are their cards alone (#1974).
 
 ## How the range streams
 
@@ -125,6 +126,11 @@ resolution (#1976); the CPU's 5.2 ms would hold 60 fps.
 pines a forest tile) the same loop on the RTX ran p50 4.6 ms but p90 14.7
 and p99 23 ms: where four forest tiles meet, all four are in and about
 11,000 tree entities are in the world, and every phase that walks entities
-grows with them. A tile spawns every tree it places when it streams in,
-not the ones near the camera (#1974). The pines are 0.0018 now, and the
-stands, which are cards with no entity, fill the forest out.
+grows with them. A tile spawned every tree it placed when it streamed in,
+not the ones near the camera. Since #1974 a tile's trees come by patch
+near the camera, and at 0.004 the loop holds (2026-12-09, the GPU quiet,
+binaries alternated). Before #1962, #1967 and #1968, two runs each: whole
+tiles p99 19.4 and 24.4 ms, by patch 9.2 and 9.4. After them: whole tiles
+p50 5.7, p90 9.5, p99 13.9, CPU work 4.9 (`sync` 1.95); by patch p50 4.2,
+p90 6.9, p99 9.2, CPU work 2.6 (`sync` 0.29). The pines stay 0.0018, and
+the stands, which are cards with no entity, fill the forest out.

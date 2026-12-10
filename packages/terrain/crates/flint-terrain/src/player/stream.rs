@@ -15,21 +15,26 @@
 //! 3. **Arrive**: its ground first (the `SceneGround` tile, its
 //!    heightfield through the kernel's `Surfaces`, the `terrain` module's
 //!    heights), then its chunks staged into the renderer a share a frame
-//!    and drawn from the frame the last is up (`TerrainFeature::commit`),
-//!    then its trees spawned a share a frame, whose bodies physics makes at
-//!    its next sync.
-//! 4. **Leave**: its chunks and maps out of the renderer, its ground and
+//!    and drawn from the frame the last is up (`TerrainFeature::commit`).
+//! 4. **Trees** (#1974): every tile in keeps its trees as a [`Forest`] of
+//!    patches, and only the patches within reach of the camera are spawned
+//!    (a share a frame, whose bodies physics makes at its next sync); past
+//!    it a tree is its card alone, drawn with no entity. A patch the camera
+//!    leaves behind is despawned a share a frame.
+//! 5. **Leave**: its chunks and maps out of the renderer, its ground and
 //!    heightfield gone, its trees despawned a share a frame (their bodies
 //!    named in `Surfaces::gone`).
 //!
-//! Steps 2 to 4 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
+//! Steps 2 to 5 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
 //! budget: the tile the camera stands on, which is finished in the frame
 //! it is needed (a cold start, a cut to another valley: a hitch once,
-//! never ground missing underfoot), and a host that must be the same every
-//! run, a capture or a stepped clock (`flint playtest`, `--frame-step`),
-//! where every tile is baked, uploaded and spawned in the frame it is
-//! decided, so a run is the same bytes twice.
+//! never ground missing underfoot), as is a patch of trees already within
+//! reach; and a host that must be the same every run, a capture or a
+//! stepped clock (`flint playtest`, `--frame-step`), where every tile is
+//! baked, uploaded and spawned in the frame it is decided, so a run is the
+//! same bytes twice.
 
+use crate::player::forest::{Forest, Wanted};
 use crate::player::TerrainGround;
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::stream::{Footprint, Radii, TileBake, TileOrder, TileWork};
@@ -81,9 +86,9 @@ enum State {
     Wanted,
     Baking(Job),
     Arriving(Box<Arrival>),
-    /// Drawn, stood on, and its trees spawned.
+    /// Drawn and stood on; its trees spawned by patch near the camera.
     In {
-        trees: Vec<EntityId>,
+        forest: Box<Forest>,
     },
     /// Its work failed (said once): nothing of it is in, and it isn't
     /// tried again until it leaves and is wanted again.
@@ -138,7 +143,7 @@ impl Job {
     }
 }
 
-/// A tile on its way in: its ground is in, its chunks and trees come.
+/// A tile on its way in: its ground is in, its chunks come.
 struct Arrival {
     bake: TileBake,
     /// Its material made and its splat and chunks being staged into the
@@ -148,8 +153,6 @@ struct Arrival {
     next_chunk: usize,
     /// Drawn (or there is no renderer to draw it).
     committed: bool,
-    next_tree: usize,
-    trees: Vec<EntityId>,
 }
 
 /// The scene's streamed terrains, and the trees of those that left, still
@@ -188,8 +191,19 @@ impl Streamer {
                 Err(_) => continue,
             };
             let state = if ground.is_some_and(|g| g.tile_of(entity.id).is_some()) {
+                // The bind spawned every tree: those past reach go by patch
+                let spec = crate::source::spec_path(&view, ctx.project, scene_dir)
+                    .and_then(|path| path.ok())
+                    .and_then(|path| crate::source::SpecSource::read(&path).ok());
+                let trees = crate::scatter::scattered_children(ctx.world, entity.id, &entity.name);
                 State::In {
-                    trees: crate::scatter::scattered_children(ctx.world, entity.id, &entity.name),
+                    forest: Box::new(Forest::adopt(
+                        ctx.world,
+                        &entity.name,
+                        spec.as_ref().map(|s| &s.spec),
+                        position,
+                        &trees,
+                    )),
                 }
             } else {
                 State::Out
@@ -316,7 +330,10 @@ impl Streamer {
             }
         }
 
-        // 4. The trees of tiles that left
+        // 4. The trees of the tiles in, by patch near the camera
+        self.trees(budget(&start), ctx);
+
+        // 5. The trees of tiles that left, and of patches left behind
         self.despawn(budget(&start), ctx);
 
         if ground_moved {
@@ -375,22 +392,15 @@ impl Streamer {
             next_row: 0,
             next_chunk: 0,
             committed: false,
-            next_tree: 0,
-            trees: Vec::new(),
         }));
         true
     }
 
     /// Tile `i`'s arrival, within `budget_ms` (`None`: all of it): its
-    /// chunks into the renderer, then its trees.
+    /// chunks into the renderer, then in, its trees to come by patch.
     fn arrive(&mut self, i: usize, budget_ms: Option<f64>, ctx: &mut StageCtx) {
         let start = web_time::Instant::now();
         let left = |start: &web_time::Instant| budget_ms.map(|b| (b - elapsed_ms(start)).max(0.0));
-        // A despawn still owed under this tile's names goes first, so its
-        // trees come back under them
-        if !self.leaving.is_empty() {
-            self.despawn(None, ctx);
-        }
         let tile = &mut self.tiles[i];
         let State::Arriving(arrival) = &mut tile.state else {
             return;
@@ -416,51 +426,26 @@ impl Streamer {
         if !arrival.committed {
             return;
         }
-        if let Some((scattered, models)) = &arrival.bake.scatter {
-            let spec = &arrival
-                .bake
-                .made
-                .recipe
-                .as_ref()
-                .expect("a scatter is a recipe's")
-                .source
-                .spec;
-            let placements = &scattered.placements;
-            flint_core::scope!("terrain::stream::trees");
-            let mut spawned = 0;
-            loop {
-                // What the frame pays for them after this stage (the
-                // renderer's first look at each, physics' new bodies) is
-                // charged against the budget beside the clock
-                let batch = tree_batch(
-                    placements.len() - arrival.next_tree,
-                    budget_ms,
-                    elapsed_ms(&start),
-                    spawned,
-                );
-                if batch == 0 {
-                    break;
-                }
-                let end = arrival.next_tree + batch;
-                let made = crate::scatter::spawn(
-                    ctx.world,
-                    tile.entity,
-                    &tile.name,
-                    spec,
-                    &placements[arrival.next_tree..end],
-                    models,
-                );
-                arrival.trees.extend(made.ids);
-                arrival.next_tree = end;
-                spawned += batch;
+        // Its trees, none spawned yet: they come by patch from this frame's
+        // tree pass. They stand from the entity's place (a tile's offset is
+        // in their positions)
+        let origin = ctx
+            .world
+            .view(tile.entity, comp::TRANSFORM)
+            .vec3("position", [0.0; 3]);
+        let spec = arrival.bake.made.recipe.as_ref().map(|r| &r.source.spec);
+        let forest = match (arrival.bake.scatter.take(), spec) {
+            (Some((scattered, models)), Some(spec)) => {
+                Forest::of(spec, scattered.placements, &models, origin)
             }
-            if arrival.next_tree < placements.len() {
-                return;
-            }
-        }
-        let trees = std::mem::take(&mut arrival.trees);
-        let State::Arriving(arrival) = std::mem::replace(&mut tile.state, State::In { trees })
-        else {
+            _ => Forest::adopt(ctx.world, &tile.name, None, origin, &[]),
+        };
+        let State::Arriving(arrival) = std::mem::replace(
+            &mut tile.state,
+            State::In {
+                forest: Box::new(forest),
+            },
+        ) else {
             unreachable!("arriving above");
         };
         // Its chunks and levels went as they were uploaded; what is left is
@@ -504,11 +489,86 @@ impl Streamer {
     }
 
     /// `entity`, a tile that is in, was built again by the watch (#1950):
-    /// its trees are the ones spawned then, which it despawns when it goes.
-    pub(super) fn rebuilt(&mut self, entity: EntityId, world: &flint_ecs::FlintWorld) {
+    /// its trees are the ones spawned then (every one, of its recipe as
+    /// saved, `spec`), which go by patch as any tile's do (#1974), and all
+    /// when it goes.
+    pub(super) fn rebuilt(
+        &mut self,
+        entity: EntityId,
+        world: &flint_ecs::FlintWorld,
+        spec: Option<&crate::spec::TerrainSpec>,
+    ) {
         if let Some(tile) = self.tiles.iter_mut().find(|t| t.entity == entity) {
-            if let State::In { trees } = &mut tile.state {
-                *trees = crate::scatter::scattered_children(world, entity, &tile.name);
+            if let State::In { forest } = &mut tile.state {
+                let trees = crate::scatter::scattered_children(world, entity, &tile.name);
+                let origin = world
+                    .view(entity, comp::TRANSFORM)
+                    .vec3("position", [0.0; 3]);
+                let old = std::mem::replace(
+                    forest,
+                    Box::new(Forest::adopt(world, &tile.name, spec, origin, &trees)),
+                );
+                self.retire.send(old);
+            }
+        }
+    }
+
+    /// The trees of every tile in, by patch (#1974): those of patches the
+    /// camera has left behind to `leaving`, those within reach spawned,
+    /// nearest first. A patch already within reach (or with no reach, on
+    /// the tile underfoot) is spawned whole; the rest within `budget_ms`,
+    /// each tree charged [`TREE_AFTER_MS`] for what the frame pays for it
+    /// after this stage.
+    fn trees(&mut self, budget_ms: Option<f64>, ctx: &mut StageCtx) {
+        let start = web_time::Instant::now();
+        let eye = ctx.camera.position;
+        let scale = ctx
+            .renderer
+            .as_deref()
+            .map_or(1.0, |r| r.lod_settings().draw_distance_scale);
+        let mut wanted = Vec::new();
+        for (i, tile) in self.tiles.iter_mut().enumerate() {
+            if let State::In { forest } = &mut tile.state {
+                let underfoot = tile.footprint.holds(eye.x, eye.z);
+                forest.weigh(
+                    i,
+                    (eye.x, eye.z),
+                    scale,
+                    underfoot,
+                    &mut self.leaving,
+                    &mut wanted,
+                );
+            }
+        }
+        if wanted.is_empty() {
+            return;
+        }
+        flint_core::scope!("terrain::stream::trees");
+        wanted.sort_by(Wanted::order);
+        let mut spawned = 0;
+        for w in wanted {
+            let tile = &mut self.tiles[w.tile];
+            let State::In { forest } = &mut tile.state else {
+                continue;
+            };
+            let budget = if w.late { None } else { budget_ms };
+            loop {
+                let batch = tree_batch(forest.left(w.patch), budget, elapsed_ms(&start), spawned);
+                if batch == 0 {
+                    break;
+                }
+                spawned += forest.spawn(
+                    w.patch,
+                    batch,
+                    ctx.world,
+                    tile.entity,
+                    &tile.name,
+                    &mut self.leaving,
+                );
+            }
+            if forest.left(w.patch) > 0 {
+                // The frame is full
+                return;
             }
         }
     }
@@ -533,12 +593,15 @@ impl Streamer {
             State::Out | State::Wanted | State::Failed => return false,
             // A thread's work runs on and is dropped
             State::Baking(_) => return false,
-            State::Arriving(mut arrival) => {
-                let trees = std::mem::take(&mut arrival.trees);
+            State::Arriving(arrival) => {
                 self.retire.send(arrival);
+                Vec::new()
+            }
+            State::In { mut forest } => {
+                let trees = forest.take_ids();
+                self.retire.send(forest);
                 trees
             }
-            State::In { trees } => trees,
         };
         if let Some(feature) = ctx
             .renderer

@@ -13,6 +13,7 @@
 //! scene without a terrain, as it always did. A capture keeps its bind's
 //! ground (#1731), so it reads what the player reads.
 
+mod forest;
 mod live;
 mod module;
 mod stream;
