@@ -6,7 +6,7 @@
 //!
 //! [engine]
 //! api = "0.2.0"
-//! source = "subtree"
+//! source = "subtree"   # or a tagged engine's URL, with tag = "engine-v0.3.0" (#2176)
 //! commit = "1a2b3c4d5e6f..."
 //!
 //! [packages.audio]
@@ -69,11 +69,16 @@ pub struct Lock {
 #[serde(deny_unknown_fields)]
 pub struct LockedEngine {
     pub api: String,
-    /// [`SUBTREE`], or `path` for an engine found another way (a sibling
-    /// checkout, `--engine-path`), whose folder is per machine.
+    /// [`SUBTREE`], `path` for an engine found another way (a sibling
+    /// checkout, `--engine-path`), whose folder is per machine, or the
+    /// repository's URL for an engine from a tag (`[engine] tag`, #2176).
     pub source: String,
-    /// The engine repository's commit the subtree was last pulled at (its
-    /// squash commit's `git-subtree-split`).
+    /// The `engine-v<api>` tag of an engine from a tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    /// The engine repository's commit: the one the subtree was last pulled
+    /// at (its squash commit's `git-subtree-split`), or the one the tag
+    /// named when the engine was checked out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
 }
@@ -135,10 +140,15 @@ impl Locked {
 
 impl LockedEngine {
     fn said(&self) -> String {
-        match &self.commit {
-            Some(c) => format!("api {} ({}, {c})", self.api, self.source),
-            None => format!("api {} ({})", self.api, self.source),
-        }
+        let mut parts: Vec<String> = self.tag.iter().cloned().collect();
+        parts.push(self.source.clone());
+        parts.extend(self.commit.iter().cloned());
+        format!("api {} ({})", self.api, parts.join(", "))
+    }
+
+    /// Whether the engine came from a tag (`[engine] tag`, #2176).
+    pub fn is_tagged(&self) -> bool {
+        self.tag.is_some()
     }
 }
 
@@ -169,6 +179,9 @@ impl Lock {
         out.push_str("\n[engine]\n");
         line(&mut out, "api", &self.engine.api);
         line(&mut out, "source", &self.engine.source);
+        if let Some(t) = &self.engine.tag {
+            line(&mut out, "tag", t);
+        }
         if let Some(c) = &self.engine.commit {
             line(&mut out, "commit", c);
         }
@@ -343,6 +356,7 @@ mod tests {
                 api: "0.2.0".into(),
                 source: SUBTREE.into(),
                 commit: Some("d".repeat(40)),
+                ..LockedEngine::default()
             },
             packages,
         }

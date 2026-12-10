@@ -73,6 +73,7 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod engine;
 mod in_use;
 pub mod lock;
 pub mod source;
@@ -576,10 +577,15 @@ pub fn outside_for(dirs: &[PathBuf]) -> BTreeMap<String, Outside> {
 }
 
 /// The engine's package folder for a project at `root`: the `engine/`
-/// subtree's (a game), else the root's own when the root is an engine
+/// subtree's (a game), or its tagged engine's checkout (#2176), else the root's own when the root is an engine
 /// checkout. `None` when neither is there.
 pub fn engine_packages_dir(root: &Path) -> Option<PathBuf> {
-    let subtree = root.join("engine").join(PACKAGES_DIR);
+    // A tagged engine's checkout stands where the subtree would (#2176)
+    let engine = crate::project::Project::at(root)
+        .ok()
+        .and_then(|p| p.engine.as_ref().map(|_| p.engine_dir()))
+        .unwrap_or_else(|| root.join("engine"));
+    let subtree = engine.join(PACKAGES_DIR);
     if vfs::is_dir(&subtree) {
         return Some(subtree);
     }

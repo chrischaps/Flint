@@ -65,7 +65,9 @@
 //! old copy (`flint_player::packages::sweep_set_aside`). Elsewhere nothing
 //! is renamed.
 //!
-//! The engine: `--engine-path`, else the project's `engine/` subtree, else
+//! The engine: `--engine-path`, else the checkout of the release
+//! `[engine] tag` names (#2176, `build_engine.rs`: fetched into the user
+//! cache before the plan), else the project's `engine/` subtree, else
 //! the engine its schemas come from, else the project itself when it is an
 //! engine checkout, else the tree this flint was built from. The first
 //! build of a game, before any flint exists, is `cargo run -p flint-cli --
@@ -80,6 +82,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+#[path = "build_engine.rs"]
+pub(crate) mod engine;
 #[path = "build_launch.rs"]
 mod launch;
 #[path = "build_lock.rs"]
@@ -268,7 +272,7 @@ impl Features {
 
 pub fn run(args: BuildArgs) -> Result<()> {
     if args.web {
-        let project = Project::current()?;
+        let project = with_engine(Project::current()?, &args, false)?;
         let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
         return web::run(&project, engine, engine_from, &args);
     }
@@ -280,7 +284,7 @@ pub fn run(args: BuildArgs) -> Result<()> {
 /// emitted: `flint package add|remove|update --build` (#2173) puts it in
 /// its own document.
 pub(crate) fn run_answer(args: BuildArgs) -> Result<(Answer, bool)> {
-    let project = Project::current()?;
+    let project = with_engine(Project::current()?, &args, false)?;
     let (engine, engine_from) = find_engine(&project, args.engine_path.as_deref())?;
     anyhow::ensure!(!args.web, "the web build answers for itself");
     if let Some(wasm) = args.target.as_deref().filter(|t| t.starts_with("wasm32")) {
@@ -356,6 +360,9 @@ pub(crate) fn settle_packages(
     offline: bool,
     retake: &[String],
 ) -> Result<Settles> {
+    let retake_engine = retake.iter().any(|n| n == "engine");
+    let fresh = with_engine(project.clone(), &plain_args(true, offline), retake_engine)?;
+    let project = &fresh;
     let (engine, engine_from) = find_engine(project, None)?;
     launch::remove_broken(&launch::dir_for(project, &engine))?;
     let args = plain_args(true, offline);
@@ -381,6 +388,27 @@ pub(crate) fn settle_packages(
         lines: plan.sources.lines.clone(),
         lock: plan.package_lock.clone(),
     })
+}
+
+/// `project` with its tagged engine checked out (#2176) and read again,
+/// so `engine/` names the checkout; unchanged for a game with no
+/// `[engine]` table, or when `--engine-path` names the engine. `retake`
+/// (`flint package update engine`) takes the commit the tag names now,
+/// not the lock's.
+pub(crate) fn with_engine(project: Project, args: &BuildArgs, retake: bool) -> Result<Project> {
+    if args.engine_path.is_some() || project.engine.is_none() {
+        return Ok(project);
+    }
+    let Some(ensured) = engine::ensure(&project, args.offline, args.locked, retake)? else {
+        return Ok(project);
+    };
+    for line in &ensured.lines {
+        say!("{line}");
+    }
+    let found = project.found;
+    let mut again = Project::at(&project.root)?;
+    again.found = found;
+    Ok(again)
 }
 
 /// How a build ended.
@@ -418,6 +446,17 @@ pub(crate) fn find_engine(
             );
         }
         return Ok((dir, "--engine-path"));
+    }
+    if let Some(e) = &project.engine {
+        return match e.checkout.as_deref().filter(|d| is_engine_workspace(d)) {
+            Some(dir) => Ok((normal(dir), "the release its [engine] tag names")),
+            None => bail!(
+                "{}: [engine] tag = \"{}\" has no checkout on this machine yet: run `flint \
+                 build`, which fetches it",
+                project::shown(&project.manifest_path()),
+                e.tag
+            ),
+        };
     }
     let subtree = project.root.join("engine");
     if is_engine_workspace(&subtree) {

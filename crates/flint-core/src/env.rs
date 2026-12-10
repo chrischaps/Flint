@@ -492,7 +492,7 @@ vars! {
     PACKAGE_CACHE = "FLINT_PACKAGE_CACHE", Assets,
         Kind::Path,
         default "the user cache: %LOCALAPPDATA%\\flint\\git, or $XDG_CACHE_HOME/flint/git",
-        "The folder `flint build` keeps its bare git mirrors of package sources in, one a repository, shared by every game (ADR 0145 section 4)";
+        "The folder `flint build` keeps its bare git mirrors of package sources in, one a repository, shared by every game (ADR 0145 section 4); the engines `[engine] tag` names are checked out in its `engines/` (else the user cache's flint/engines)";
 
     REQUIRE_GPU = "FLINT_REQUIRE_GPU", Tests,
         Kind::Flag,

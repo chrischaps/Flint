@@ -50,7 +50,9 @@ pub(super) fn read(project: &Project, locked: bool) -> Result<Option<Lock>> {
 }
 
 /// `[engine]`: the kernel's `api`, `subtree` for the game's own `engine/`
-/// (and the engine commit its last subtree pull names), else `path`. A
+/// (and the engine commit its last subtree pull names), the repository,
+/// tag and commit for the release `[engine] tag` names (#2176), else
+/// `path`. A
 /// commit git can't find (a shallow clone) keeps the one `old` names, so a
 /// CI checkout writes what the machine with the history did.
 pub(crate) fn engine_entry(
@@ -59,6 +61,17 @@ pub(crate) fn engine_entry(
     api: &str,
     old: Option<&Lock>,
 ) -> LockedEngine {
+    if let Some(c) = flint_core::package::engine::Checkout::read_in(&project.root)
+        .filter(|c| project.engine.as_ref().is_some_and(|e| e.tag == c.tag))
+        .filter(|c| normal(&c.dir) == normal(engine))
+    {
+        return LockedEngine {
+            api: api.to_string(),
+            source: c.source,
+            tag: Some(c.tag),
+            commit: Some(c.commit),
+        };
+    }
     let subtree = normal(&project.root.join("engine")) == normal(engine);
     let source = if subtree {
         lockfile::SUBTREE
@@ -79,6 +92,7 @@ pub(crate) fn engine_entry(
     LockedEngine {
         api: api.to_string(),
         source: source.to_string(),
+        tag: None,
         commit,
     }
 }

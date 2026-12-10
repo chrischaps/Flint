@@ -818,7 +818,24 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
     // where its mount puts it (#1521)
     let listed = place_outside_layers(root, listed, &mut mounts)?;
     if !mounts.contains_key("engine/schemas") && !root.join("engine/schemas").is_dir() {
-        if let Some(dir) = engine_schemas() {
+        // A game on an `[engine] tag` (#2176): its engine is the release's
+        // checkout, never the tree this flint was built from
+        if let Some(tagged) = &project.engine {
+            let Some(checkout) = &tagged.checkout else {
+                anyhow::bail!(
+                    "`[engine] tag = \"{}\"` has no checkout on this machine yet: run `flint build`, \
+                     which fetches it, then bundle",
+                    tagged.tag
+                );
+            };
+            let dir = checkout.join("schemas");
+            crate::output::say!(
+                "engine/schemas from {}, the release the [engine] tag names: {}",
+                tagged.tag,
+                flint_core::project::shown(&dir)
+            );
+            mounts.insert("engine/schemas".into(), dir);
+        } else if let Some(dir) = engine_schemas() {
             crate::output::say!(
                 "no engine/schemas in the game: packing the engine's, from {}",
                 dir.display()

@@ -622,7 +622,7 @@ emitter, as it does today.
 | 5b-c commands | Confirmed. Adds: the `[recommends]` table (`flint_core::package`, `package list`'s shape), sprite's first lines, `info` reading the tag messages, and the refusal that names the engine pull (section 11). |
 | 5b-d the gate in CI | Confirmed. Adds: a case with both games' launchers present at once (two versions in one lock), and a same-version clash refused by Flint's message, not cargo's. |
 | 5b-e rhythm leaves | Changed: the destination is a new repository, `chrischaps/flint-rhythm`, not a game's (section 12). Adds: music's judge point, `conducted` and the eleven fields made music's public contract, with rhythm's fields marked in music's schema and `[recommends] rhythm`. Creating the repository is Chris's step. |
-| 5b-f (new) the engine from a tag | `[engine] tag`, a cached engine worktree, the schema resolver's `[engine]` key, and `flint package update engine` (section 11). It waits until a game asks: the subtree path works with the pull named. |
+| 5b-f (new) the engine from a tag | `[engine] tag`, a cached engine worktree, the schema resolver's `[engine]` key, and `flint package update engine` (section 11). It waits until a game asks: the subtree path works with the pull named. Built as #2176 ("As built: the engine from a tag"). |
 
 ## Alternatives considered
 
@@ -902,6 +902,70 @@ or says more:
 - **The 2d template** lists sprite as `sprite = "^<carried version>"` (the
   `--engine path` checkout's manifest, else the one compiled in), so `update
   sprite` has a range to move.
+
+## As built: the engine from a tag (#2176)
+
+Section 11, in `flint_core::package::engine` (the `[engine]` table, the
+record `.flint/engine.toml`, `Project::engine`, `engine_dir`,
+`under_root`) and `crates/flint-cli/src/commands/build_engine.rs` (a child
+module of `build`: `ensure`, the checkout). Chris started it on 2026-12-09
+by asking for it, which settled its `needs-decision`. Where it differs from
+the text above, or says more:
+
+- **The table** is `tag` (`engine-v<api>`, refused otherwise, naming
+  `flint package info engine`) and an optional `git`, which defaults to
+  section 5's source (`FLINT_PACKAGE_SOURCE`, `[sources] default`, the
+  engine repository). `rev`, `branch` and `path` are refused: a folder is
+  `--engine-path`, a commit is a subtree. A game whose `engine/` is an
+  engine checkout and whose `flint.toml` has an `[engine]` table is refused
+  when the project is read (`ProjectError::TwoEngines`), so every command
+  names both, before anything is fetched.
+- **The checkout is keyed by repository and tag**, not by tag alone:
+  `<engines>/<host>/<owner>/<repo>/<tag>/`, as the mirrors are keyed, so two
+  repositories' `engine-v0.3.0` never share a folder. `<engines>` is
+  `FLINT_PACKAGE_CACHE/engines` when that is set (the tests' cache), else
+  the user cache's `flint/engines`, beside `flint/git`. It is a worktree of
+  the bare, treeless mirror the packages read, made by `git worktree add
+  --detach`: measured over `file://` on this tree, 2,786 files in 2.6 s and
+  four batched fetches, not a fetch a tree.
+- **flint-core reads a record, not the cache.** flint-core runs no git and
+  knows no cache folder, so `flint build` writes `.flint/engine.toml` (tag,
+  source, commit, the folder) once the checkout is there, and
+  `Project::read` takes the folder from it when its tag and source are the
+  table's and the folder is an engine checkout. `Project::schema_dirs` reads
+  a leading `engine/` through it (`under_root`), so `[project] schemas =
+  ["engine/schemas", "schemas"]` is unchanged, and so do
+  `package::engine_packages_dir`, `flint build`'s `find_engine` and every
+  reader built on them. With no record, or one for another tag, the schema
+  resolver's error (`SchemaDirsError::EngineNotCheckedOut`) and
+  `find_engine` name `flint build`, as an unbuilt package does.
+- **The commit** is the lock's while the lock's `[engine]` names this tag
+  and repository, else the one the tag names now. A build at the lock's
+  commit with the checkout already there touches no network, offline or
+  not. A tag that moved since the lock is built at the lock's commit, with a
+  line saying so; `--locked` fetches the mirror once and refuses a moved
+  tag, naming both commits. A tag is a release (section 6), so a build with
+  no lock reads the mirror's tag without fetching, as a package's pick does.
+- **`flint.lock`'s `[engine]`** gains `tag`: `source` is the repository's
+  URL, `tag` the tag and `commit` the checkout's, beside `api`.
+- **`flint package update engine`** takes the newest `engine-v*` tag in the
+  table's repository that the caret on the tag now admits, so it never
+  crosses a breaking kernel; `update engine@<req>` the newest `<req>`
+  admits. It rewrites `[engine] tag` alone (its comment kept), retakes the
+  tag's commit, and the dry run's plan checks the new engine out and
+  rewrites the lock: `flint.toml`'s one line and `flint.lock` are the only
+  files of the game that change. It says each release's notes between the
+  two tags, oldest first; migrating the game's scenes and scripts across
+  them stays by hand. A package release needing a newer kernel names
+  `flint package update engine@^<x>` on a tagged engine where a subtree
+  names the pull, and `outdated`'s engine row says `how: "tag"` with that
+  command.
+- **The checkout is shared**: `flint build` writes `launch/<id>/` and the
+  engine's `target/` there, as in any engine checkout, and holds the build
+  lock while cargo runs, so two games on one tag build one after the other.
+  A checkout whose mirror was deleted is no longer a worktree; `flint build`
+  then refuses the folder, naming it, rather than deleting a `target/` it
+  didn't make.
 
 ## As built: rhythm leaves (#2175)
 

@@ -696,7 +696,7 @@ fn passed_over(r: &Release, all: &[Release], api: &str) -> String {
     out
 }
 
-fn short(commit: &str) -> String {
+pub(super) fn short(commit: &str) -> String {
     commit.chars().take(12).collect()
 }
 
@@ -1128,7 +1128,7 @@ pub(crate) fn meets(req: &str, version: &semver::Version) -> bool {
 
 /// The folder the bare mirrors live in (section 4): `FLINT_PACKAGE_CACHE`,
 /// else the user cache's `flint/git`.
-fn cache_root() -> Result<PathBuf> {
+pub(super) fn cache_root() -> Result<PathBuf> {
     if let Some(dir) = flint_core::env::PACKAGE_CACHE.path() {
         return Ok(dir);
     }
@@ -1140,7 +1140,7 @@ fn cache_root() -> Result<PathBuf> {
 }
 
 /// Where `url`'s mirror goes under the cache: `<host>/<owner>/<repo>.git`.
-fn mirror_path(url: &str) -> PathBuf {
+pub(super) fn mirror_path(url: &str) -> PathBuf {
     let (host, path) = if let Some(rest) = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("ssh://"))
@@ -1188,7 +1188,7 @@ fn mirror_path(url: &str) -> PathBuf {
 
 /// `git <args>` with no shell and no prompt, its stdout; `offline` stops
 /// git fetching what a partial clone lacks.
-fn git(args: &[&std::ffi::OsStr], offline: bool) -> Result<String> {
+pub(super) fn git(args: &[&std::ffi::OsStr], offline: bool) -> Result<String> {
     let out = git_raw(args, offline, &[])?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
@@ -1227,18 +1227,18 @@ fn git_raw(
 
 /// A repository's bare mirror and the releases its tags hold.
 #[derive(Debug, Clone)]
-struct Mirror {
-    url: String,
-    dir: PathBuf,
-    releases: Vec<Release>,
+pub(super) struct Mirror {
+    pub url: String,
+    pub dir: PathBuf,
+    pub releases: Vec<Release>,
     /// Whether this run fetched it already.
-    fetched: bool,
+    pub fetched: bool,
 }
 
 impl Mirror {
     /// The mirror of `url`, cloned when the cache has none (`offline`
     /// refuses that), its releases read.
-    fn open(url: &str, offline: bool) -> Result<Mirror> {
+    pub(super) fn open(url: &str, offline: bool) -> Result<Mirror> {
         source::check_url(url).map_err(|why| anyhow::anyhow!("the package source {why}"))?;
         let dir = cache_root()?.join(mirror_path(url));
         let mut fetched = false;
@@ -1278,7 +1278,7 @@ impl Mirror {
     }
 
     /// The mirror after fetching its tags and branches again (once a run).
-    fn fetch(&self, name: &str, offline: bool) -> Result<Mirror> {
+    pub(super) fn fetch(&self, name: &str, offline: bool) -> Result<Mirror> {
         if self.fetched {
             return Ok(self.clone());
         }
@@ -1471,7 +1471,7 @@ impl Mirror {
     }
 
     /// The full commit a rev names, if the mirror holds it.
-    fn commit_of(&self, rev: &str) -> Option<String> {
+    pub(super) fn commit_of(&self, rev: &str) -> Option<String> {
         let spec = format!("{rev}^{{commit}}");
         git(
             &[
