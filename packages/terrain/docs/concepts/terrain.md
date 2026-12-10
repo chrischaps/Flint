@@ -767,12 +767,12 @@ fn fixed_update(&mut self, ctx: &mut FixedCtx) {
 
 | Key | Default | What it is |
 |---|---|---|
-| `track_texel` | 0.05 | Metres a texel. A 9 cm ski groove is under two texels across and is drawn wide enough not to break into beads; a finer texel draws it sharper and costs memory only where the snow is skied |
+| `track_texel` | 0.05 | Metres a texel. A groove is drawn at least three texels across (a 9 cm ski's at 15 cm, as shallow as keeps its volume), or sampled at texel centres it would bead along its length; a finer texel draws it sharper and costs memory only where the snow is skied |
 | `track_depth` | 0.5 | The deepest groove the field holds, in metres; depths are kept in 1/255ths of it |
 | `track_pages` | 2048 | The most pages kept (each about 22 KB, on the CPU and again on the GPU); past it the page stamped longest ago is let go |
 | `track_keep` | true | Whether a streamed tile keeps its tracks while it is out; false lets them go with the tile |
 
-**What it costs.** Two skis stamping every frame at 60 Hz, a skier carving S-turns at 15 m/s (`tests/fixtures/scenes/terrain/tracks_bench.scene.toml`, release, played a step of 1/60 s a frame): the stamps take about 0.02 ms of the script's frame and the upload (`terrain::tracks` in a trace) 0.035 ms on an RTX 5070 Laptop GPU and 0.08 ms on Intel's integrated GPU, about 1.2 KB a frame. A minute of carving keeps 534 pages, 11.7 MB. The tracked terrain's scene pass at 1080p, looking down the carve with tracks across much of the view, is 0.04 ms dearer than the same slope untracked on the RTX and 0.40 ms on the integrated GPU (1.91 to 2.31 ms); a terrain with no track over it draws through the shader it always did and costs nothing more.
+**What it costs.** Two skis stamping every frame at 60 Hz, a skier carving S-turns at 15 m/s (`tests/fixtures/scenes/terrain/tracks_bench.scene.toml`, release, played a step of 1/60 s a frame): the stamps take about 0.02 ms of the script's frame and the upload (`terrain::tracks` in a trace) 0.036 ms on an RTX 5070 Laptop GPU and 0.07 ms on Intel's integrated GPU, about 1.5 KB a frame. A minute of carving keeps 544 pages, 11.9 MB. The tracked terrain's scene pass at 1080p, looking down the carve with tracks across much of the view, is 0.05 ms dearer than the same slope untracked on the RTX and 0.42 ms on the integrated GPU (1.91 to 2.33 ms); a terrain with no track over it draws through the shader it always did and costs nothing more.
 
 `flint render --scripts` draws what a scene's scripts stamp, so a capture or a golden can hold a line: `tests/fixtures/scenes/terrain/stream_tracks.scene.toml` presses a zig-zag into a tile, flies the camera until the tile streams out and back, and draws the same frame it started with, to the byte.
 

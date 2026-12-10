@@ -28,8 +28,8 @@
 //!
 //! **A stamp** is a stadium: the segment `length` long through (x, z) along
 //! `heading` (degrees about +y, 0 facing -z, as `forward_from_yaw`), and
-//! every point within `width / 2` of it, its depth falling as `1 - s^2`
-//! across it. Depth and disturbance keep the most any stamp gave them, so a
+//! every point within `width / 2` of it, its depth falling as `(1 - s^2)^2`
+//! across it (smooth at its edges, so a groove's slope has no step). Depth and disturbance keep the most any stamp gave them, so a
 //! skier stamping each step leaves one unbroken groove and a second pass
 //! over it deepens nothing that isn't deeper.
 
@@ -53,8 +53,10 @@ pub const NEUTRAL: u8 = 128;
 pub const SPRAY: f32 = 1.6;
 
 /// The narrowest half width a groove is drawn at, in texels: a narrower
-/// one is spread to it, shallower.
-pub const NARROWEST: f32 = 0.75;
+/// one is spread to it, shallower. A groove sampled at texel centres reads
+/// deeper where its middle passes over one than between two; at 0.75
+/// texels a side, a ski's groove beaded along its length like a chain.
+pub const NARROWEST: f32 = 1.5;
 
 /// A texel nothing has stamped: no depth, no disturbance, level.
 pub const EMPTY: [u8; 4] = [0, 0, NEUTRAL, NEUTRAL];
@@ -374,9 +376,9 @@ impl TrackField {
         self.clock += 1;
         let t = self.settings.texel;
         let (a, b) = s.ends();
-        // A groove narrower than a texel would mark only the texels whose
-        // centres it passes, a line of dots: spread to most of a texel,
-        // as shallow as keeps its cross-section
+        // A groove a texel or two wide reads deeper where its middle
+        // passes over a texel centre than between two, a chain of beads:
+        // spread to NARROWEST texels, as shallow as keeps its cross-section
         let r = (s.width * 0.5).max(t * NARROWEST);
         let spread = s.width * 0.5 / r;
         let reach = r * SPRAY;
@@ -408,7 +410,8 @@ impl TrackField {
             let (dx, dz) = (p[0] - a[0] - ab[0] * along, p[1] - a[1] - ab[1] * along);
             let q = (dx * dx + dz * dz).sqrt() / r;
             let depth = if q < 1.0 {
-                (full * (1.0 - q * q)).round() as u8
+                let k = 1.0 - q * q;
+                (full * k * k).round() as u8
             } else {
                 0
             };
@@ -667,27 +670,28 @@ mod tests {
     #[test]
     fn a_stamp_presses_its_middle_deepest_and_leaves_the_snow_past_it() {
         let mut f = field();
+        // Down a column of texel centres (0.1 m texels: centres at .05)
         assert!(f.stamp(&Stamp {
-            x: 1.0,
-            z: 1.0,
+            x: 1.05,
+            z: 1.05,
             heading: 0.0,
             width: 0.4,
             length: 2.0,
             depth: 0.1,
         }));
-        let mid = f.at(1.0, 1.0);
+        let mid = f.at(1.05, 1.05);
         assert!((mid.depth - 0.1).abs() < 0.01, "{mid:?}");
         assert!(mid.disturbance > 0.99);
         // Along it (heading 0 runs along z): as deep
-        assert!((f.at(1.0, 1.8).depth - 0.1).abs() < 0.01);
+        assert!((f.at(1.05, 1.85).depth - 0.1).abs() < 0.01);
         // Across it, past its half width: none, but churned
-        let beside = f.at(1.25, 1.0);
+        let beside = f.at(1.35, 1.05);
         assert_eq!(beside.depth, 0.0);
         assert!(beside.disturbance > 0.0);
         // Past the spray: untouched
-        assert_eq!(f.at(1.5, 1.0), TrackPoint::default());
+        assert_eq!(f.at(1.55, 1.05), TrackPoint::default());
         // Past its end
-        assert_eq!(f.at(1.0, 2.5).depth, 0.0);
+        assert_eq!(f.at(1.05, 2.55).depth, 0.0);
     }
 
     #[test]
@@ -795,6 +799,29 @@ mod tests {
         assert_eq!(f.dropped(), (n - 2) as u64);
     }
 
+    /// A ski's 9 cm groove at the default 5 cm texels, at an angle to the
+    /// texel rows: read along its middle, as the shader reads it, its depth
+    /// holds within a fifth. Drawn at 0.75 texel a side with a `1 - s^2`
+    /// profile it read 0.71 to 1.0 of its depth, and its slope (sharp at the
+    /// profile's edge) jumped from texel to texel: a chain of beads close up.
+    #[test]
+    fn a_narrow_groove_reads_level_along_its_length() {
+        let mut f = TrackField::new(TrackSettings::default());
+        let (a, b) = ([0.013, 0.0], [3.0, 1.1]);
+        f.stamp(&Stamp::between(a, b, 0.09, 0.05));
+        let along: Vec<f32> = (0..=200)
+            .map(|i| {
+                let s = 0.2 + 0.6 * i as f32 / 200.0;
+                f.at(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s)
+                    .depth
+            })
+            .collect();
+        let most = along.iter().cloned().fold(0.0, f32::max);
+        let least = along.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(most > 0.02, "{most}");
+        assert!(least > 0.78 * most, "{least} to {most} along the groove");
+    }
+
     #[test]
     fn a_stamp_that_cant_mark_marks_nothing() {
         let mut f = field();
@@ -808,7 +835,7 @@ mod tests {
         assert!(f.is_empty());
         // Below zero too: pages on the lattice's negative side
         assert!(f.stamp(&Stamp::between([-3.0, -3.0], [-2.0, -2.0], 0.4, 0.1)));
-        assert!(f.at(-2.5, -2.5).depth > 0.09, "{:?}", f.at(-2.5, -2.5));
+        assert!(f.at(-2.45, -2.45).depth > 0.09, "{:?}", f.at(-2.45, -2.45));
         assert!(f.has([-1, -1]));
     }
 }
