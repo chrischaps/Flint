@@ -155,6 +155,18 @@ struct LogLine {
     /// The script callback that took longest in it, when scripts were timed.
     script: Option<String>,
     script_ms: Option<f64>,
+    /// The subsystem at a stage that grew most over its median (#2259),
+    /// its stage, its time in the frame and how far that is over the
+    /// median, when subsystems were timed (with scripts). Left out when
+    /// none was.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subsystem: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subsystem_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subsystem_grew_ms: Option<f64>,
     /// For `elsewhere`: the swapchain's two waits, for an image (#1123)
     /// and handing it back.
     acquire_ms: Option<f64>,
@@ -197,6 +209,7 @@ impl LogLine {
                 phase,
                 phase_ms,
                 script,
+                ..
             } => (
                 Some(phase.label()),
                 Some(r2(*phase_ms)),
@@ -215,6 +228,10 @@ impl LogLine {
                 Some((r2(*acquire_ms), r2(*present_ms))),
             ),
             Cause::Tooling { .. } => (None, None, None, None, None),
+        };
+        let sub = match &h.cause {
+            Cause::Player { subsystem, .. } => subsystem.as_ref(),
+            _ => None,
         };
         let frames = history.frames();
         let mut before: Vec<f64> = frames
@@ -246,6 +263,10 @@ impl LogLine {
             phase_ms,
             script,
             script_ms,
+            subsystem: sub.map(|s| s.key.name),
+            stage: sub.map(|s| s.key.stage),
+            subsystem_ms: sub.map(|s| r2(s.ms)),
+            subsystem_grew_ms: sub.map(|s| r2(s.grew_ms)),
             acquire_ms: waits.map(|w| w.0),
             present_ms: waits.map(|w| w.1),
             gpu_ms: h.gpu_ms.map(r2),

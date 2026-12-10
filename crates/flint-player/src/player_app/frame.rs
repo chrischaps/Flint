@@ -247,6 +247,10 @@ impl PlayerApp {
         }
         // A field borrow, not `perf_mark`: `context` is still held.
         self.stats.perf.mark(super::perf::Phase::Render);
+        let perf = &mut self.stats.perf;
+        self.core
+            .subsystems
+            .take_times(|took| perf.record_subsystems(super::perf::Phase::Render, took));
 
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
@@ -1011,10 +1015,8 @@ impl PlayerApp {
             camera: &self.camera,
             boil_on: renderer.post_process_config().boil_on,
         };
-        {
-            flint_core::scope!("subsystem_frame_inputs");
-            self.core.subsystems.frame_inputs(&frame, &mut inputs);
-        }
+        // Its own `subsystems` scope, each one's inside (#2259)
+        self.core.subsystems.frame_inputs(&frame, &mut inputs);
         // The particles as packed this frame, lent to the particles
         // package's render feature (#1738); F4 may switch them off
         if self.particles_render_enabled {
@@ -1574,11 +1576,23 @@ impl super::game_core::FrameHost for PlayerApp {
         self.run_extension_pre_updates();
     }
 
+    /// A scope of their own, and a time beside the subsystems' (#2259): a
+    /// game's Rust told apart from the packages'.
     fn extensions_at(&mut self, stage: super::subsystem::Stage) {
+        if self.extensions.is_empty() {
+            return;
+        }
+        flint_core::scope!("extensions", stage.label());
+        let start = self.core.subsystems.timing().then(web_time::Instant::now);
         self.each_extension(|ext, ctx| {
             ext.update(stage, ctx);
             false
         });
+        if let Some(start) = start {
+            self.core
+                .subsystems
+                .extensions_took(stage.label(), start.elapsed());
+        }
     }
 
     fn extension_takes(&mut self, command: &flint_script::context::ScriptCommand) -> bool {

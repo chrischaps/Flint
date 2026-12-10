@@ -274,6 +274,14 @@ impl PerfRecorder {
         }
     }
 
+    /// This frame's time in each subsystem at each stage `phase` ran
+    /// (#2259).
+    pub(crate) fn record_subsystems(&mut self, phase: Phase, took: &[super::subsystem::Took]) {
+        if self.recording() {
+            self.history.record_subsystems(phase, took);
+        }
+    }
+
     /// What this frame's callbacks spent in each function
     /// (`ScriptSystem::take_function_times`, #1100): each callback's
     /// slowest is kept while it is the window's slowest.
@@ -1269,9 +1277,14 @@ impl super::PlayerApp {
         self.core.script.set_timing(true);
     }
 
-    /// The end of `phase` in this frame (the frame history, #1076).
+    /// The end of `phase` in this frame (the frame history, #1076), and
+    /// the subsystems' times at the stages it ran (#2259).
     pub(super) fn perf_mark(&mut self, phase: Phase) {
         self.stats.perf.mark(phase);
+        let perf = &mut self.stats.perf;
+        self.core
+            .subsystems
+            .take_times(|took| perf.record_subsystems(phase, took));
     }
 
     /// Whether the readout is due again: at most once every `every`

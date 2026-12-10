@@ -153,6 +153,8 @@ pub mod style_commands;
 pub(crate) mod subsystem;
 #[cfg(test)]
 mod subsystem_tests;
+#[cfg(test)]
+mod subsystem_timing_tests;
 mod text_halo;
 #[cfg(test)]
 mod touch_controls_tests;

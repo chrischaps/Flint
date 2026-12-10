@@ -2,7 +2,8 @@
 //! `tests/fixtures/traces/` (`make_traces.py` writes them): `explain` names
 //! each of the stall trace's three staged causes in its first line (a
 //! script's stall, a model load that ran only there, a wait no scope
-//! covers), `top`, `frame` and `diff` print tables whose numbers `--json`
+//! covers) and the subsystem trace's stalling subsystem with its stage
+//! (#2259), `top`, `frame` and `diff` print tables whose numbers `--json`
 //! carries, and bad input is refused with what was wanted.
 
 use serde_json::Value;
@@ -127,6 +128,31 @@ fn explain_names_the_stalling_script_in_its_first_line() {
     assert_eq!(r[2], format!("+{}", ms(&first["excess_ms"])));
     // 16 frames less the two edges and the three hitches
     assert_eq!(doc["frame"]["normal_frames"], 11);
+}
+
+/// #2259: a subsystem's scope sits inside its stage's `subsystems` scope,
+/// so a frame one of them held is explained by its name, and the path to it
+/// names the stage.
+#[test]
+fn explain_names_a_stalling_subsystem_and_its_stage() {
+    let trace = fixture("subsystem.trace.json");
+    let out = text(&["profile", "explain", &trace]);
+    let first = first_line(&out);
+    assert!(
+        first.starts_with("frame 111 took")
+            && first.contains(": stall 20.00 ms against its median"),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .nth(1)
+            .unwrap()
+            .contains("tick > subsystems (sound)"),
+        "the stage is on the path to it:\n{out}"
+    );
+    let doc = json(&["profile", "explain", &trace]);
+    assert_eq!(doc["culprit"]["scope"], "stall");
+    assert_eq!(doc["culprit"]["path"][1], "subsystems (sound)");
 }
 
 #[test]

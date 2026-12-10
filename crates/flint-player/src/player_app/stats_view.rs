@@ -793,6 +793,7 @@ mod tests {
                 phase,
                 phase_ms,
                 script: script.map(|(name, ms)| (name.to_string(), ms)),
+                subsystem: None,
             }
         }
 
