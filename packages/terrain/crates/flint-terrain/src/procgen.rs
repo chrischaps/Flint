@@ -204,12 +204,58 @@ pub fn falloff_mask(layer: &FalloffLayer, u: f64, v: f64) -> f64 {
             };
             smoothstep(0.0, width, (u - cu) * du + (v - cv) * dv)
         }
+        FalloffShape::Line => line_shape(layer, u, v, width),
     };
     let shaped = shape.powf(layer.curve.max(0.0));
     if layer.invert {
         1.0 - shaped
     } else {
         shaped
+    }
+}
+
+/// A `line` falloff at (u, v): the band at the nearest point of `points`'
+/// line, whole within that point's radius and gone `width` past it, times
+/// its weight, both eased from its segment's ends. The nearest point moves
+/// continuously along the line, and two segments agree at the point they
+/// share, so a bend's outside is rounded and a joint has no seam; the most
+/// of every segment would instead give a point near a joint the joint's
+/// weight, a step every point where the weights change. One point is a
+/// disc. No points: nothing.
+fn line_shape(layer: &FalloffLayer, u: f64, v: f64, width: f64) -> f64 {
+    let points = &layer.points;
+    let radius = |i: usize| layer.radii.get(i).copied().unwrap_or(layer.radius).max(0.0);
+    let weight = |i: usize| layer.weights.get(i).copied().unwrap_or(1.0).max(0.0);
+    let band = |d: f64, r: f64, w: f64| w * (1.0 - smoothstep(r, r + width, d));
+    match points.len() {
+        0 => 0.0,
+        1 => {
+            let [pu, pv] = points[0];
+            let d = ((u - pu).powi(2) + (v - pv).powi(2)).sqrt();
+            band(d, radius(0), weight(0))
+        }
+        n => {
+            // (distance, segment, where along it) of the nearest point
+            let mut near = (f64::INFINITY, 0, 0.0);
+            for i in 0..n - 1 {
+                let ([au, av], [bu, bv]) = (points[i], points[i + 1]);
+                let (eu, ev) = (bu - au, bv - av);
+                let len2 = eu * eu + ev * ev;
+                let t = if len2 > 1e-18 {
+                    (((u - au) * eu + (v - av) * ev) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let d = ((u - au - t * eu).powi(2) + (v - av - t * ev).powi(2)).sqrt();
+                if d < near.0 {
+                    near = (d, i, t);
+                }
+            }
+            let (d, i, t) = near;
+            let r = radius(i) + (radius(i + 1) - radius(i)) * t;
+            let w = weight(i) + (weight(i + 1) - weight(i)) * t;
+            band(d, r, w)
+        }
     }
 }
 
@@ -712,6 +758,76 @@ mod tests {
             ..FalloffLayer::default()
         };
         assert!(falloff_mask(&steep, 0.5, 0.8) < falloff_mask(&soft, 0.5, 0.8));
+    }
+
+    /// A `line` is a band along its points: whole on it, gone past its
+    /// radius and width, narrower where `radii` say, fading where `weights`
+    /// say, and with no seam where two segments meet.
+    #[test]
+    fn a_line_is_a_band_along_its_points() {
+        // A dogleg: down the middle, then off to the east
+        let gully = FalloffLayer {
+            shape: FalloffShape::Line,
+            points: vec![[0.5, 0.9], [0.5, 0.5], [0.8, 0.2]],
+            radius: 0.02,
+            width: 0.05,
+            ..FalloffLayer::default()
+        };
+        assert_eq!(falloff_mask(&gully, 0.5, 0.7), 1.0);
+        assert_eq!(falloff_mask(&gully, 0.65, 0.35), 1.0);
+        assert_eq!(falloff_mask(&gully, 0.515, 0.7), 1.0, "inside the radius");
+        assert_eq!(falloff_mask(&gully, 0.58, 0.7), 0.0, "past radius + width");
+        assert_eq!(falloff_mask(&gully, 0.5, 0.97), 0.0, "past its end");
+        let half = falloff_mask(&gully, 0.545, 0.7);
+        assert!((half - 0.5).abs() < 1e-9, "{half}");
+        // Round the bend's outside, as far from the joint, the same: no seam
+        let d = 0.03;
+        let a = falloff_mask(&gully, 0.5 - d, 0.5);
+        let r = d / std::f64::consts::SQRT_2;
+        let b = falloff_mask(&gully, 0.5 - r, 0.5 - r);
+        assert!(a > 0.5 && a < 1.0, "{a}");
+        assert!((a - b).abs() < 1e-9, "{a} {b}");
+
+        // A neck: narrow at the middle point
+        let couloir = FalloffLayer {
+            radii: vec![0.04, 0.005, 0.04],
+            ..gully.clone()
+        };
+        assert_eq!(falloff_mask(&couloir, 0.535, 0.9), 1.0);
+        assert!(falloff_mask(&couloir, 0.535, 0.5) < 1.0);
+
+        // Fading out where it opens: whole at the top, nothing at the end
+        let opens = FalloffLayer {
+            weights: vec![1.0, 1.0, 0.0],
+            ..gully.clone()
+        };
+        assert_eq!(falloff_mask(&opens, 0.5, 0.7), 1.0);
+        assert_eq!(falloff_mask(&opens, 0.8, 0.2), 0.0);
+        let mid = falloff_mask(&opens, 0.65, 0.35);
+        assert!((mid - 0.5).abs() < 1e-9, "{mid}");
+        // A point near a joint takes its own share, not the joint's: no step
+        let near_joint = falloff_mask(&opens, 0.5 + 0.01 * 0.3, 0.5 - 0.01 * 0.3);
+        // 1% of the way down the second segment, whose weight eases 1 to 0
+        let eased = 0.99;
+        assert!((near_joint - eased).abs() < 1e-9, "{near_joint} {eased}");
+
+        // No points: nothing anywhere
+        let none = FalloffLayer {
+            shape: FalloffShape::Line,
+            ..FalloffLayer::default()
+        };
+        assert_eq!(falloff_mask(&none, 0.5, 0.5), 0.0);
+    }
+
+    /// A recipe that writes no `points` serializes as it did, so every bake
+    /// key (and so every cached bake) of a recipe before `line` holds.
+    #[test]
+    fn a_falloff_without_points_serializes_as_before() {
+        let text = toml::to_string(&FalloffLayer::default()).unwrap();
+        assert!(
+            !text.contains("points") && !text.contains("radii") && !text.contains("weights"),
+            "{text}"
+        );
     }
 
     /// `sink` lands the border on the floor whatever the noise's sign:
