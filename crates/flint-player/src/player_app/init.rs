@@ -1124,7 +1124,7 @@ impl PlayerApp {
             ext.fonts(&mut defs);
         }
         self.hud.fonts = super::fonts::script_families(&defs);
-        self.hud.egui_ctx.set_fonts(defs);
+        super::fonts::install_fonts(&self.hud.egui_ctx, defs);
         self.hud.fonts_warned.clear();
         self.hud.fonts_root = root;
         self.hud.fonts_installed = true;

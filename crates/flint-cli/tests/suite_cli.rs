@@ -3,13 +3,14 @@
 //! Two stems on buses the suite names itself (`drums`, `pad`), no
 //! `[reintegration]`, no judgment windows: `flint music validate` passes it
 //! and `flint music render` mixes it offline, both stems sample-locked. The
-//! rhythm layer's contract is still there for a suite that asks for it:
-//! `--rhythm` names what such a suite lacks.
+//! rhythm layer's contract is the rhythm package's, which lives in
+//! chrischaps/flint-rhythm since #2175 (its own CI runs the test that held
+//! `--rhythm` here): this flint says where to get it.
 //
-// The music package's commands and the rhythm contract are the packages'
-// own (#1555, #1556): each test asks the binary which it was built with
-// (`flint package list --built`) and passes over what it lacks, so this
-// file names no feature and holds in a build with any package set.
+// The music package's commands are its own (#1555): each test asks the
+// binary which it was built with (`flint package list --built`) and passes
+// over what it lacks, so this file names no feature and holds in a build
+// with any package set.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -147,22 +148,52 @@ fn a_suite_with_two_named_buses_and_no_reintegration_validates() {
     assert!(!said.contains("rhythm contract"), "{said}");
 }
 
+/// #2175: the engine's flint has no rhythm, so `--rhythm` exits 2 naming
+/// the package, where it lives and the line that brings it in.
 #[test]
-fn the_rhythm_contract_names_what_a_music_suite_lacks() {
-    if !built("rhythm") {
+fn without_rhythm_the_rhythm_contract_says_where_rhythm_lives() {
+    if !built("music") {
         return;
     }
     let dir = project("rhythm");
-    let out = flint(&dir, &["music", "validate", "two.suite.toml", "--rhythm"]);
-    let said = text(&out);
-    assert!(!out.status.success(), "{said}");
-    for code in [
-        "MissingBus",
-        "UnknownBus",
-        "MissingReintegration",
-        "PulseWindowMissing",
+    // The contract `validate` hands to rhythm, and rhythm's own commands,
+    // which the kernel's `[outside]` names (no manifest of rhythm is
+    // compiled into this flint)
+    for (words, what) in [
+        (
+            &["music", "validate", "two.suite.toml", "--rhythm"][..],
+            "flint music validate",
+        ),
+        (
+            &[
+                "music",
+                "chart",
+                "play",
+                "two.suite.toml",
+                "--chart",
+                "x.chart.toml",
+            ][..],
+            "flint music chart",
+        ),
+        (
+            &["music", "calibrate", "two.suite.toml"][..],
+            "flint music calibrate",
+        ),
     ] {
-        assert!(said.contains(code), "no {code} in:\n{said}");
+        let out = flint(&dir, words);
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(2), "{words:?}: {said}");
+        assert!(said.contains(what), "{words:?}: {said}");
+        assert!(
+            said.contains("needs the `rhythm` package, which this engine doesn't carry"),
+            "{words:?}: {said}"
+        );
+        assert!(
+            said.contains(
+                "add `rhythm = { version = \"^0.1\", git = \"https://github.com/chrischaps/flint-rhythm\" }`"
+            ),
+            "{words:?}: {said}"
+        );
     }
 }
 

@@ -89,7 +89,7 @@ pub const MANIFEST_FILE: &str = "package.toml";
 pub const PACKAGES_DIR: &str = "packages";
 
 /// The tables a manifest may hold.
-const TABLES: [&str; 8] = [
+const TABLES: [&str; 9] = [
     "package",
     "requires",
     "recommends",
@@ -98,6 +98,7 @@ const TABLES: [&str; 8] = [
     "with",
     "provides",
     "without",
+    "outside",
 ];
 
 /// The keys `[package]` may hold.
@@ -107,7 +108,37 @@ const PACKAGE_KEYS: [&str; 6] = ["name", "version", "tier", "summary", "engine",
 const BUILD_KEYS: [&str; 1] = ["features"];
 
 /// The keys `[rust]` may hold.
-const RUST_KEYS: [&str; 3] = ["player", "cli", "devices"];
+const RUST_KEYS: [&str; 4] = ["player", "cli", "devices", "public"];
+
+/// The keys an `[outside.<package>]` table may hold (the kernel's, #2175).
+const OUTSIDE_KEYS: [&str; 3] = ["git", "version", "commands"];
+
+/// Where a package the engine doesn't carry lives (the kernel's
+/// `[outside]`, ADR 0145 section 12, #2175): rhythm left for a repository
+/// of its own, so a game that writes `rhythm = "*"`, or a scene that writes
+/// a field rhythm gives its meaning, is told the line that brings it in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Outside {
+    /// The repository its release tags are in.
+    pub git: String,
+    /// The requirement the line names.
+    pub version: String,
+    /// The commands it adds, as its own `[provides] commands` words them
+    /// (`music chart`): what an engine-only `flint` names it for, since no
+    /// manifest of it is compiled in.
+    pub commands: Vec<String>,
+}
+
+impl Outside {
+    /// The `[packages]` line that brings `name` in from where it lives:
+    /// `rhythm = { version = "^0.1", git = "https://..." }`.
+    pub fn line(&self, name: &str) -> String {
+        format!(
+            "{name} = {{ version = \"{}\", git = \"{}\" }}",
+            self.version, self.git
+        )
+    }
+}
 
 /// The keys a `[with.<package>]` table may hold.
 const WITH_KEYS: [&str; 1] = ["features"];
@@ -365,6 +396,8 @@ pub struct Package {
     /// `[recommends]` (ADR 0145 section 8, #2173): packages that go well
     /// with it, each with a one-line reason. `flint package add`, `update`
     /// and `info` print the ones a game doesn't list, and never add one.
+    /// The name may be one this engine doesn't carry (music's `rhythm`,
+    /// #2175).
     pub recommends: BTreeMap<String, String>,
     /// The Cargo features of flint-player and flint-cli that turn it on.
     pub features: Vec<String>,
@@ -390,6 +423,15 @@ pub struct Package {
     /// `scripts/package-sync.py` checks which names a launcher has, and
     /// writes them into the launchers' `packages-<device>` features.
     pub devices: BTreeMap<String, Vec<String>>,
+    /// `[rust] public` (#2175): crates of its own that a package outside
+    /// this repository builds against (music's flint-music, which rhythm's
+    /// crates depend on). Nothing in the workspace depends on them any
+    /// more, so `scripts/package-api-check.py --rust` finds them by this
+    /// list.
+    pub public: Vec<String>,
+    /// `[outside]`, the kernel's alone (#2175): each package the engine
+    /// doesn't carry, and where it lives.
+    pub outside: BTreeMap<String, Outside>,
     pub provides: Provides,
     /// What a build without it still knows of it (`[without]`, #1585).
     pub without: Without,
@@ -451,6 +493,8 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
     let features = p.features(&table);
     let provides = p.provides(&table);
     let (player, cli) = p.rust(&table, &provides);
+    let public = p.public(&table, &provides);
+    let outside = p.outside(&table, package.as_ref().map(|(_, head)| head.tier));
     let devices = p.devices(&table, &provides);
     let with = p.with(&table, package.as_ref().map(|(name, _)| name.as_str()));
     let without = p.without(&table);
@@ -469,6 +513,8 @@ pub fn parse(text: &str, file: &Path) -> Result<Package, Vec<Diagnostic>> {
             cli,
             with,
             devices,
+            public,
+            outside,
             provides,
             without,
             file: file.to_path_buf(),
@@ -517,6 +563,17 @@ pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// The kernel's `[outside]` (#2175) of the first engine among schema
+/// directories `dirs` ([`project::engine_packages_for`](crate::project::engine_packages_for)):
+/// where each package the engine doesn't carry lives. Empty with no engine
+/// there, or a kernel manifest that doesn't read (its own check says so).
+pub fn outside_for(dirs: &[PathBuf]) -> BTreeMap<String, Outside> {
+    crate::project::engine_packages_for(dirs)
+        .and_then(|packages| read(&packages.join("engine").join(MANIFEST_FILE)).ok())
+        .map(|kernel| kernel.outside)
+        .unwrap_or_default()
 }
 
 /// The engine's package folder for a project at `root`: the `engine/`
@@ -654,6 +711,19 @@ impl Packages {
 
     pub fn get(&self, name: &str) -> Option<&Package> {
         self.packages.iter().find(|p| p.name == name)
+    }
+
+    /// Where `name` lives when the engine doesn't carry it: the kernel's
+    /// `[outside]` entry (#2175), unless a package of that name is here
+    /// (fetched, or the game's own).
+    pub fn outside(&self, name: &str) -> Option<&Outside> {
+        if self.get(name).is_some() {
+            return None;
+        }
+        self.packages
+            .iter()
+            .find(|p| p.tier == Tier::Kernel)
+            .and_then(|k| k.outside.get(name))
     }
 
     /// The package whose `[provides] specs` names `file` (a path, or a
@@ -924,7 +994,7 @@ impl Parse<'_> {
                 self.error(
                     key.clone(),
                     format!(
-                        "unknown table `[{key}]` (the tables are [package], [requires], [recommends], [build], [rust], [with], [provides], [without])"
+                        "unknown table `[{key}]` (the tables are [package], [requires], [recommends], [build], [rust], [with], [provides], [without], [outside])"
                     ),
                 )
                 .hint = hint;
@@ -1231,6 +1301,74 @@ impl Parse<'_> {
             Some(krate)
         };
         (crate_of("player"), crate_of("cli"))
+    }
+
+    /// `[rust] public`: crates of its own a package outside the repository
+    /// builds against.
+    fn public(&mut self, table: &toml::Table, provides: &Provides) -> Vec<String> {
+        let Some(rust) = table.get("rust").and_then(toml::Value::as_table) else {
+            return Vec::new();
+        };
+        let crates = self.strings(rust, "rust", "public");
+        for (i, krate) in crates.iter().enumerate() {
+            if !provides.crates.contains(krate) {
+                self.error(
+                    format!("rust.public[{i}]"),
+                    format!("`{krate}` is no crate of this package: name one of [provides] crates"),
+                );
+            }
+        }
+        crates
+    }
+
+    /// `[outside.<package>]`, the kernel's alone: its `git` and `version`.
+    fn outside(&mut self, table: &toml::Table, tier: Option<Tier>) -> BTreeMap<String, Outside> {
+        let mut out = BTreeMap::new();
+        let Some(outside) = self.sub(table, "outside") else {
+            return out;
+        };
+        if tier.is_some_and(|t| t != Tier::Kernel) {
+            self.error(
+                "outside",
+                "only the kernel's manifest says where the packages the engine doesn't carry live",
+            );
+            return out;
+        }
+        for (name, value) in outside {
+            let field = format!("outside.{name}");
+            if !is_name(name) {
+                self.error(field, format!("`{name}` is no package name"));
+                continue;
+            }
+            let Some(entry) = value.as_table() else {
+                self.error(field, format!("a table, not {}", a(value.type_str())));
+                continue;
+            };
+            self.unknown_keys(entry, &field, &OUTSIDE_KEYS);
+            let git = self.required(entry, &field, "git", "the repository it lives in");
+            let version = self.required(entry, &field, "version", "the requirement a line names");
+            let commands = self.strings(entry, &field, "commands");
+            if let Some(Err(why)) = git.as_deref().map(source::check_url) {
+                self.error(format!("{field}.git"), format!("the URL {why}"));
+            }
+            if let Some(Err(e)) = version.as_deref().map(semver::VersionReq::parse) {
+                self.error(
+                    format!("{field}.version"),
+                    format!("no version requirement: {e}"),
+                );
+            }
+            if let (Some(git), Some(version)) = (git, version) {
+                out.insert(
+                    name.clone(),
+                    Outside {
+                        git,
+                        version,
+                        commands,
+                    },
+                );
+            }
+        }
+        out
     }
 
     /// `[rust.devices]`: device names, each a list of `crate/feature`, the

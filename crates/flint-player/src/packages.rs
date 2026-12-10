@@ -665,10 +665,10 @@ mod tests {
             "{one}"
         );
         assert!(one.contains("run `flint build`"), "{one}");
-        u.packages = vec!["living".into(), "music".into(), "rhythm".into()];
+        u.packages = vec!["living".into(), "music".into(), "vehicle".into()];
         assert!(
             u.to_string()
-                .contains("without the `living`, `music` and `rhythm` packages"),
+                .contains("without the `living`, `music` and `vehicle` packages"),
             "{u}"
         );
     }
@@ -902,7 +902,6 @@ mod tests {
             "watercolor",
             "living",
             "music",
-            "rhythm",
             "rig-2d",
             "vehicle",
             "toy",
@@ -913,14 +912,13 @@ mod tests {
 
     /// The packages in their own folders come from the generated list,
     /// each exactly when this build has its feature, in registration order:
-    /// procgen (standard tier) first, then living and music, then rhythm,
-    /// which requires music (#1555, #1556, #1557, #1558).
+    /// procgen (standard tier) first, then the feature packages by name
+    /// (#1555, #1557, #1558; rhythm, #1556, left the engine in #2175).
     #[test]
     fn the_moved_packages_come_from_their_own_crates() {
         let moved: Vec<&str> = generated::moved().iter().map(|p| p.name()).collect();
         // In registration order: procgen (standard), then the feature
-        // packages by name, rhythm after the music it requires; each in its
-        // own folder when the build has it
+        // packages by name; each in its own folder when the build has it
         let expected: Vec<&str> = [
             "animation",
             "ascii",
@@ -948,7 +946,6 @@ mod tests {
             "watercolor",
             "living",
             "music",
-            "rhythm",
             "rig-2d",
             "vehicle",
         ]
@@ -983,7 +980,6 @@ mod tests {
             "watercolor",
             "living",
             "music",
-            "rhythm",
             "rig-2d",
             "vehicle",
         ] {

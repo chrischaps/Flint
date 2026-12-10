@@ -406,3 +406,45 @@ fn a_requirement_the_version_on_disk_misses_is_named_by_its_line() {
     );
     assert!(in_use("[packages]\nmusic = \"^0.1\"\nliving = \"0.1.0\"\n").is_ok());
 }
+
+/// #2175: a line naming a package the engine doesn't carry, which the
+/// kernel's `[outside]` says where to find, is one mistake whose hint is
+/// the line to write in its place.
+#[test]
+fn a_package_the_engine_does_not_carry_is_named_with_the_line_to_write() {
+    let mut files = engine();
+    files.insert(
+        "packages/engine/package.toml",
+        manifest(
+            "engine",
+            "kernel",
+            "[provides]\ncomponents = [\"transform\"]\n\
+             [outside]\nrhythm = { git = \"https://example.com/flint-rhythm\", version = \"^0.1\" }\n",
+        ),
+    );
+    let found: Vec<String> = vfs::scoped(Arc::new(files), || {
+        InUse::resolve(
+            &list("[packages]\nmusic = \"*\"\nrhythm = \"*\"\n").unwrap(),
+            &Packages::read(Path::new("packages")),
+        )
+    })
+    .unwrap_err()
+    .into_iter()
+    .map(|d| {
+        format!(
+            "{}: {} ({})",
+            d.field.unwrap_or_default(),
+            d.message,
+            d.hint.unwrap_or_default()
+        )
+    })
+    .collect();
+    assert_eq!(
+        found,
+        [
+            "packages.rhythm: the engine doesn't carry `rhythm`: it lives in its own repository, \
+          https://example.com/flint-rhythm (write `rhythm = { version = \"^0.1\", git = \
+          \"https://example.com/flint-rhythm\" }` in its place, then run `flint build`)"
+        ]
+    );
+}

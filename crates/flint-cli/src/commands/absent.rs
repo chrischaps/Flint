@@ -63,20 +63,35 @@ pub fn missing_command(
             None => break,
         }
     }
-    manifests().into_iter().find_map(|package| {
-        let provided = package.provides.commands.iter().find(|command| {
-            let path: Vec<&str> = command.split(' ').collect();
-            path.len() > known
-                && path.len() <= words.len()
-                && path.iter().zip(&words).all(|(a, b)| a == b)
-        })?;
-        // Once a run, on its way out
-        let package: &'static str = Box::leak(package.name.into_boxed_str());
-        Some(MissingPackage {
-            what: format!("flint {provided}"),
-            package,
-            unsynced: unsynced(package),
-        })
+    let names = |command: &&String| {
+        let path: Vec<&str> = command.split(' ').collect();
+        path.len() > known
+            && path.len() <= words.len()
+            && path.iter().zip(&words).all(|(a, b)| a == b)
+    };
+    let all = manifests();
+    // A carried package's own commands, then those the kernel's `[outside]`
+    // gives a package the engine doesn't carry (rhythm's, #2175)
+    let carried = all.iter().find_map(|p| {
+        Some((
+            p.name.clone(),
+            p.provides.commands.iter().find(names)?.clone(),
+        ))
+    });
+    let outside = || {
+        all.iter()
+            .find(|p| p.tier == flint_core::package::Tier::Kernel)?
+            .outside
+            .iter()
+            .find_map(|(name, at)| Some((name.clone(), at.commands.iter().find(names)?.clone())))
+    };
+    let (package, provided) = carried.or_else(outside)?;
+    // Once a run, on its way out
+    let package: &'static str = Box::leak(package.into_boxed_str());
+    Some(MissingPackage {
+        what: format!("flint {provided}"),
+        package,
+        unsynced: unsynced(package),
     })
 }
 
@@ -236,6 +251,35 @@ fn unsynced_among(manifests: &[flint_core::package::Package], package: &str) -> 
         })
 }
 
+/// Where `package` lives when the engine doesn't carry it: the kernel's
+/// `[outside]` entry (#2175), from the manifests compiled in. A command
+/// that needs rhythm (`music validate --rhythm`) is told the source line.
+pub fn outside(package: &str) -> Option<flint_core::package::Outside> {
+    manifests()
+        .into_iter()
+        .find(|p| p.tier == flint_core::package::Tier::Kernel)?
+        .outside
+        .get(package)
+        .cloned()
+}
+
+/// What a [`MissingPackage`] for a package the engine doesn't carry says
+/// (#2175): the message and the hint, the line to add. `None` for one the
+/// engine carries, whose own message stands.
+pub fn outside_words(m: &MissingPackage) -> Option<(String, String)> {
+    let at = outside(m.package)?;
+    let hint = format!(
+        "add `{}` under [packages] in flint.toml and run `flint build`",
+        at.line(m.package)
+    );
+    let message = format!(
+        "{} needs the `{}` package, which this engine doesn't carry: it lives in its own \
+         repository, {}; {hint}",
+        m.what, m.package, at.git
+    );
+    Some((message, hint))
+}
+
 /// Sets a [`MissingPackage`] error's `unsynced` from the manifests compiled
 /// in: a package's own command names one with `missing`, which can't know.
 /// Any other error is left as it is.
@@ -314,11 +358,11 @@ mod tests {
 
     #[test]
     fn a_missing_package_names_the_command_and_the_package() {
-        let e = missing("flint music chart play", "rhythm");
+        let e = missing("flint music play", "music");
         let text = e.to_string();
-        assert!(text.starts_with("flint music chart play needs the `rhythm` package"));
+        assert!(text.starts_with("flint music play needs the `music` package"));
         assert!(
-            text.contains("list `rhythm = \"*\"` under [packages]"),
+            text.contains("list `music = \"*\"` under [packages]"),
             "{text}"
         );
         assert!(text.contains("run `flint build`"), "{text}");
@@ -390,9 +434,67 @@ mod tests {
         assert!(!built_with("no-such-feature"));
     }
 
+    /// #2175: rhythm lives outside the engine, and a command that needs it
+    /// is told the line that brings it from there.
+    #[test]
+    fn a_missing_outside_package_names_where_it_lives() {
+        let (message, hint) =
+            outside_words(&missing_package("flint music validate --rhythm", "rhythm")).unwrap();
+        let line =
+            "rhythm = { version = \"^0.1\", git = \"https://github.com/chrischaps/flint-rhythm\" }";
+        assert_eq!(
+            hint,
+            format!("add `{line}` under [packages] in flint.toml and run `flint build`")
+        );
+        assert!(
+            message.starts_with(
+                "flint music validate --rhythm needs the `rhythm` package, which this engine \
+                 doesn't carry: it lives in its own repository, https://github.com/chrischaps/flint-rhythm"
+            ),
+            "{message}"
+        );
+        assert!(outside_words(&missing_package("flint music play", "music")).is_none());
+    }
+
+    /// #2175: rhythm's commands are named by the kernel's `[outside]`
+    /// entry, since no manifest the engine carries lists them, so `music
+    /// chart` and `music calibrate` name rhythm and the line, in every build.
+    #[test]
+    fn an_outside_packages_commands_name_it_from_the_kernel() {
+        for (words, what) in [
+            (
+                &["music", "chart", "play", "s.suite.toml"][..],
+                "flint music chart",
+            ),
+            (
+                &["music", "calibrate", "s.suite.toml"],
+                "flint music calibrate",
+            ),
+        ] {
+            let e = crate::run_line(Vec::new(), words).expect_err("no rhythm, no command");
+            let missing = e
+                .downcast_ref::<MissingPackage>()
+                .unwrap_or_else(|| panic!("{words:?}: {e:#}"));
+            assert_eq!((missing.what.as_str(), missing.package), (what, "rhythm"));
+            let (message, hint) = outside_words(missing).unwrap();
+            assert!(
+                message.contains("https://github.com/chrischaps/flint-rhythm"),
+                "{message}"
+            );
+            assert!(
+                hint.contains("git = \"https://github.com/chrischaps/flint-rhythm\""),
+                "{hint}"
+            );
+        }
+    }
+
+    fn missing_package(what: &str, package: &'static str) -> MissingPackage {
+        missing(what, package).downcast::<MissingPackage>().unwrap()
+    }
+
     #[test]
     fn a_missing_package_leaves_with_exit_2() {
-        let code = crate::output::finish(Err(missing("flint x", "rhythm")));
+        let code = crate::output::finish(Err(missing("flint x", "music")));
         assert_eq!(
             format!("{code:?}"),
             format!("{:?}", std::process::ExitCode::from(EXIT))
@@ -510,48 +612,11 @@ mod tests {
             .package
     }
 
-    /// The stock list less the rhythm package's extension, the one that
-    /// adds `chart` (#1556): a launcher that lists every package this build
-    /// has but rhythm.
-    fn without_rhythm() -> Vec<Box<dyn crate::extension::CliExtension>> {
-        crate::stock()
-            .into_iter()
-            .filter(|e| !e.commands().iter().any(|c| c.get_name() == "chart"))
-            .collect()
-    }
-
-    /// The done-when of #1333, in every build since #1556: without rhythm
-    /// the chart's player still parses, whatever follows it, and exits 2
-    /// naming rhythm.
-    #[test]
-    fn without_rhythm_the_rhythm_commands_name_it() {
-        let wanted = |words: &[&str]| {
-            let e = crate::run_line(without_rhythm(), words).expect_err("no rhythm");
-            e.downcast_ref::<MissingPackage>()
-                .unwrap_or_else(|| panic!("{words:?}: {e:#}"))
-                .package
-        };
-        assert_eq!(wanted(&["music", "chart", "play", "x"]), "rhythm");
-        assert_eq!(
-            wanted(&["music", "chart", "play", "x", "--window"]),
-            "rhythm"
-        );
-        assert_eq!(
-            wanted(&["music", "chart", "replay", "x", "--render", "y"]),
-            "rhythm"
-        );
-        assert_eq!(wanted(&["music", "calibrate"]), "rhythm");
-        let text = crate::run_line(without_rhythm(), &["music", "chart", "play", "x"])
-            .unwrap_err()
-            .to_string();
-        assert!(text.contains("flint music chart"), "{text}");
-        assert!(text.contains("`rhythm`"), "{text}");
-    }
-
     /// The done-when of #1555, in every build: a CLI launched with no
     /// package extensions has no `music` command, and each of the music
-    /// package's commands, and the rhythm package's under it, exits 2
-    /// naming its package, from the manifests compiled in.
+    /// package's commands exits 2 naming its package, from the manifests
+    /// compiled in. (The rhythm package's `music chart` and `music
+    /// calibrate` left with it for chrischaps/flint-rhythm, #2175.)
     #[test]
     fn a_cli_without_music_has_no_music_command_and_names_it() {
         use clap::CommandFactory as _;
@@ -580,12 +645,6 @@ mod tests {
                 "flint music validate",
                 "music",
             ),
-            (
-                &["music", "chart", "play", "x"],
-                "flint music chart",
-                "rhythm",
-            ),
-            (&["music", "calibrate"], "flint music calibrate", "rhythm"),
         ] {
             let e = crate::run_line(Vec::new(), words).expect_err("no music, no command");
             let missing = e
@@ -595,29 +654,16 @@ mod tests {
         }
     }
 
-    /// With the music package and not rhythm's, `flint music` has the
-    /// music's three commands, and a rhythm one names rhythm.
-    #[test]
-    fn music_without_rhythm_names_rhythm_for_its_commands() {
-        let e = crate::run_line(without_rhythm(), &["music", "chart", "play", "x"])
-            .expect_err("no rhythm");
-        let missing = e.downcast_ref::<MissingPackage>().unwrap();
-        assert_eq!(
-            (missing.what.as_str(), missing.package),
-            ("flint music chart", "rhythm")
-        );
-    }
-
     /// The stock `flint` of a build with music has its commands where they
-    /// always were, rhythm's beside them.
+    /// always were.
     #[test]
     fn with_music_the_music_commands_are_its_extensions() {
-        if !built_with("rhythm") {
+        if !built_with("music") {
             return; // a build without them has none (above)
         }
         let tree = crate::stock_command();
         let music = tree.find_subcommand("music").unwrap();
-        for name in ["validate", "play", "render", "calibrate", "chart"] {
+        for name in ["validate", "play", "render"] {
             assert!(music.find_subcommand(name).is_some(), "music {name}");
         }
     }
@@ -1033,16 +1079,15 @@ mod tests {
     /// arguments, not the stand-in's.
     #[test]
     fn with_every_package_no_command_is_a_stand_in() {
-        if !(built_with("rhythm") && built_with("ai")) {
+        if !(built_with("music") && built_with("ai")) {
             return;
         }
         // The packages' commands are the launcher's extensions (#1555)
         let mut cli = crate::stock_command();
-        let chart = cli
+        let render = cli
             .find_subcommand_mut("music")
-            .and_then(|m| m.find_subcommand_mut("chart"))
-            .and_then(|c| c.find_subcommand_mut("play"))
-            .expect("music chart play");
-        assert!(chart.get_arguments().any(|a| a.get_id() == "window"));
+            .and_then(|m| m.find_subcommand_mut("render"))
+            .expect("music render");
+        assert!(render.get_arguments().any(|a| a.get_id() == "output"));
     }
 }

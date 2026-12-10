@@ -36,7 +36,7 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 # part of; each package's feature turns on its crate's `player` part (the
 # `[rust] player` crate, among the dependencies below), the features of the
 # packages it requires, and the `[with.<it>]` parts of the others (living's
-# and rhythm's `debug-hud` parts on `debug-hud`); `packages-<device>` is the
+# `debug-hud` part on `debug-hud`); `packages-<device>` is the
 # packages' share of a device feature (`[rust.devices]`). `build.rs` lists
 # each package's `player::PACKAGE`, so `src/` names none. What each one does
 # is its manifest's to say (packages/<name>/package.toml). Don't edit
@@ -45,19 +45,16 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 packages = [
     "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom", "first-person",
     "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
-    "panels", "particles", "pencil", "physics", "procgen", "reality", "rhythm", "rig",
-    "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "panels", "particles", "pencil", "physics", "procgen", "reality", "rig", "rig-2d",
+    "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
-packages-gamepad = ["flint-rhythm-game?/gamepad"]
-packages-sound = ["flint-audio?/device", "flint-music?/device", "flint-rhythm-game?/device"]
+packages-gamepad = []
+packages-sound = ["flint-audio?/device", "flint-music?/device"]
 animation = ["dep:flint-animation", "flint-animation?/player"]
 ascii = ["dep:flint-ascii", "flint-ascii?/player"]
 audio = ["dep:flint-audio", "flint-audio?/player"]
 contour = ["dep:flint-contour", "flint-contour?/player"]
-debug-hud = [
-    "dep:flint-debug-ui", "flint-debug-ui?/player", "flint-living?/debug-hud",
-    "flint-rhythm-game?/debug-hud",
-]
+debug-hud = ["dep:flint-debug-ui", "flint-debug-ui?/player", "flint-living?/debug-hud"]
 display-bloom = ["dep:flint-display-bloom", "flint-display-bloom?/player"]
 first-person = ["physics", "dep:flint-first-person", "flint-first-person?/player"]
 flipbook = ["animation", "sprite", "dep:flint-flipbook", "flint-flipbook?/player"]
@@ -74,7 +71,6 @@ pencil = ["dep:flint-pencil", "flint-pencil?/player"]
 physics = ["dep:flint-physics", "flint-physics?/player", "flint-ocean?/physics"]
 procgen = ["dep:flint-procgen", "flint-procgen?/player"]
 reality = ["dep:flint-reality", "flint-reality?/player"]
-rhythm = ["audio", "music", "dep:flint-rhythm-game", "flint-rhythm-game?/player"]
 rig = [
     "animation", "dep:flint-rig", "flint-rig?/player", "flint-living?/rig",
     "flint-procgen?/rig",
@@ -97,8 +93,8 @@ watercolor = ["dep:flint-watercolor", "flint-watercolor?/player"]
 # either way at run time.
 frame-history = []
 # The sound card (kira's cpal backend: ALSA on Linux), in the packages that
-# play sound (`[rust.devices] sound`: audio's mixer, music's and rhythm's
-# sessions). Off, the player runs silent and a music session's stems don't
+# play sound (`[rust.devices] sound`: audio's mixer, music's session).
+# An outside package's own (rhythm's, #2175) are its launcher's. Off, the player runs silent and a music session's stems don't
 # play, as on a machine without a device (its beat still counts, on the game
 # clock). It was `audio` until #1619, when `audio` became the package's own
 # feature: with `audio = false` there is no mixer to open at all.
@@ -174,7 +170,6 @@ flint-pencil = { workspace = true, optional = true }
 flint-physics = { workspace = true, optional = true }
 flint-procgen = { workspace = true, optional = true }
 flint-reality = { workspace = true, optional = true }
-flint-rhythm-game = { workspace = true, optional = true }
 flint-rig = { workspace = true, optional = true }
 flint-rig-2d = { workspace = true, optional = true }
 flint-sprite = { workspace = true, optional = true }

@@ -1,8 +1,8 @@
 # Music Sessions
 
-> **Package:** `music`, a feature package: a game has `music_session` and the `music` script module only when its `[packages]` lists `music = "*"`. Charts judged against the music, and the `conducted` module, are the `rhythm` package's, which brings `music` with it ([Packages](packages.md)).
+> **Package:** `music`, a feature package: a game has `music_session` and the `music` script module only when its `[packages]` lists `music = "*"`. Charts judged against the music are the `rhythm` package's, which lives in its own repository, [chrischaps/flint-rhythm](https://github.com/chrischaps/flint-rhythm), and brings `music` with it: a game lists it as `rhythm = { version = "^0.1", git = "https://github.com/chrischaps/flint-rhythm" }` and runs `flint build` ([Packages](packages.md)). The `conducted` module is music's, filled by rhythm while a chart is judged.
 
-A music session gives a scene its music: a suite's stems play sample-locked on the audio clock, and scripts keep time by it with `music_beat()`, `music_bar()` and `music_section()`. Give it a beatmap chart as well and it becomes a rhythm game: the chart says what the player's controller should be doing on each beat, and the world's audio and visuals come apart or re-gather as one thing depending on how well the two agree. The machinery lives in the `music` package's crate, `flint-music`, and the `rhythm` package's three, `flint-rhythm`, `flint-input-capture` and `flint-rhythm-game`, and is switched on per scene by a `music_session` component. The rhythm half grew out of Starchild but nothing in it is game-specific: any scene with a suite manifest and a chart can run one.
+A music session gives a scene its music: a suite's stems play sample-locked on the audio clock, and scripts keep time by it with `music_beat()`, `music_bar()` and `music_section()`. Give it a beatmap chart as well and it becomes a rhythm game: the chart says what the player's controller should be doing on each beat, and the world's audio and visuals come apart or re-gather as one thing depending on how well the two agree. The machinery lives in the `music` package's crate, `flint-music`, and the `rhythm` package's three, `flint-rhythm`, `flint-input-capture` and `flint-rhythm-game` (in the rhythm repository), and is switched on per scene by a `music_session` component. The rhythm half grew out of Starchild but nothing in it is game-specific: any scene with a suite manifest and a chart can run one.
 
 The design rule throughout is "linear composition, adaptive playback": the music is authored once as a suite, and the engine adapts *how it is played back*, never what it is.
 
@@ -16,7 +16,7 @@ The design rule throughout is "linear composition, adaptive playback": the music
 
 **`flint-rhythm-game`** joins the two to the player and the CLI: it fills the chart judge `flint-music` leaves open with the rhythm session, and adds `flint music calibrate` and `flint music chart`.
 
-A player links `flint-music` when the game's `[packages]` lists `music`, and the rhythm crates when it lists `rhythm`. A game with `music` alone links none of the three, and plays a charted suite as music, saying on the console that the chart isn't judged. Without an audio device or a gamepad a session degrades, as described below.
+A player links `flint-music` when the game's `[packages]` lists `music`, and the rhythm crates when it lists `rhythm` by its source and was built with `flint build`. A game with `music` alone links none of the three, and plays a charted suite as music, saying on the console that the chart isn't judged and where the `rhythm` package lives. Without an audio device or a gamepad a session degrades, as described below.
 
 ## Keeping Time
 
@@ -186,7 +186,7 @@ quit_on_finish = false
 | `tuning_config` | string | | Parsed and logged, not yet read |
 | `bindings` | string | | Declarative only. The script named here must be loaded through an ordinary `script` component; the session warns if the file does not exist |
 
-The fields from `chart` down are the rhythm layer's, so a scene that sets one uses the `rhythm` package as well. The rhythm manifest lists them as its `[provides] fields`: `flint package used` names `rhythm` for a session with a `chart` (and `--write` lists it), and `flint check` in a game whose `[packages]` lists `music` alone reports an `unlisted-package` error with the hint to add `rhythm = "*"`.
+The fields from `chart` down are the rhythm layer's, so a scene that sets one uses the `rhythm` package as well. Music's schema marks each with `package = "rhythm"`, and the rhythm manifest lists them as its `[provides] fields`: in a game that lists rhythm, `flint package used` names it for a session with a `chart`; in a game whose `[packages]` lists `music` alone, `flint check` reports an `unlisted-package` error naming the rhythm repository, with the hint to add `rhythm = { version = "^0.1", git = "https://github.com/chrischaps/flint-rhythm" }` and run `flint build`. (`rhythm = "*"` asks the engine for it, which doesn't carry it: one error, with the same line.)
 
 Paths are from the project root (the folder of the scene's `flint.toml`). A suite that fails flint-music's validation, or whose stems are missing, is reported on the console and doesn't play; the scene runs on without it.
 

@@ -967,6 +967,54 @@ the text above, or says more:
   then refuses the folder, naming it, rather than deleting a `target/` it
   didn't make.
 
+## As built: rhythm leaves (#2175)
+
+Section 12, done. The package is [chrischaps/flint-rhythm](https://github.com/chrischaps/flint-rhythm),
+at its root, its history `git subtree split --prefix=packages/rhythm` from
+`0b5bf326c`; the engine has no `packages/rhythm`. Where it differs from the
+text above, or says more:
+
+- **The kernel says where an outside package lives.** `packages/engine/package.toml`
+  has `[outside] rhythm = { git, version, commands }` (`flint_core::package::Outside`,
+  `line(name)` the `[packages]` line). Everything that names rhythm without
+  its manifest reads it: `InUse::resolve` turns `rhythm = "*"` into one
+  `bad-manifest` whose hint is the line; `flint_scene::outside_fields` makes a
+  field music's schema marks `package = "rhythm"` an `unlisted-package`
+  naming the repository; `absent::missing_command` takes `commands`
+  (`music calibrate`, `music chart`) after the carried manifests, and
+  `output::finish` words any `MissingPackage` of it with the line
+  (`absent::outside_words`); `package list` shows `outside`, and docs-check
+  lets a page name its commands and package. A second outside package is a
+  row there.
+- **Music's side is a recorded contract.** `[rust] public = ["flint-music"]`:
+  the bump check's Rust half holds a crate another package's crate depends
+  on, which an outside package's never is in this repository, so it now also
+  holds the crates a manifest names public (`surface_crates`). Music is
+  0.1.1, its `surface.txt` recorded, and rhythm requires `^0.1.1`. The chart
+  judge is held here by a toy (`player::chart_judge_tests`), since nothing
+  in the engine fills it now.
+- **Rhythm doesn't vendor the release script.** Its release workflow checks
+  Flint out and runs `scripts/package-releases.py message --manifest
+  package.toml --notes <file>` (new: the head as the engine's tags write it,
+  then the notes), so its tags read as `flint build` reads every release. Its
+  notes are its own `CHANGELOG.md`.
+- **Its crates build inside a Flint checkout.** They name Flint crates as
+  `workspace = true` and each other by path (the engine's workspace no
+  longer declares them), and `gilrs-core` in full. CI lays the repository at
+  a checkout's `packages/rhythm`, runs `package-sync.py`, the crates' tests,
+  a `flint` built with it and `tests/cli.py` (the commands, the contract, a
+  synthetic replay, `flint check` and a judged headless playtest of its test
+  game), against the newest `engine-v*` tag its `engine` admits (main until
+  there is one) and nightly against main.
+- **Measured** with a `file://` copy of the repository tagged `rhythm-v0.1.0`
+  and a scratch game listing it by source: `flint build` fetched the tag,
+  built `flint-launch-game` with rhythm in 1 min 09 s (warm), wrote
+  `flint.lock` with its commit and files hash, and the built flint had
+  `music calibrate`, `music chart play|replay` and `validate --rhythm`; a
+  synthetic perfect replay hit both pulses. The package matrix
+  (`package-check.sh`) is 63 configurations, every one passing: rhythm alone
+  is gone from each launcher's list (31 for the player, 32 for the CLI).
+
 ## Decisions
 
 Each one is Chris's. The recommendation is written first. Chris accepted all

@@ -677,29 +677,46 @@ def cmd_show(flint, name):
 # --- The Rust half -----------------------------------------------------------------
 
 
-def rust_surface():
-    """{crate: (package, its folder)}: flint-package for the kernel, and each
-    package crate a crate of another package depends on."""
-    meta = json.loads(subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
-        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
-    owner = {}
-    for path in (REPO / "packages").glob("*/package.toml"):
-        with open(path, "rb") as f:
-            data = tomllib.load(f)
-        for c in data.get("provides", {}).get("crates", []):
-            owner[c] = data["package"]["name"]
-    dirs = {p["name"]: Path(p["manifest_path"]).parent for p in meta["packages"]}
-    out = {"flint-package": (KERNEL, dirs["flint-package"])}
-    for p in meta["packages"]:
+def surface_crates(members, owner, public):
+    """{crate: package} the Rust half holds: flint-package for the kernel,
+    each package crate a crate of another package here depends on, and each
+    crate a manifest's `[rust] public` names (#2175): one an outside package
+    builds against, which no edge in this workspace shows (music's
+    flint-music, which rhythm reaches from chrischaps/flint-rhythm).
+    `members` is `cargo metadata`'s packages, `owner` crate -> package,
+    `public` package -> its `[rust] public` crates."""
+    out = {"flint-package": KERNEL}
+    for p in members:
         a = owner.get(p["name"])
         if not a or a == KERNEL:
             continue  # a kernel crate's dependency on a package is the launcher's
         for d in p["dependencies"]:
             b = owner.get(d["name"])
             if b and b not in (a, KERNEL) and d["kind"] in (None, "build"):
-                out[d["name"]] = (b, dirs[d["name"]])
+                out[d["name"]] = b
+    for package, crates in public.items():
+        for c in crates:
+            out[c] = package
     return out
+
+
+def rust_surface():
+    """{crate: (package, its folder)}: `surface_crates` over the workspace
+    and the manifests."""
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+    owner, public = {}, {}
+    for path in (REPO / "packages").glob("*/package.toml"):
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+        name = data["package"]["name"]
+        for c in data.get("provides", {}).get("crates", []):
+            owner[c] = name
+        if data.get("rust", {}).get("public"):
+            public[name] = data["rust"]["public"]
+    dirs = {p["name"]: Path(p["manifest_path"]).parent for p in meta["packages"]}
+    return {c: (pkg, dirs[c]) for c, pkg in surface_crates(meta["packages"], owner, public).items()}
 
 
 def rustdoc_json(crate, workdir, target_dir):
@@ -784,6 +801,22 @@ def self_test():
 
     def expect(label, cond):
         checks.append((label, bool(cond)))
+
+    # The Rust half's crates (#2175): an edge between packages, and a crate
+    # named `[rust] public` for a package outside the workspace
+    members = [
+        {"name": "flint-a", "dependencies": [{"name": "flint-b", "kind": None},
+                                              {"name": "flint-c", "kind": "dev"}]},
+        {"name": "flint-b", "dependencies": []},
+        {"name": "flint-c", "dependencies": []},
+        {"name": "flint-player", "dependencies": [{"name": "flint-c", "kind": None}]},
+    ]
+    owner = {"flint-a": "a", "flint-b": "b", "flint-c": "c", "flint-player": KERNEL}
+    expect("rust: an edge between packages holds the crate it reaches",
+           surface_crates(members, owner, {}) == {"flint-package": KERNEL, "flint-b": "b"})
+    expect("rust: a `[rust] public` crate is held with no edge here",
+           surface_crates(members, owner, {"c": ["flint-c"]})
+           == {"flint-package": KERNEL, "flint-b": "b", "flint-c": "c"})
 
     base = {
         ("fn", "toy::spring/2"): "(entity, num) -> num",

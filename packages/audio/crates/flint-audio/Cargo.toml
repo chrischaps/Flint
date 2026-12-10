@@ -13,8 +13,8 @@ device = ["kira/cpal"]
 # Its player part (`player::PACKAGE`, #1619): the scene's subsystem, the
 # `audio` script module, the host's view of the sound
 # (`flint_package::sound::Sound`) and an extension's `player::audio`.
-# flint-player's generated `audio` feature turns it on; music and rhythm
-# turn it on for `engine::of_mut`.
+# flint-player's generated `audio` feature turns it on; music (and the
+# rhythm package outside the engine, #2175) turn it on for `engine::of_mut`.
 player = ["dep:flint-package", "dep:flint-script", "dep:rhai", "dep:clap"]
 
 # Its CLI part (`cli::extensions()`, #2078): a scene's buses in `flint check`.

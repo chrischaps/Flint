@@ -53,6 +53,11 @@ kernel too. Its PR runs the package matrix: `bash scripts/package-check.sh
       tag every manifest whose version moved between the two commits (the
       workflow), or every manifest's version that has no tag yet, at HEAD
   python3 scripts/package-releases.py list [--json] [--package <name>]
+  python3 scripts/package-releases.py message --manifest <file> [--notes <file>]
+                                           the tag message of a package kept outside
+                                           this repository (#2175: chrischaps/flint-rhythm
+                                           tags `rhythm-v<version>` with it, from its own
+                                           package.toml and notes, run from a Flint checkout)
       every release, from the tags: the data form a resolver reads
   python3 scripts/package-releases.py --book [<book dir>]
       write <book>/src/reference/package-releases.md (default docs/book)
@@ -462,6 +467,30 @@ def message(manifest, baseline=False):
 # --- release ---
 
 
+def outside_message(manifest, notes_text):
+    """The tag message of a package kept in a repository of its own (#2175):
+    the same head as a release here, then its notes, which that repository
+    writes (it has no changelog.sh). `rhythm-v0.1.0`'s, read back by
+    `list` and by `flint build`'s source resolver as any release's."""
+    said = notes_text.strip("\n") if notes_text and notes_text.strip() else "Notes: none."
+    if not said.startswith("Notes:"):
+        said = "Notes:\n\n" + said
+    return f"{head(manifest)}\n\n{said}\n"
+
+
+def message_cmd(opts):
+    if "manifest" not in opts:
+        raise Refused("message takes --manifest <package.toml> [--notes <file>]")
+    with open(opts["manifest"], encoding="utf-8") as f:
+        manifest = tomllib.loads(f.read())
+    notes_text = ""
+    if "notes" in opts:
+        with open(opts["notes"], encoding="utf-8") as f:
+            notes_text = f.read()
+    sys.stdout.write(outside_message(manifest, notes_text))
+    return 0
+
+
 def dirty():
     return [line[3:].strip().strip('"') for line in git("status", "--porcelain", "-uall").splitlines() if line.strip()]
 
@@ -815,6 +844,17 @@ def self_test():
             failures.append(what)
             print(f"  FAIL {what}", file=sys.stderr)
 
+    # An outside package's message (#2175): the head a release here writes,
+    # read back as one, with the notes the other repository gives
+    outside = {"package": {"name": "rhythm", "version": "0.1.0", "engine": "^0.1"},
+               "requires": {"audio": "*", "music": "^0.1.1"}}
+    text = outside_message(outside, "The first release outside the engine.\n")
+    head_text, notes_text = split_message(text)
+    check(tomllib.loads(head_text)["package"] == outside["package"]
+          and tomllib.loads(head_text)["requires"] == outside["requires"], "outside: the head reads back")
+    check(notes_text.startswith("Notes:") and "first release outside" in notes_text, "outside: the notes follow")
+    check(split_message(outside_message(outside, ""))[1].strip() == "Notes: none.", "outside: no notes")
+
     tmp = Path(tempfile.mkdtemp(prefix="package-releases-"))
     try:
         tree, origin, book_dir = tmp / "tree", tmp / "origin.git", tmp / "book"
@@ -1104,6 +1144,8 @@ def main(argv):
             return tag(opts)
         if cmd == "list":
             return list_cmd(opts)
+        if cmd == "message":
+            return message_cmd(opts)
         print(__doc__, file=sys.stderr)
         return 2
     except Refused as e:

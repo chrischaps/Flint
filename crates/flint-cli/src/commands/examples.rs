@@ -448,23 +448,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("flint-examples-pkgs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        for scene in ["grove.scene.toml", "rhythm.scene.toml", "typo.scene.toml"] {
+        for scene in ["grove.scene.toml", "kart.scene.toml", "typo.scene.toml"] {
             // Not a scene at all: a skipped example is never loaded
             std::fs::write(dir.join(scene), "not toml [").unwrap();
         }
         let mut grove = example("grove.scene.toml", "living");
         grove.packages = vec!["living".into()];
-        let mut rhythm = example("rhythm.scene.toml", "music");
-        rhythm.packages = vec!["music".into(), "rhythm".into()];
+        let mut kart = example("kart.scene.toml", "physics");
+        kart.packages = vec!["physics".into(), "vehicle".into()];
         let mut typo = example("typo.scene.toml", "living");
         typo.packages = vec!["livng".into()];
         let built = [
             ("engine".to_string(), true),
             ("living".to_string(), false),
-            ("music".to_string(), true),
-            ("rhythm".to_string(), false),
+            ("physics".to_string(), true),
+            ("vehicle".to_string(), false),
         ];
-        let (failures, skipped) = check(&dir, &[grove, rhythm, typo], &[], &built);
+        let (failures, skipped) = check(&dir, &[grove, kart, typo], &[], &built);
         assert_eq!(
             skipped,
             [
@@ -473,8 +473,8 @@ mod tests {
                     missing: vec!["living".into()]
                 },
                 Skipped {
-                    scene: "rhythm.scene.toml".into(),
-                    missing: vec!["rhythm".into()]
+                    scene: "kart.scene.toml".into(),
+                    missing: vec!["vehicle".into()]
                 },
             ]
         );

@@ -66,7 +66,7 @@ fn rust_cli_is_one_of_the_packages_crates() {
     let found = mistakes(&with("cly = \"flint-living\""));
     assert!(
         found[0].starts_with(
-            "rust.cly: unknown key `cly` in [rust] (the keys are player, cli, devices)"
+            "rust.cly: unknown key `cly` in [rust] (the keys are player, cli, devices, public)"
         ),
         "{found:#?}"
     );
@@ -671,4 +671,114 @@ fn star_admits_every_version_and_a_caret_keeps_cargos_rule() {
     );
     assert_eq!(caret("0.1.0"), "^0.1");
     assert_eq!(caret("1.4.2"), "^1.4");
+}
+
+/// #2175: the kernel says where each package the engine doesn't carry
+/// lives, a repository and the requirement a line names; no other tier
+/// may, and each entry is held to both.
+#[test]
+fn the_kernel_says_where_an_outside_package_lives() {
+    let kernel = Path::new("packages/engine/package.toml");
+    let with = |outside: &str| format!("{KERNEL}[outside]\n{outside}\n");
+    let p = parse(
+        &with("rhythm = { git = \"https://example.com/flint-rhythm\", version = \"^0.1\" }"),
+        kernel,
+    )
+    .unwrap();
+    let at = &p.outside["rhythm"];
+    assert!(at.commands.is_empty());
+    assert_eq!(
+        at.line("rhythm"),
+        "rhythm = { version = \"^0.1\", git = \"https://example.com/flint-rhythm\" }"
+    );
+
+    let refused = |text: &str| -> Vec<String> {
+        parse(text, kernel)
+            .unwrap_err()
+            .into_iter()
+            .map(|d| format!("{}: {}", d.field.unwrap_or_default(), d.message))
+            .collect()
+    };
+    let found = refused(&with("rhythm = { git = \"-oops\", version = \"one\" }"));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.starts_with("outside.rhythm.git: the URL")),
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|f| f.starts_with("outside.rhythm.version: no version requirement")),
+        "{found:#?}"
+    );
+    let found = refused(&with("rhythm = { git = \"https://example.com/r\" }"));
+    assert!(
+        found
+            .iter()
+            .any(|f| f.starts_with("outside.rhythm.version")),
+        "{found:#?}"
+    );
+    let p = parse(
+        &with(
+            "rhythm = { git = \"https://example.com/r\", version = \"^0.1\", \
+             commands = [\"music chart\"] }",
+        ),
+        kernel,
+    )
+    .unwrap();
+    assert_eq!(p.outside["rhythm"].commands, ["music chart"]);
+    let found = refused(&with("rhythm = \"https://example.com/r\""));
+    assert_eq!(found, ["outside.rhythm: a table, not a string"]);
+
+    let found = mistakes(&format!(
+        "{LIVING}[outside]\nrhythm = {{ git = \"https://example.com/r\", version = \"^0.1\" }}\n"
+    ));
+    assert_eq!(
+        found,
+        ["outside: only the kernel's manifest says where the packages the engine doesn't carry live"]
+    );
+}
+
+/// #2173, #2175: `[recommends]` names packages that go well with this one,
+/// each with its reason on one line (music recommends rhythm).
+#[test]
+fn recommends_names_a_package_and_why() {
+    let p = parse(
+        &format!("{LIVING}[recommends]\nmusic = \"props that sway on the beat\"\n"),
+        file(),
+    )
+    .unwrap();
+    assert_eq!(
+        p.recommends.get("music").map(String::as_str),
+        Some("props that sway on the beat")
+    );
+    assert_eq!(
+        mistakes(&format!("{LIVING}[recommends]\nliving = \"itself\"\n")),
+        ["recommends.living: a package does not recommend itself"]
+    );
+    assert_eq!(
+        mistakes(&format!("{LIVING}[recommends]\nmusic = true\n")),
+        ["recommends.music: a one-line reason (`flipbook = \"sprite sheets played as clips\"`), not a boolean"]
+    );
+    assert_eq!(
+        mistakes(&format!("{LIVING}[recommends]\nmusic = \"\"\n")),
+        ["recommends.music: the reason is one line of text, not empty"]
+    );
+}
+
+/// #2175: `[rust] public` names the package's own crates that a package
+/// outside the repository builds against, which the bump check holds.
+#[test]
+fn rust_public_is_one_of_the_packages_crates() {
+    let p = parse(
+        &format!("{LIVING}[rust]\npublic = [\"flint-living\"]\n"),
+        file(),
+    )
+    .unwrap();
+    assert_eq!(p.public, ["flint-living"]);
+    assert_eq!(
+        mistakes(&format!("{LIVING}[rust]\npublic = [\"flint-music\"]\n")),
+        ["rust.public[0]: `flint-music` is no crate of this package: name one of [provides] crates"]
+    );
 }

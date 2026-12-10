@@ -154,6 +154,7 @@ class Flint:
     def __init__(self, binary):
         self.binary = binary
         self.cache = {}
+        self.outside = {}  # set from `package list` once it is read
 
     def help(self, path):
         key = tuple(path)
@@ -276,6 +277,25 @@ def flint_words(line):
     return words
 
 
+def outside_of(listed):
+    """{name: entry} of the packages the engine doesn't carry, from the
+    kernel's `[outside]` (#2175): a page may name one, and its commands,
+    which no binary built here has."""
+    return {name: at for p in listed if p.get("tier") == "kernel"
+            for name, at in (p.get("outside") or {}).items()}
+
+
+def names_outside_command(words, outside):
+    """Whether `words` (`music chart play`) begin with, or are the start
+    of, a command an outside package adds (`music chart`)."""
+    for at in outside.values():
+        for command in at.get("commands") or []:
+            c = command.split()
+            if words[:len(c)] == c or c[:len(words)] == words:
+                return True
+    return False
+
+
 def check_command(flint, words, where, problems, allow):
     path = []
     info = flint.help(path)
@@ -295,6 +315,8 @@ def check_command(flint, words, where, problems, allow):
             continue
         if not path or info["only_subcommands"]:
             name = " ".join(["flint", *path, w])
+            if names_outside_command([*path, w], flint.outside):
+                return  # an outside package's: its own repository checks it
             if not allowed(allow, where, w):
                 problems.append(problem("flags", where, f"`{name}`: no such command", "see `flint --help`" if not path else f"see `flint {' '.join(path)} --help`"))
             return
@@ -805,6 +827,16 @@ def self_test():
         if got != want:
             failed.append(f"check_home: got {got}, want {want}")
     _PACKAGE_PAGES = kept
+    # An outside package (#2175): the kernel's `[outside]` names it and its
+    # commands, which a page may name with no binary here having them
+    outside = outside_of([pkg("engine", "kernel", outside={
+        "rhythm": {"git": "https://example.com/r", "version": "^0.1", "commands": ["music chart"]}})])
+    for words, want in [(["music", "chart"], True), (["music", "chart", "play"], True),
+                        (["music"], True), (["music", "calibrate"], False), (["render"], False)]:
+        if names_outside_command(words, outside) != want:
+            failed.append(f"names_outside_command({words}): got {not want}, want {want}")
+    if set(outside_of([pkg("music"), pkg("engine", "kernel")])):
+        failed.append("outside_of: a kernel with no [outside] names nothing")
     for f in failed:
         print(f"docs-check --self-test: {f}")
     print(f"docs-check --self-test: {'ok' if not failed else f'{len(failed)} failed'}")
@@ -1073,7 +1105,8 @@ def main():
         raise SystemExit(f"docs-check: `{flint.binary} --help` failed")
     styles = flint.styles()
     listed = flint.packages()
-    packages = {p["name"] for p in listed}
+    flint.outside = outside_of(listed)
+    packages = {p["name"] for p in listed} | set(flint.outside)
     owners = Owners(listed, flint.script_modules())
     allow = load_allow()
     problems = []
