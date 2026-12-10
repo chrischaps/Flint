@@ -57,6 +57,7 @@
 //! as `(also: ..)` (#1124).
 
 use super::frame_history::FrameHistory;
+use super::frame_history::SubsystemKey;
 use super::perf::{script_name, Phase};
 use flint_core::frame_notes::{FrameNote, NoteKind};
 use std::collections::VecDeque;
@@ -114,11 +115,14 @@ impl HitchThresholds {
 pub(crate) enum Cause {
     /// The player's own work accounts for the excess. `phase` grew most
     /// over its own median, by `phase_ms`; `script` is the callback that
-    /// took longest in the frame, when scripts were timed.
+    /// took longest in the frame, when scripts were timed; `subsystem` the
+    /// subsystem at a stage that grew most over its own median (#2259),
+    /// when subsystems were timed (with scripts).
     Player {
         phase: Phase,
         phase_ms: f32,
         script: Option<(String, f32)>,
+        subsystem: Option<SubsystemGrew>,
     },
     /// The frame was long but the player's work was not: the compositor,
     /// the driver, the OS. `acquire_ms` is the wait for a swapchain image
@@ -129,6 +133,16 @@ pub(crate) enum Cause {
     /// layout. `tool_ms` is what the frame's tooling notes timed. It is
     /// the tools' cost, not the game's: counted apart, never gated.
     Tooling { tool_ms: f32 },
+}
+
+/// The subsystem at a stage that grew most in a hitch's frame (#2259).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SubsystemGrew {
+    pub key: SubsystemKey,
+    /// Its time in the frame, ms
+    pub ms: f32,
+    /// How far that is over its median in the frames before, ms
+    pub grew_ms: f32,
 }
 
 // Read by the F2 graph and the hitch log (#1078, #1079); tested here.
@@ -386,11 +400,15 @@ impl Hitch {
     }
 
     /// Whose time the hitch was, in a line: the blamed script, else the
-    /// phase that grew most, else `elsewhere` and the longer of the
-    /// swapchain's waits (#1123).
+    /// blamed subsystem at its stage (#2259), else the phase that grew
+    /// most, else `elsewhere` and the longer of the swapchain's waits
+    /// (#1123).
     fn whose_line(&self) -> String {
         if let Some((name, ms)) = self.blamed_script() {
             return format!("script {name} {ms:.1} ms");
+        }
+        if let Some(s) = self.blamed_subsystem() {
+            return format!("subsystem {} {:.1} ms", s.key.words(), s.ms);
         }
         match &self.cause {
             Cause::Player {
@@ -441,6 +459,22 @@ impl Hitch {
         }
     }
 
+    /// The subsystem to blame (#2259): the one at a stage that grew most
+    /// over its median, when it grew by at least half of what its phase
+    /// grew by. A script that took that share is named first: it is the
+    /// finer answer, and a subsystem that calls scripts (animation's
+    /// ends) holds their time too.
+    pub(crate) fn blamed_subsystem(&self) -> Option<&SubsystemGrew> {
+        match &self.cause {
+            Cause::Player {
+                phase_ms,
+                subsystem: Some(s),
+                ..
+            } if self.blamed_script().is_none() && s.grew_ms >= phase_ms * PLAYER_SHARE => Some(s),
+            _ => None,
+        }
+    }
+
     /// The cause with no times in it, so hitches of one cause count
     /// together, by [`cause_line`](Self::cause_line)'s rule: the kind of
     /// the engine's first event (`model load`) when the events account for
@@ -460,6 +494,9 @@ impl Hitch {
         }
         if let Some((name, _)) = self.blamed_script() {
             return format!("script {name}");
+        }
+        if let Some(s) = self.blamed_subsystem() {
+            return format!("subsystem {}", s.key.words());
         }
         match &self.cause {
             Cause::Player { phase, .. } => phase.label().to_string(),
@@ -738,10 +775,31 @@ impl HitchDetector {
                 let name = history.script_names().get(i)?;
                 Some((script_name(name), ms))
             });
+        // Each subsystem at a stage against its own median: one that takes
+        // 3 ms every frame is no hitch's cause for taking 3 ms in this one
+        let mut subsystem: Option<SubsystemGrew> = None;
+        for (i, &ms) in frame.subsystems.iter().enumerate() {
+            if ms <= 0.0 {
+                continue;
+            }
+            let Some(&key) = history.subsystem_keys().get(i) else {
+                continue;
+            };
+            let typical = self.median(
+                before
+                    .clone()
+                    .map(|j| frames[j].subsystems.get(i).copied().unwrap_or(0.0)),
+            );
+            let grew_ms = ms - typical;
+            if subsystem.is_none_or(|s| grew_ms > s.grew_ms) {
+                subsystem = Some(SubsystemGrew { key, ms, grew_ms });
+            }
+        }
         Cause::Player {
             phase: worst.0,
             phase_ms: worst.1,
             script,
+            subsystem,
         }
     }
 
@@ -1020,6 +1078,7 @@ mod tests {
                 phase,
                 phase_ms,
                 script,
+                ..
             } => {
                 assert_eq!(*phase, Phase::Scripts);
                 assert!((phase_ms - 80.0).abs() < 0.01, "{phase_ms}");

@@ -47,6 +47,7 @@
 //! declared before `audio` in `PlayerApp`, so whatever one holds of the audio
 //! engine goes before the engine (ADR 0017).
 
+use flint_core::profile;
 pub(crate) use flint_package::{
     EncodeCtx, ExitReport, FixedCtx, FrameCtx, Lasts, Pads, PlayerInput, ReportCtx, SceneCtx,
     Stage, StageCtx, Subsystem,
@@ -55,6 +56,8 @@ use flint_render::FrameInputs;
 use flint_runtime::DebugKey;
 use flint_runtime::GameStateMachine;
 use flint_script::context::ScriptCommand;
+use std::cell::{Cell, RefCell};
+use web_time::Instant;
 
 // The scene subsystems whose code is still in this crate: the kernel's
 // `field`; every package's is its own crate's (music's since #1555,
@@ -191,9 +194,133 @@ pub(crate) fn own_modules(modules: Vec<&'static str>) -> Vec<&'static str> {
 
 /// The player's subsystems, in the order they were added, torn down in the
 /// other order.
+///
+/// **Timing (#2259).** Each call a loop here makes to one of them is a
+/// recorder scope named by it ([`Subsystem::name`]) while the recorder
+/// records, nested in the stage's `subsystems` scope, so a trace says which
+/// package took the time at which stage. Where script callbacks are timed
+/// (`--perf`, `--perf-report`, `--hitch-log`, `--capture-on-hitch`), a
+/// stock build with no recorder too, [`Self::set_timing`] times each call
+/// with the clock as well, summed by subsystem and stage into the frame's
+/// [`Took`] list, which the perf readout takes at each phase's end.
 #[derive(Default)]
 pub(crate) struct Subsystems {
     list: Vec<Box<dyn Subsystem>>,
+    /// Each one's recorder site, by its place in `list`: made from its
+    /// name the first time the recorder records it, then a pointer.
+    sites: Vec<Cell<Option<&'static profile::Site>>>,
+    /// This frame's times so far, while timing is on. A cell, so the one
+    /// loop over `&self` (`frame_inputs`) times its calls too.
+    timer: RefCell<Timer>,
+}
+
+/// One subsystem's time at one stage of the frame (#2259): its calls
+/// there, summed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Took {
+    /// Its place in the run order, which tells two subsystems of one name
+    /// apart; [`EXTENSIONS`] for the game's extensions.
+    pub place: u16,
+    /// [`Subsystem::name`], or `extensions`
+    pub name: &'static str,
+    /// The stage's label (`sound`; a fixed step's `integrate`), or the
+    /// hook's for a loop that isn't a stage's (`post_encode`, `ui`,
+    /// `frame_inputs`, `late_models`)
+    pub stage: &'static str,
+    pub ms: f32,
+}
+
+/// [`Took::place`] of the game's extensions, called after the subsystems
+/// at each stage: a game's Rust, told apart from the packages'.
+pub(crate) const EXTENSIONS: u16 = u16::MAX;
+
+/// A frame's time under this is counted in its stage's phase but not
+/// listed as a row: most subsystems return at once from most stages, and
+/// a row for each would bury the ones that work.
+pub(crate) const FLOOR_MS: f32 = 0.001;
+
+#[derive(Debug, Default)]
+struct Timer {
+    on: bool,
+    took: Vec<Took>,
+    /// Where each stage's rows begin in `took`, this frame. A stage's loop
+    /// times every subsystem in place order, so its first lap pushes a row
+    /// for each, one after another, and the row of `place` is the block's
+    /// start plus `place`: a fixed step's second lap finds its rows there
+    /// without a search over the frame's (a search a call made a frame's
+    /// timing quadratic: 100 ns a call over 220 calls, #2259).
+    blocks: Vec<(&'static str, usize)>,
+    /// The extensions' rows, one a stage, apart from the subsystems' blocks.
+    extensions: Vec<Took>,
+}
+
+impl Timer {
+    fn add(&mut self, place: u16, name: &'static str, stage: &'static str, ms: f32) {
+        let block = self
+            .blocks
+            .iter()
+            .find(|(s, _)| *s == stage)
+            .map(|&(_, at)| at);
+        if let Some(t) = block
+            .and_then(|at| self.took.get_mut(at + place as usize))
+            .filter(|t| t.place == place && t.stage == stage)
+        {
+            t.ms += ms;
+            return;
+        }
+        // A stage's first lap: its first place opens the block, and each
+        // place after is the next row. Anything else (a list that changed
+        // under the frame) is searched for.
+        let next = self.took.len();
+        let fresh = match block {
+            None => place == 0,
+            Some(at) => at + place as usize == next,
+        };
+        if !fresh {
+            if let Some(t) = self
+                .took
+                .iter_mut()
+                .find(|t| t.place == place && t.stage == stage)
+            {
+                t.ms += ms;
+                return;
+            }
+        }
+        if block.is_none() && place == 0 {
+            self.blocks.push((stage, next));
+        }
+        self.took.push(Took {
+            place,
+            name,
+            stage,
+            ms,
+        });
+    }
+
+    fn add_extensions(&mut self, stage: &'static str, ms: f32) {
+        match self.extensions.iter_mut().find(|t| t.stage == stage) {
+            Some(t) => t.ms += ms,
+            None => self.extensions.push(Took {
+                place: EXTENSIONS,
+                name: "extensions",
+                stage,
+                ms,
+            }),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.took.clear();
+        self.blocks.clear();
+        self.extensions.clear();
+    }
+}
+
+/// One call to one subsystem, watched: its recorder scope, open until this
+/// drops, and when it began, while timing is on.
+struct Watch {
+    _scope: Option<profile::Scope>,
+    start: Option<Instant>,
 }
 
 impl Subsystems {
@@ -206,6 +333,79 @@ impl Subsystems {
     pub(crate) fn push(&mut self, subsystem: Box<dyn Subsystem>) {
         tracing::debug!("subsystem {} added", subsystem.name());
         self.list.push(subsystem);
+        self.sites.push(Cell::new(None));
+    }
+
+    /// Time each call to a subsystem, or stop (#2259). The player turns it
+    /// on with script timing.
+    pub(crate) fn set_timing(&mut self, on: bool) {
+        let timer = self.timer.get_mut();
+        timer.on = on;
+        if !on {
+            timer.clear();
+        }
+    }
+
+    pub(crate) fn timing(&self) -> bool {
+        self.timer.borrow().on
+    }
+
+    /// The times since the last take, at or over [`FLOOR_MS`], in the
+    /// order first timed; `f` reads them before they are cleared. Nothing
+    /// is allocated: the list keeps its room for the next frame.
+    pub(crate) fn take_times(&mut self, f: impl FnOnce(&[Took])) {
+        let timer = self.timer.get_mut();
+        if timer.took.is_empty() && timer.extensions.is_empty() {
+            return;
+        }
+        timer.took.append(&mut timer.extensions);
+        timer.took.retain(|t| t.ms >= FLOOR_MS);
+        f(&timer.took);
+        timer.clear();
+    }
+
+    /// The game's extensions took `elapsed` at `stage`.
+    pub(crate) fn extensions_took(&mut self, stage: &'static str, elapsed: std::time::Duration) {
+        let timer = self.timer.get_mut();
+        if timer.on {
+            timer.add_extensions(stage, elapsed.as_secs_f32() * 1000.0);
+        }
+    }
+
+    /// Watch the call about to be made to the subsystem at `place`.
+    #[inline]
+    fn watch(&self, place: usize) -> Watch {
+        let scope = profile::recording().then(|| profile::Scope::enter(self.site(place)));
+        let start = self.timer.borrow().on.then(Instant::now);
+        Watch {
+            _scope: scope,
+            start,
+        }
+    }
+
+    /// The call `watch` watched is over: its time is `stage`'s.
+    #[inline]
+    fn watched(&self, watch: Watch, place: usize, stage: &'static str) {
+        if let Some(start) = watch.start {
+            let ms = start.elapsed().as_secs_f32() * 1000.0;
+            self.timer
+                .borrow_mut()
+                .add(place as u16, self.list[place].name(), stage, ms);
+        }
+        drop(watch);
+    }
+
+    /// The recorder site of the subsystem at `place`, named by it.
+    fn site(&self, place: usize) -> &'static profile::Site {
+        let cell = &self.sites[place];
+        match cell.get() {
+            Some(site) => site,
+            None => {
+                let site = profile::site_named(self.list[place].name());
+                cell.set(Some(site));
+                site
+            }
+        }
     }
 
     #[cfg(test)]
@@ -231,6 +431,7 @@ impl Subsystems {
             i -= 1;
             if self.list[i].lasts() == Lasts::Scene {
                 let gone = self.list.remove(i);
+                self.sites.remove(i);
                 tracing::debug!("subsystem {} dropped with its scene", gone.name());
             }
         }
@@ -273,8 +474,10 @@ impl Subsystems {
     }
 
     pub(crate) fn update(&mut self, stage: Stage, ctx: &mut StageCtx) {
-        for s in &mut self.list {
-            s.update(stage, ctx);
+        for place in 0..self.list.len() {
+            let watch = self.watch(place);
+            self.list[place].update(stage, ctx);
+            self.watched(watch, place, stage.label());
         }
     }
 
@@ -284,16 +487,21 @@ impl Subsystems {
         world: &mut flint_ecs::FlintWorld,
         models: &flint_render::model_loader::ModelLoadResult,
     ) {
-        for s in &mut self.list {
-            s.late_models(world, models);
+        flint_core::scope!("subsystems", "late_models");
+        for place in 0..self.list.len() {
+            let watch = self.watch(place);
+            self.list[place].late_models(world, models);
+            self.watched(watch, place, "late_models");
         }
     }
 
     /// One stage of a fixed step, in the order they were added (#1551,
     /// #1617): the step runs each of `StepStage::ALL` over every one.
     pub(crate) fn step(&mut self, stage: flint_package::StepStage, ctx: &mut FixedCtx) {
-        for s in &mut self.list {
-            s.step(stage, ctx);
+        for place in 0..self.list.len() {
+            let watch = self.watch(place);
+            self.list[place].step(stage, ctx);
+            self.watched(watch, place, stage.label());
         }
     }
 
@@ -359,20 +567,29 @@ impl Subsystems {
     }
 
     pub(crate) fn post_encode(&mut self, ctx: &mut EncodeCtx) {
-        for s in &mut self.list {
-            s.post_encode(ctx);
+        flint_core::scope!("subsystems", "post_encode");
+        for place in 0..self.list.len() {
+            let watch = self.watch(place);
+            self.list[place].post_encode(ctx);
+            self.watched(watch, place, "post_encode");
         }
     }
 
     pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
-        for s in &mut self.list {
-            s.ui(ui);
+        flint_core::scope!("subsystems", "ui");
+        for place in 0..self.list.len() {
+            let watch = self.watch(place);
+            self.list[place].ui(ui);
+            self.watched(watch, place, "ui");
         }
     }
 
     pub(crate) fn frame_inputs<'s>(&'s self, ctx: &FrameCtx, inputs: &mut FrameInputs<'s>) {
-        for s in &self.list {
+        flint_core::scope!("subsystems", "frame_inputs");
+        for (place, s) in self.list.iter().enumerate() {
+            let watch = self.watch(place);
             s.frame_inputs(ctx, inputs);
+            self.watched(watch, place, "frame_inputs");
         }
     }
 
@@ -627,5 +844,134 @@ impl super::PlayerApp {
         };
         self.core.subsystems.exit_report(&ctx, &mut report);
         report.lines
+    }
+}
+
+#[cfg(test)]
+mod timing_cost {
+    use super::*;
+
+    /// A subsystem with nothing to do at any stage, as most are at most.
+    struct Quiet;
+
+    impl Subsystem for Quiet {
+        fn name(&self) -> &'static str {
+            "quiet"
+        }
+    }
+
+    /// A fixed step's second lap of a stage adds to the first lap's rows,
+    /// found by the block; the extensions' rows come after, one a stage.
+    #[test]
+    fn a_stages_second_lap_adds_to_its_rows() {
+        let mut timer = Timer::default();
+        for lap in 0..3 {
+            for stage in ["control", "integrate"] {
+                for place in 0..3u16 {
+                    timer.add(place, "s", stage, 1.0 + lap as f32);
+                }
+            }
+            timer.add_extensions("integrate", 0.5);
+        }
+        // A place the block doesn't cover (a list that grew mid-frame)
+        timer.add(3, "late", "control", 2.0);
+        timer.add(3, "late", "control", 2.0);
+        let mut subsystems = Subsystems::default();
+        *subsystems.timer.get_mut() = timer;
+        let mut rows = Vec::new();
+        subsystems.take_times(|took| {
+            rows = took
+                .iter()
+                .map(|t| (t.place, t.stage, t.ms))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            rows,
+            vec![
+                (0, "control", 6.0),
+                (1, "control", 6.0),
+                (2, "control", 6.0),
+                (0, "integrate", 6.0),
+                (1, "integrate", 6.0),
+                (2, "integrate", 6.0),
+                (3, "control", 4.0),
+                (EXTENSIONS, "integrate", 1.5),
+            ]
+        );
+        assert!(subsystems.timer.get_mut().took.is_empty());
+        assert!(subsystems.timer.get_mut().blocks.is_empty());
+    }
+
+    /// What watching costs a frame (#2259): FlintKart's 11 subsystems at
+    /// 20 stages and hooks, 220 calls, with timing off and on, then
+    /// `take_times` handing the rows on. Run it at opt-level 3:
+    /// `cargo test --config 'profile.dev.package.flint-player.opt-level=3'
+    /// -p flint-player --lib watch_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn watch_cost() {
+        const STAGES: [&str; 20] = [
+            "clock",
+            "input",
+            "pre_scripts",
+            "scripts",
+            "control",
+            "sync_in",
+            "forces",
+            "integrate",
+            "physics",
+            "script_ui",
+            "tweens",
+            "late_models",
+            "sound",
+            "animation",
+            "pose",
+            "made_assets",
+            "sync",
+            "frame_inputs",
+            "post_encode",
+            "ui",
+        ];
+        let mut subsystems = Subsystems::default();
+        for _ in 0..11 {
+            subsystems.push(Box::new(Quiet));
+        }
+        let mut rows = 0usize;
+        let mut frame = |subsystems: &mut Subsystems| {
+            for stage in STAGES {
+                for place in 0..subsystems.list.len() {
+                    let watch = subsystems.watch(place);
+                    std::hint::black_box(&subsystems.list[place]);
+                    subsystems.watched(watch, place, stage);
+                }
+            }
+            subsystems.take_times(|took| rows += took.len());
+        };
+        let frames = 20_000;
+        for on in [false, true] {
+            subsystems.set_timing(on);
+            for _ in 0..1000 {
+                frame(&mut subsystems);
+            }
+            let began = Instant::now();
+            for _ in 0..frames {
+                frame(&mut subsystems);
+            }
+            let us = began.elapsed().as_secs_f64() * 1e6 / frames as f64;
+            println!(
+                "timing {}: {us:.2} us a frame of 220 calls ({:.1} ns a call)",
+                if on { "on" } else { "off" },
+                us * 1000.0 / 220.0
+            );
+        }
+        println!("rows handed on: {rows}");
+        // What a call's two clock reads are alone, for scale
+        let reads = 1_000_000;
+        let began = Instant::now();
+        for _ in 0..reads {
+            std::hint::black_box(Instant::now());
+        }
+        let ns = began.elapsed().as_secs_f64() * 1e9 / reads as f64;
+        println!("one Instant::now: {ns:.1} ns");
     }
 }

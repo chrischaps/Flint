@@ -43,12 +43,12 @@ use flint_render::frame_capture::{
     CpuDescription, CpuFrame, CpuNote, FrameDescription, HitchDescription, TriggerDescription,
 };
 use flint_render::frame_replay::{FrameInputsState, ReplayStateCapture};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::background_thread;
-use super::frame_history::{Frame, FrameHistory};
+use super::frame_history::{Frame, FrameHistory, SubsystemKey};
 use super::hitch::{Cause, Hitch};
 use super::perf::Phase;
 use crate::hitch_args::STARTUP_SECS;
@@ -690,7 +690,14 @@ pub(crate) fn cpu_section(
     let window: Vec<CpuFrame> = frames
         .iter()
         .filter(|f| f.index >= from)
-        .map(|f| cpu_frame(f, names, hitch_frames.contains(&f.index)))
+        .map(|f| {
+            cpu_frame(
+                f,
+                names,
+                history.subsystem_keys(),
+                hitch_frames.contains(&f.index),
+            )
+        })
         .collect();
     CpuDescription {
         frame: captured.and_then(|i| window.iter().find(|f| f.index == i).cloned()),
@@ -701,7 +708,19 @@ pub(crate) fn cpu_section(
     }
 }
 
-fn cpu_frame(f: &Frame, script_names: &[String], hitch: bool) -> CpuFrame {
+/// A frame's subsystems by `name at stage` (#2259); two of one name at a
+/// stage (two places) add up.
+fn subsystem_times(f: &Frame, keys: &[SubsystemKey]) -> BTreeMap<String, f32> {
+    let mut out = BTreeMap::new();
+    for (i, &ms) in f.subsystems.iter().enumerate() {
+        if let (true, Some(k)) = (ms > 0.0, keys.get(i)) {
+            *out.entry(k.words()).or_insert(0.0) += ms;
+        }
+    }
+    out
+}
+
+fn cpu_frame(f: &Frame, script_names: &[String], keys: &[SubsystemKey], hitch: bool) -> CpuFrame {
     CpuFrame {
         index: f.index,
         game_time: f.game_time,
@@ -718,6 +737,7 @@ fn cpu_frame(f: &Frame, script_names: &[String], hitch: bool) -> CpuFrame {
             .filter(|(_, ms)| **ms > 0.0)
             .filter_map(|(i, ms)| Some((script_names.get(i)?.clone(), *ms)))
             .collect(),
+        subsystems_ms: subsystem_times(f, keys),
         present_ms: f.present_ms,
         fixed_steps: f.fixed_steps,
         gpu_ms: f.gpu_ms,
@@ -743,6 +763,7 @@ pub(crate) fn hitch_description(h: &Hitch) -> HitchDescription {
             phase,
             phase_ms,
             script,
+            ..
         } => (
             Some(phase.label().to_string()),
             Some(*phase_ms),
@@ -750,6 +771,10 @@ pub(crate) fn hitch_description(h: &Hitch) -> HitchDescription {
             script.as_ref().map(|(_, ms)| *ms),
         ),
         Cause::Elsewhere { .. } | Cause::Tooling { .. } => (None, None, None, None),
+    };
+    let subsystem = match &h.cause {
+        Cause::Player { subsystem, .. } => subsystem.as_ref(),
+        _ => None,
     };
     HitchDescription {
         frame: h.index,
@@ -763,6 +788,8 @@ pub(crate) fn hitch_description(h: &Hitch) -> HitchDescription {
         phase_ms,
         script,
         script_ms,
+        subsystem: subsystem.map(|s| s.key.words()),
+        subsystem_ms: subsystem.map(|s| s.ms),
     }
 }
 

@@ -440,6 +440,11 @@ pub struct CpuFrame {
     pub phases_ms: BTreeMap<String, f32>,
     /// Each script callback's time, when scripts were timed.
     pub scripts_ms: BTreeMap<String, f32>,
+    /// Each subsystem's time at each stage it took time at, by `name at
+    /// stage` (`audio at sound`), when subsystems were timed (with
+    /// scripts, #2259).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsystems_ms: BTreeMap<String, f32>,
     pub present_ms: Option<f32>,
     pub fixed_steps: u32,
     /// The GPU's busy time on its own work (#1104); `None` when it wasn't
@@ -484,6 +489,13 @@ pub struct HitchDescription {
     /// The script callback that took longest, when scripts were timed.
     pub script: Option<String>,
     pub script_ms: Option<f32>,
+    /// The subsystem at a stage that grew most over its median (`audio at
+    /// sound`) and its time in the frame, when subsystems were timed
+    /// (#2259).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsystem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subsystem_ms: Option<f32>,
 }
 
 /// What a capture holds for replay (ADR 0126 decision 4).
