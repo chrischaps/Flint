@@ -1,11 +1,15 @@
 //! The `terrain` module: what the scene's terrain is at a point (ADR 0116):
 //! its height, its normal and slope, and the layers its splat map paints
-//! there (#1819). The terrain package's since #1623 (ADR 0138 decision 3):
-//! it was flint-script's, reading a sampler the player installed.
+//! there (#1819); and a streamed range's ground held in round a point, and
+//! whether it is in there (#1990, [`super::hold`]). The terrain package's
+//! since #1623 (ADR 0138 decision 3): it was flint-script's, reading a
+//! sampler the player installed.
 
+use super::hold::TerrainHolds;
 use flint_package::bind::SceneGround;
-use flint_script::api::builder::kind::{Array, Map, Num};
-use flint_script::api::Module;
+use flint_package::surfaces::GroundGaps;
+use flint_script::api::builder::kind::{Array, Bool, Int, Map, Num};
+use flint_script::api::{CallResult, Module};
 use flint_script::ScriptModule;
 use rhai::Dynamic;
 use std::sync::Arc;
@@ -107,6 +111,54 @@ impl ScriptModule for TerrainModule {
             map.insert("weights".into(), Dynamic::from(weights));
             map.insert("layer".into(), Dynamic::from(layer));
             map
+        });
+
+        m.func(
+            "terrain_hold",
+            "Hold a streamed range's ground in round world (x, z) (#1990): every tile within radius metres of the point streams in and stays in whatever the camera does, beside the camera's own load radius, and comes first in the bake queue. The event terrain_ready (data #{handle, x, z}) says when the point's ground is in; a hold on ground already in hears it next frame. The hold lasts until terrain_release, the end of the entity whose script made it, or the scene's. In a scene that doesn't stream, ground is always in and a hold keeps nothing.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .arg("radius", Num)
+        .returns(Int, "the hold's handle, for terrain_release")
+        .run(|call, (x, z, radius)| -> CallResult<i64> {
+            if !(x.is_finite() && z.is_finite() && radius.is_finite()) {
+                return Err(call.error(format!(
+                    "terrain_hold({x}, {z}, {radius}): the point and radius must be numbers"
+                )));
+            }
+            let owner = call.ctx().current_entity;
+            Ok(call
+                .ctx()
+                .module_state
+                .get_mut::<TerrainHolds>()
+                .hold(x as f32, z as f32, radius as f32, owner))
+        });
+
+        m.func(
+            "terrain_release",
+            "Let a terrain_hold go: its tiles stream by the camera's distance again.",
+        )
+        .arg("handle", Int)
+        .returns(Bool, "whether there was such a hold")
+        .run(|call, (handle,)| {
+            call.ctx()
+                .module_state
+                .get_mut::<TerrainHolds>()
+                .release(handle)
+        });
+
+        m.func(
+            "terrain_ready_at",
+            "Whether the ground at world (x, z) is in (#1990): no streamed tile under the point is out or still being made, so its collider stands before this frame's physics steps and a body put there lands on it (terrain_height reads it at once; a raycast meets it once physics has stepped, which in a free-running frame may be the next). Off every streamed tile, or in a scene that doesn't stream, it is.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .returns(Bool, "true where a body put there has ground under it")
+        .run(|call, (x, z)| {
+            !call
+                .resource::<GroundGaps>()
+                .is_some_and(|gaps| gaps.holds(x as f32, z as f32))
         });
 
         m.func(

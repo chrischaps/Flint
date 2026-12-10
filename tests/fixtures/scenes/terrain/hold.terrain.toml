@@ -1,0 +1,37 @@
+# A range for holding ground in far from the camera (#1990): 1536 m of
+# gentle hills cut 3 x 3 into 512 m tiles at 16 m texels, small enough to
+# bake in a debug test. `hold.scene.toml` streams its middle row with a
+# camera parked on the west tile, so the east tile, a kilometre off, is in
+# only while a script holds it.
+
+[meta]
+name = "hold"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1990
+
+[geometry]
+width = 1536.0
+depth = 1536.0
+height_scale = 40.0
+resolution = 97
+chunk_resolution = 16
+tiles = 3
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 3
+frequency = 2.0
+amplitude = 1.0
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_max = 0.7
+
+[[splat_rules]]
+layer = 2
+height_min = 0.6

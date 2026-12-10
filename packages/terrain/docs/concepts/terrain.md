@@ -883,6 +883,30 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 flint playtest tests/fixtures/scenes/terrain/stream_return.scene.toml   # a ball rests, its tile goes and comes back
 ```
 
+**Ground held in round a point (Flint#1990).** A game that puts something far from the camera (a skier sent back to the last checkpoint, a car reset onto the road a valley over) would put it on a tile that isn't in, where physics holds it in the air until the camera brings the tile. A script can ask for the ground first:
+
+```rust
+let checkpoint = terrain_hold(cp.x, cp.z, 0.0);   // the tile under it comes in, and stays
+
+fn on_event(name, data) {
+    if name == "terrain_ready" && data.handle == checkpoint {
+        // its ground is in: a body put there now lands on it
+    }
+}
+
+if terrain_ready_at(cp.x, cp.z) {
+    set_position(skier, cp.x, terrain_height(cp.x, cp.z) + 1.0, cp.z);
+}
+```
+
+`terrain_hold(x, z, radius)` keeps every tile within `radius` metres of the point in, whatever the camera does, beside the camera's own load radius; 0 holds the tile under the point. A held tile goes to the worker before any the camera wants, nearest its point first. `terrain_ready_at(x, z)` is true once no tile under the point is out or still on its way, which is the frame its collider stands, before that frame's physics steps (`terrain_height` reads the ground at once; a `raycast` meets the collider once physics has stepped, which in a free-running frame may be the next); off every streamed tile, and in a scene that doesn't stream, it is always true. The event `terrain_ready` (`data`: `handle`, `x`, `z`) comes the frame after a held point's ground is in, once for each time it comes in, so a script can wait for it rather than ask each frame. A hold ends with `terrain_release(handle)`, with the entity whose script made it, or with the scene. A checkpoint game can hold its next and last checkpoints all the time: a respawn then waits on nothing, the body put there stands on ground in the frame it is put there. The F3 Terrain streaming panel counts the tiles held and the holds, so one never let go shows.
+
+```bash
+flint playtest tests/fixtures/scenes/terrain/hold.scene.toml   # a crate put down 1,100 m from the camera, and on a held checkpoint
+```
+
+A hold brings the ground, not the trunks: a rule with an `impostor` spawns its trees by patch near the camera, so a body put at a held point far from it meets no trunk until the camera follows. And it keeps in only what it names: a body left anywhere else is held still where its ground goes, as above, until the camera brings it back.
+
 **Not yet:** a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
 
 ## A Far Ring
@@ -974,7 +998,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 ## Limitations
 
 - **A far ring stands round the ground the scene starts with** --- its steps, hole and stitch are made for every tile of the range, in or not, and kept: saving the range's own recipe while the game runs doesn't move the ring's border to the new heights (Flint#1950)
-- **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975)
+- **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975), unless a script holds that ground in ([`terrain_hold`](#tiles-that-stream), Flint#1990)
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play

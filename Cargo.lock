@@ -2601,6 +2601,7 @@ dependencies = [
  "flint-package",
  "flint-pixels",
  "flint-render",
+ "flint-runtime",
  "flint-schema",
  "flint-script",
  "flint-viewer",

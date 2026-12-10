@@ -30,6 +30,12 @@
 //!    stands there until it is (#1975): a body the camera leaves behind
 //!    would otherwise fall through the world once its tile went.
 //!
+//! 7. **Holds** (#1990): a tile within a script's held point's radius
+//!    ([`HeldPoint`], `terrain_hold`) is wanted and kept as one within the
+//!    camera's radius is, and comes first in the bake queue, nearest its
+//!    point first; [`Streamer::ready_at`] is whether a point's ground is
+//!    in.
+//!
 //! Steps 2 to 5 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
 //! budget: the tile the camera stands on, which is finished in the frame
 //! it is needed (a cold start, a cut to another valley: a hitch once,
@@ -40,6 +46,7 @@
 //! same bytes twice.
 
 use crate::player::forest::{Forest, Wanted};
+use crate::player::hold::HeldPoint;
 use crate::player::TerrainGround;
 use crate::render::{TerrainFeature, TerrainSplat};
 use crate::stream::{Footprint, Radii, TileBake, TileOrder, TileWork};
@@ -170,6 +177,23 @@ pub struct Streamer {
     leaving: Vec<EntityId>,
     /// Where what a tile no longer needs is freed.
     retire: Retire,
+    /// The points scripts hold in (#1990), as the frame began.
+    holds: Vec<HeldPoint>,
+}
+
+/// How many of a scene's streamed tiles are where (#1990): what the
+/// Terrain panel shows, put in the run's resources each frame.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct StreamCounts {
+    pub tiles: usize,
+    /// In, or arriving: their ground is in.
+    pub ground_in: usize,
+    /// Wanted or being made: on their way.
+    pub coming: usize,
+    /// Kept in by a script's hold (whatever the camera says).
+    pub held: usize,
+    /// The holds scripts made.
+    pub holds: usize,
 }
 
 impl Streamer {
@@ -227,7 +251,56 @@ impl Streamer {
             scene_dir: scene_dir.to_path_buf(),
             leaving: Vec::new(),
             retire: Retire::new(),
+            holds: Vec::new(),
         })
+    }
+
+    /// The points scripts hold in now (#1990): read by the frame's
+    /// decision and its bake queue. Rewritten in place.
+    pub fn set_holds(&mut self, points: impl Iterator<Item = HeldPoint>) {
+        self.holds.clear();
+        self.holds.extend(points);
+    }
+
+    /// How near tile `i` is to the nearest point holding it: `None` when
+    /// no hold reaches it.
+    fn held(&self, i: usize) -> Option<f32> {
+        let footprint = &self.tiles[i].footprint;
+        self.holds
+            .iter()
+            .map(|h| (footprint.distance(h.x, h.z), h.radius))
+            .filter(|(d, radius)| d <= radius)
+            .map(|(d, _)| d)
+            .min_by(f32::total_cmp)
+    }
+
+    /// Whether the ground at (x, z) is in (#1990): no streamed tile under
+    /// the point is out, wanted, being made or failed. A point on a tile
+    /// arriving is in (its ground came first), as is one off every
+    /// streamed tile. What `terrain_ready_at` and a hold's event say: the
+    /// opposite of what [`publish_gaps`](Self::publish_gaps) hands physics.
+    pub fn ready_at(&self, x: f32, z: f32) -> bool {
+        !self
+            .tiles
+            .iter()
+            .any(|t| t.footprint.holds(x, z) && !ground_in(&t.state))
+    }
+
+    /// How many tiles are where, with `holds` holds made.
+    pub fn counts(&self, holds: usize) -> StreamCounts {
+        StreamCounts {
+            tiles: self.tiles.len(),
+            ground_in: self.tiles.iter().filter(|t| ground_in(&t.state)).count(),
+            coming: self
+                .tiles
+                .iter()
+                .filter(|t| matches!(t.state, State::Wanted | State::Baking(_)))
+                .count(),
+            held: (0..self.tiles.len())
+                .filter(|&i| self.held(i).is_some())
+                .count(),
+            holds,
+        }
     }
 
     /// Where the ground isn't in now (#1975): each tile whose heightfield
@@ -241,7 +314,7 @@ impl Streamer {
         gaps.extend(
             self.tiles
                 .iter()
-                .filter(|t| !matches!(t.state, State::In { .. } | State::Arriving(_)))
+                .filter(|t| !ground_in(&t.state))
                 .map(|t| GroundGap {
                     entity: t.entity,
                     min: t.footprint.min,
@@ -271,12 +344,16 @@ impl Streamer {
         // 1. What comes and what goes: one tile a frame goes (a going tile
         // can wait; two at once, a column's north and south tiles, were
         // twice the frame's share and physics removing two heightfields)
+        // A tile a script holds (#1990) is kept as one within the camera's
+        // radius is
         let mut left = false;
         for i in 0..self.tiles.len() {
+            let held = self.held(i).is_some();
             let tile = &mut self.tiles[i];
             let distance = tile.footprint.distance(eye.x, eye.z);
             let present = !matches!(tile.state, State::Out);
-            match (present, tile.radii.keeps(tile.state.resident(), distance)) {
+            let keeps = held || tile.radii.keeps(tile.state.resident(), distance);
+            match (present, keeps) {
                 (false, true) => tile.state = State::Wanted,
                 (true, false) if lockstep || !left || !tile.state.resident() => {
                     left |= tile.state.resident();
@@ -286,7 +363,8 @@ impl Streamer {
             }
         }
 
-        // 2. The work: the nearest wanted tile to the one worker, the one
+        // 2. The work: the first wanted tile to the one worker (a held one,
+        // nearest its point, else the nearest the camera, #1990), the one
         // underfoot now, or every one now in a lockstep host
         let mut working = self
             .tiles
@@ -295,10 +373,14 @@ impl Streamer {
         let mut wanted: Vec<usize> = (0..self.tiles.len())
             .filter(|&i| matches!(self.tiles[i].state, State::Wanted))
             .collect();
-        wanted.sort_by(|&a, &b| {
-            let d = |i: usize| self.tiles[i].footprint.distance(eye.x, eye.z);
-            d(a).total_cmp(&d(b))
-        });
+        let queue: Vec<_> = wanted
+            .iter()
+            .map(|&i| {
+                let eye_distance = self.tiles[i].footprint.distance(eye.x, eye.z);
+                (self.held(i), eye_distance)
+            })
+            .collect();
+        wanted = bake_order(&queue).into_iter().map(|k| wanted[k]).collect();
         let underfoot = |t: &Streamed| t.footprint.holds(eye.x, eye.z);
         // Tiles whose ground came in this frame: their upload waits for the
         // next, unless they can't wait
@@ -682,6 +764,29 @@ impl Streamer {
     }
 }
 
+/// Whether a tile in `state` has its ground in: in, or arriving (its ground
+/// came first).
+fn ground_in(state: &State) -> bool {
+    matches!(state, State::In { .. } | State::Arriving(_))
+}
+
+/// The order the wanted tiles go to the worker (#1990), each given as how
+/// near it is to the nearest point holding it (`None`: no hold reaches it)
+/// and to the camera: the held first, nearest their point, then the rest
+/// nearest the camera. Indices into `queue`.
+fn bake_order(queue: &[(Option<f32>, f32)]) -> Vec<usize> {
+    let key = |k: usize| match queue[k] {
+        (Some(held), _) => (0, held),
+        (None, eye) => (1, eye),
+    };
+    let mut order: Vec<usize> = (0..queue.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (ka, kb) = (key(a), key(b));
+        ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1))
+    });
+    order
+}
+
 /// `arrival`'s chunks staged into the renderer within `budget_ms` and
 /// committed once all are up. Whether it is drawn now (with no renderer,
 /// at once: nothing draws it).
@@ -886,6 +991,21 @@ mod tree_tests {
         assert!(n as f64 * (TREE_AFTER_MS + 0.006) <= FRAME_BUDGET_MS);
         // Spawning free, the charge alone holds it
         assert_eq!(a_frame(1000, Some(FRAME_BUDGET_MS), 0.0), 16);
+    }
+
+    #[test]
+    fn held_tiles_go_to_the_worker_first_nearest_their_point() {
+        // Two near the camera, two held (one far off, one nearer its point)
+        let queue = [
+            (None, 50.0),
+            (Some(300.0), 900.0),
+            (None, 10.0),
+            (Some(0.0), 1200.0),
+        ];
+        assert_eq!(bake_order(&queue), [3, 1, 2, 0]);
+        // With no holds, the camera's order as before
+        assert_eq!(bake_order(&[(None, 3.0), (None, 1.0)]), [1, 0]);
+        assert!(bake_order(&[]).is_empty());
     }
 
     #[test]
