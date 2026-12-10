@@ -35,6 +35,29 @@
 //! | `script_modules[]`, `script_api[]`, `callbacks[]` | `flint script api --json` |
 //! | `env[]` | `flint env --json`, less the shell's values |
 //! | `debug_keys[]` | `flint play --list-keys --json`, before any scene or input config |
+//! | `components[]`, `scene_tables[]`, `archetypes[]` | `flint schema --list --json`, for what the project loads |
+//!
+//! **A line about each name** (#2236, [`glossary`]): `components[]`,
+//! `scene_tables[]` and `archetypes[]` give each name a package provides
+//! its schema's `description` (`doc`) and its fields' names (an
+//! archetype's components): the project's schema where it loads one, else
+//! the package's own (`from` says which), so a package the project leaves
+//! out is explained too. `commands[]` gives each command path a manifest
+//! names the line `flint --help` prints for it (`about`). `packages[]`'
+//! name lists stay as they were; these are added beside them.
+//!
+//! **`packages[].script_functions` is the manifest's list**, not the
+//! script API's: `[provides] script_functions` names a package module's
+//! functions so a flint built without the package still knows them, and
+//! the kernel's manifest has none (the completeness test, `owners.rs`,
+//! refuses one). A function's package is its module's: join
+//! `script_api[].module` to `script_modules[].package`.
+//!
+//! **`engine.commit`** is the commit this binary was built from, and
+//! `engine.subdir` the folder of that checkout the engine is in: a game
+//! carrying the engine as a subtree builds from its own repository, so the
+//! commit is the game's and `subdir` is `engine` (null in the engine's own
+//! checkout).
 //!
 //! **The packages are the project's** (the engine's manifests its schemas
 //! come from, then the game's own `packages/`), as `[packages]` is held
@@ -64,6 +87,7 @@ use std::collections::BTreeMap;
 pub const VERSION: u32 = 1;
 
 mod files;
+mod glossary;
 
 #[derive(clap::Args)]
 pub struct DescribeArgs {
@@ -84,7 +108,8 @@ pub fn run(args: DescribeArgs) -> Result<()> {
     let project = flint_core::project::Project::current()?;
     let read = super::package::project_packages(&project)?;
     let in_use = super::package::project_in_use()?;
-    let mut doc = document(&read, in_use.as_ref());
+    let schemas = glossary::Schemas::of(project_schemas(&project), &read);
+    let mut doc = document(&read, in_use.as_ref(), &schemas, &crate::command_tree());
     let wanted = match args.file.as_deref() {
         Some(one) => Some(files::Wanted::One(one.trim_start_matches("./"))),
         None => args.files.then_some(files::Wanted::All),
@@ -97,6 +122,16 @@ pub fn run(args: DescribeArgs) -> Result<()> {
     output::emit(&Answer::new(text, doc).failed_if(read.failed()))
 }
 
+/// The schemas the project loads, as `flint schema --list` reads them (its
+/// `flint.toml`'s list, `[packages]` applied); none when they don't
+/// resolve, so every name is read from its package.
+fn project_schemas(project: &flint_core::project::Project) -> flint_schema::SchemaRegistry {
+    let at = project.root.join(flint_core::project::MANIFEST_FILE);
+    flint_schema::SchemaRegistry::resolve(Some(&at), &[] as &[&std::path::Path])
+        .map(|(registry, _)| registry)
+        .unwrap_or_default()
+}
+
 /// The files' part laid into the document's `project`.
 fn merge_project(doc: &mut Value, described: Value) {
     if let (Some(project), Value::Object(more)) = (doc["project"].as_object_mut(), described) {
@@ -105,8 +140,14 @@ fn merge_project(doc: &mut Value, described: Value) {
 }
 
 /// The whole document, of the project's packages `read` and its
-/// `[packages]` (`in_use`; `None`: every package is in).
-pub(crate) fn document(read: &Packages, in_use: Option<&InUse>) -> Value {
+/// `[packages]` (`in_use`; `None`: every package is in), its names read
+/// in `schemas` and its commands in `tree`, the run's whole parser.
+pub(crate) fn document(
+    read: &Packages,
+    in_use: Option<&InUse>,
+    schemas: &glossary::Schemas,
+    tree: &clap::Command,
+) -> Value {
     let kernel = read
         .packages
         .iter()
@@ -132,16 +173,23 @@ pub(crate) fn document(read: &Packages, in_use: Option<&InUse>) -> Value {
         "callbacks": callbacks(&listing, kernel),
         "env": env(kernel),
         "debug_keys": debug_keys(),
+        "components": glossary::components(read, schemas),
+        "scene_tables": glossary::scene_tables(read, schemas),
+        "archetypes": glossary::archetypes(read, schemas),
+        "commands": glossary::commands(read, tree),
     })
 }
 
-/// The engine this is: the commit its sources were built from, and the
-/// kernel's API version as the project's engine states it.
+/// The engine this is: the commit its sources were built from (and the
+/// folder of that checkout the engine is in: `engine` in a game carrying
+/// it as a subtree, whose commit is the game's), and the kernel's API
+/// version as the project's engine states it.
 fn engine(read: &Packages, kernel: &str) -> Value {
     let manifest = read.get(kernel);
     json!({
         "package": kernel,
         "commit": flint_player::provenance::BUILD_COMMIT,
+        "subdir": flint_player::provenance::BUILD_SUBDIR,
         "api": manifest.and_then(|p| p.api.clone()),
         "version": manifest.map(|p| p.version.clone()),
         "cli": env!("CARGO_PKG_VERSION"),
@@ -408,6 +456,10 @@ const SECTIONS: &[&str] = &[
     "callbacks",
     "env",
     "debug_keys",
+    "components",
+    "scene_tables",
+    "archetypes",
+    "commands",
 ];
 
 /// The document in a few lines: a section a line, then the packages this
@@ -595,6 +647,28 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("debug_keys", "package", &packages, "package");
     each("script_api", "module", &modules, "script module");
     each("step_stages", "within", &stages, "stage");
+    each("components", "package", &packages, "package");
+    each("scene_tables", "package", &packages, "package");
+    each("archetypes", "package", &packages, "package");
+    each("commands", "package", &packages, "package");
+    // Each name a package's list gives has its entry, of its package (#2236)
+    let described: Vec<(Kind, std::collections::BTreeSet<(String, String)>)> = [
+        Kind::Component,
+        Kind::SceneTable,
+        Kind::Archetype,
+        Kind::Command,
+    ]
+    .into_iter()
+    .map(|kind| {
+        let entries = doc[kind.key()]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((e["package"].as_str()?.into(), e["name"].as_str()?.into())))
+            .collect();
+        (kind, entries)
+    })
+    .collect();
     // A package's own lists: what it requires, and of a package this flint
     // has, the crates, modules and functions it says it provides
     for (i, p) in doc["packages"].as_array().into_iter().flatten().enumerate() {
@@ -618,6 +692,17 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect()
         };
+        for (kind, entries) in &described {
+            for n in list(kind.key()) {
+                if !entries.contains(&(name.to_string(), n.clone())) {
+                    out.push(format!(
+                        "packages[{i}] ({name}).{0}: no {1} `{n}` in {0}[]",
+                        kind.key(),
+                        kind.noun()
+                    ));
+                }
+            }
+        }
         for c in list(Kind::Crate.key()) {
             if !crates.contains(&c) {
                 out.push(format!("packages[{i}] ({name}).crates: no crate `{c}`"));
@@ -649,13 +734,178 @@ mod tests {
     use super::*;
     use flint_core::package;
 
+    fn root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
     fn repo() -> Packages {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        Packages::read(&root.join(package::PACKAGES_DIR))
+        Packages::read(&root().join(package::PACKAGES_DIR))
+    }
+
+    /// The repository's schemas as its `flint.toml` lists them, and every
+    /// package's.
+    fn schemas(read: &Packages) -> glossary::Schemas {
+        let at = root().join(flint_core::project::MANIFEST_FILE);
+        let (project, _) =
+            flint_schema::SchemaRegistry::resolve(Some(&at), &[] as &[&std::path::Path]).unwrap();
+        glossary::Schemas::of(project, read)
     }
 
     fn doc() -> Value {
-        document(&repo(), None)
+        let read = repo();
+        document(&read, None, &schemas(&read), &crate::stock_command())
+    }
+
+    fn entry<'a>(doc: &'a Value, section: &str, name: &str) -> &'a Value {
+        doc[section]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {section}[]"))
+    }
+
+    /// #2236's done-when: every name a package provides has a line, read
+    /// from the project where it loads the schema; a command of a package
+    /// this binary has, the line its help prints.
+    #[test]
+    fn every_name_a_package_provides_has_its_line() {
+        let doc = doc();
+        for section in ["components", "scene_tables", "archetypes"] {
+            for e in doc[section].as_array().unwrap() {
+                assert!(
+                    e["doc"].as_str().is_some_and(|d| !d.trim().is_empty()),
+                    "{section}: {} ({}) has no doc",
+                    e["name"],
+                    e["package"]
+                );
+                assert_eq!(e["from"], "project", "{section}: {}", e["name"]);
+            }
+        }
+        let built: std::collections::BTreeSet<&str> = doc["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["built"] == true)
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        for e in doc["commands"].as_array().unwrap() {
+            if built.contains(e["package"].as_str().unwrap()) {
+                assert!(e["about"].is_string(), "command {} has no about", e["name"]);
+            }
+        }
+        assert_eq!(
+            entry(&doc, "components", "transform")["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| *f == "position")
+                .count(),
+            1
+        );
+        assert!(entry(&doc, "archetypes", "player")["components"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("transform")));
+        assert!(doc["engine"].as_object().unwrap().contains_key("subdir"));
+    }
+
+    /// A package the project leaves out has no schema in the project's
+    /// registry: its names are read from its own folder, and say so.
+    #[test]
+    fn a_left_out_packages_names_are_read_from_its_own_folder() {
+        let read = repo();
+        // The kernel's schemas alone: what a project leaving every
+        // package out loads
+        let kernel =
+            flint_schema::SchemaRegistry::load_from_directories(&[root().join("schemas")]).unwrap();
+        let schemas = glossary::Schemas::of(kernel, &read);
+        let doc = document(&read, None, &schemas, &crate::stock_command());
+        let mine = entry(&doc, "components", "transform");
+        assert_eq!(mine["from"], "project");
+        for (section, name, package) in [
+            ("components", "living_prop", "living"),
+            ("components", "music_session", "music"),
+            ("scene_tables", "wooze", "living"),
+        ] {
+            let e = entry(&doc, section, name);
+            assert_eq!(e["package"], package, "{name}");
+            assert_eq!(e["from"], "package", "{name}");
+            assert!(e["doc"].is_string(), "{name} has no doc");
+            assert!(!e["fields"].as_array().unwrap().is_empty(), "{name}");
+        }
+        assert_eq!(unresolved(&doc), Vec::<String>::new());
+    }
+
+    /// `flint schema --list --json` and the sections say the same of what
+    /// both list: one registry, read by both.
+    #[test]
+    fn the_schema_list_and_the_sections_agree() {
+        let read = repo();
+        let schemas = schemas(&read);
+        let doc = document(&read, None, &schemas, &crate::stock_command());
+        let list = super::super::schema_export::list_json(&schemas.project, &[]);
+        let mut compared = 0;
+        for (listed, section, of) in [
+            ("components", "components", "fields"),
+            ("tables", "scene_tables", "fields"),
+            ("archetypes", "archetypes", "components"),
+        ] {
+            for l in list[listed].as_array().unwrap() {
+                let Some(e) = doc[section]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|e| e["name"] == l["name"])
+                else {
+                    // The examples' room-builder layer: no package's
+                    continue;
+                };
+                assert_eq!(e["doc"], l["description"], "{}", l["name"]);
+                assert_eq!(e[of], l[of], "{}", l["name"]);
+                compared += 1;
+            }
+        }
+        // Every package's that the repository loads (67 on 2026-12-09)
+        assert!(compared > 50, "compared only {compared}");
+    }
+
+    /// A command's `about` is the line `--help` prints for it, in its
+    /// parent's list.
+    #[test]
+    fn each_commands_about_is_the_line_its_parents_help_prints() {
+        let doc = doc();
+        let tree = crate::stock_command();
+        let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        for e in doc["commands"].as_array().unwrap() {
+            let Some(about) = e["about"].as_str() else {
+                continue;
+            };
+            let name = e["name"].as_str().unwrap();
+            let mut words: Vec<&str> = name.split_whitespace().collect();
+            let last = words.pop().unwrap();
+            let mut parent = tree.clone();
+            for w in &words {
+                parent = parent.find_subcommand(w).unwrap().clone();
+            }
+            if parent.find_subcommand(last).unwrap().is_hide_set() {
+                continue;
+            }
+            let help = flat(&parent.render_help().to_string());
+            let line = flat(&format!("{last} {about}"));
+            assert!(
+                help.contains(&line),
+                "`{name}`: `{line}` not in its parent's help"
+            );
+        }
+        assert_eq!(
+            glossary::about(&tree, "render").as_deref(),
+            tree.find_subcommand("render")
+                .and_then(|c| c.get_about())
+                .map(|s| s.to_string())
+                .as_deref()
+        );
+        assert_eq!(glossary::about(&tree, "no such command"), None);
     }
 
     #[test]
@@ -719,6 +969,19 @@ mod tests {
             },
             "no package `procgen`",
         );
+        planted(
+            &|d| {
+                d["components"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|c| c["name"] != "transform");
+            },
+            "(engine).components: no component `transform` in components[]",
+        );
+        planted(
+            &|d| d["commands"][0]["package"] = json!("nowhere"),
+            "commands[0].package: no package `nowhere`",
+        );
     }
 
     /// Each section is the command's own: the script functions are `flint
@@ -761,7 +1024,12 @@ mod tests {
         let toml: toml::Value = toml::from_str(&format!("{} = false", with_does.name)).unwrap();
         let list = package::PackageList::read(&toml, &file).unwrap();
         let in_use = InUse::resolve(&list, &read).unwrap();
-        let doc = document(&read, Some(&in_use));
+        let doc = document(
+            &read,
+            Some(&in_use),
+            &schemas(&read),
+            &crate::stock_command(),
+        );
         let entry = doc["packages"]
             .as_array()
             .unwrap()

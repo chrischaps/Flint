@@ -404,9 +404,19 @@ fn terrain_editors() -> bool {
         .is_some()
 }
 
+/// The run's whole parser, kept once it has parsed the line
+/// ([`parse_line`]): a game's extensions are in it too.
+static PARSER: std::sync::OnceLock<clap::Command> = std::sync::OnceLock::new();
+
+/// The command tree this run parsed with, else (a unit test, a run that
+/// went another way) [`stock_command`]'s: what `flint describe` reads each
+/// command's line from (#2236).
+pub(crate) fn command_tree() -> clap::Command {
+    PARSER.get().cloned().unwrap_or_else(stock_command)
+}
+
 /// The stock `flint`'s whole command tree: the engine's commands with
 /// every [`stock`] extension's, as `flint --help` walks it.
-#[cfg(test)]
 pub(crate) fn stock_command() -> clap::Command {
     let added = extension::Added::new(stock(), &Cli::command())
         .expect("the stock extensions name no engine command");
@@ -465,14 +475,17 @@ enum Refused {
 /// extension's.
 fn parse_line(added: &extension::Added, argv: &[OsString]) -> Result<clap::ArgMatches, Refused> {
     let mut parser = with_play_flags(added.parser(Cli::command));
-    parser.try_get_matches_from_mut(argv).map_err(|e| {
+    let matches = parser.try_get_matches_from_mut(argv).map_err(|e| {
         let missing = commands::absent::missing_command(&e, argv, &parser)
             .or_else(|| commands::absent::missing_flag(&e, argv, &parser));
         match missing {
             Some(missing) => Refused::Missing(missing),
             None => Refused::Clap(e),
         }
-    })
+    })?;
+    // Kept for a command that reads the tree (`describe`, #2236)
+    let _ = PARSER.set(parser);
+    Ok(matches)
 }
 
 /// A command line clap refused, or `--help` / `--version`: printed, and the
