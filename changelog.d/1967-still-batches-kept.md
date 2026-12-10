@@ -1,4 +1,0 @@
-### A forest of repeated models keeps its instanced batches from frame to frame; F2 says `kept` (#1967)
-**Package.** engine
-**What changed.** The renderer no longer sorts every opaque copy into batches each frame. When the frame's batchable draws are the last frame's (none spawned, despawned, hidden, selected, restyled or given another mesh or material, and the draw-distance scale unchanged), each copy keeps its place and only its matrices are read again, so copies that move keep their batch too. On 5,000 still procgen trees `instancing::group` fell from 4.3-5.2 ms a frame to 1.3-1.7 ms. Every frame draws the same pixels as before. F2's `Instanced:` row ends `, kept` on such a frame, and `RenderStats::instanced_kept` (left out of frame descriptions) says the same.
-**What to do.** Nothing. A game that builds a `RenderStats` with every field named adds `instanced_kept`, or ends with `..Default::default()`.
