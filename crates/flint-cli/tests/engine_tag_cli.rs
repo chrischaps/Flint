@@ -109,6 +109,8 @@ fn engine_remote(dir: &Path) -> String {
         copy(&root.join(file), &dir.join(file));
     }
     copy(&root.join("schemas"), &dir.join("schemas"));
+    // The script modules a game imports from the engine (#2245)
+    copy(&root.join("scripts/lib"), &dir.join("scripts/lib"));
     for entry in std::fs::read_dir(root.join("packages")).unwrap() {
         let pkg = entry.unwrap().path();
         let name = pkg.file_name().unwrap();
@@ -345,6 +347,79 @@ fn a_game_on_an_engine_tag_builds_in_a_cached_checkout() {
     );
     let shown = engine.to_string_lossy().replace('\\', "/");
     assert!(words.contains(&shown), "the checkout's schemas: {words}");
+}
+
+/// #2245: a tagged game imports the engine's script modules from the
+/// checkout, as a subtree game does from `engine/`. Its `hud.rhai` does
+/// `import "menu"` with no `scripts/lib/menu.rhai` of its own (a subtree
+/// game's template has none): `flint check` finds the engine's, a playtest
+/// runs it with no script error, and `flint bundle` packs it at
+/// `engine/scripts/lib/menu.rhai`, the checkout's bytes, where the bundled
+/// game's search looks.
+#[test]
+fn a_tagged_game_imports_a_module_the_engine_ships() {
+    let dir = scratch("imports");
+    let url = engine_remote(&dir.join("remote"));
+    let cache = dir.join("cache");
+    let v = api();
+    let game = game_on_tag(&dir, &url, &v);
+    let own = game.join("scripts/lib/menu.rhai");
+    std::fs::remove_file(&own).unwrap();
+    let hud = std::fs::read_to_string(game.join("scripts/hud.rhai")).unwrap();
+    assert!(hud.contains("import \"menu\""), "{hud}");
+
+    let plan = ok_json(&game, &cache, &["build", "--dry-run"]);
+    let engine = PathBuf::from(plan["engine"].as_str().unwrap());
+    let shipped = engine.join("scripts/lib/menu.rhai");
+    assert!(shipped.is_file(), "the release ships the module");
+
+    // The search reaches the checkout: no missing-module
+    let o = flint(&game, &cache, &["check", "."]);
+    assert!(o.status.success(), "{}", said(&o));
+    let o = flint(
+        &game,
+        &cache,
+        &[
+            "asset",
+            "where",
+            "scripts",
+            "lib/menu.rhai",
+            "--scene",
+            "scenes/main.scene.toml",
+        ],
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    let shown = shipped.to_string_lossy().replace('\\', "/");
+    assert!(
+        said(&o).contains(&shown),
+        "found in the checkout: {}",
+        said(&o)
+    );
+
+    // Played: the import loads
+    let report = ok_json(
+        &game,
+        &cache,
+        &["playtest", "scenes/main.scene.toml", "--exit-after", "0.5"],
+    );
+    assert_eq!(report["passed"], true, "{report}");
+    assert_eq!(
+        report["script_errors"].as_array().map(Vec::len),
+        Some(0),
+        "{report}"
+    );
+
+    // Bundled: the module is packed where the bundle's search looks
+    // (`--list`'s lines: bytes, part, bundle path)
+    let o = flint(&game, &cache, &["bundle", ".", "--dry-run", "--list"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let listed = said(&o);
+    let line = listed
+        .lines()
+        .find(|l| l.trim_end().ends_with(" engine/scripts/lib/menu.rhai"))
+        .unwrap_or_else(|| panic!("the engine's module is packed: {listed}"));
+    let bytes: u64 = line.split_whitespace().next().unwrap().parse().unwrap();
+    assert_eq!(bytes, std::fs::metadata(&shipped).unwrap().len(), "{line}");
 }
 
 /// A bundle of a tagged game with no checkout yet is refused, naming

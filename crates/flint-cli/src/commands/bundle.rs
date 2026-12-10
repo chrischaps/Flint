@@ -136,7 +136,7 @@ const DEFAULT_EXCLUDE: &[&str] = &[
     "logs/**",
     "tools/**",
     "src/**",
-    "engine/**",
+    ENGINE_TREE,
     "Cargo.toml",
     "Cargo.lock",
     // What `flint build` resolved (#2172): the build's, never the player's
@@ -158,8 +158,39 @@ const DEFAULT_EXCLUDE: &[&str] = &[
     "**/*.flintpack",
 ];
 
-/// Files a game reads from the engine subtree.
+/// The engine's tree, left out of a bundle but for what a game reads of it.
+const ENGINE_TREE: &str = "engine/**";
+
+/// Files a game reads from the engine subtree. Its script modules come
+/// from wherever the engine is ([`engine_modules`]).
 const DEFAULT_INCLUDE: &[&str] = &["engine/schemas/**"];
+
+/// Where the engine's script modules go in a bundle: a bundle's `flint.toml`
+/// may name a tag, but it packs no checkout record, so its search reads
+/// `engine/` as a subtree game's.
+const ENGINE_MODULES: &str = "engine/scripts/lib";
+
+/// The engine's script modules, which `import` reaches when the game has no
+/// module of that name (`import "menu"` is the engine's
+/// `scripts/lib/menu.rhai`, #1228): every file of `scripts/lib/` under the
+/// project's engine mount, an `engine/` subtree or the checkout `[engine]
+/// tag` names (#2245), as bundle path and file. A bundle's check doesn't
+/// follow imports, so without these a bundled game's `import` failed only
+/// when it played.
+fn engine_modules(project: &Project, rules: &Rules) -> Result<Vec<(String, PathBuf)>> {
+    let Some(lib) = project
+        .engine_mount()
+        .map(|engine| engine.join("scripts").join("lib"))
+        .filter(|lib| lib.is_dir())
+    else {
+        return Ok(Vec::new());
+    };
+    Ok(files_under(&lib)?
+        .into_iter()
+        .map(|rel| (join_key(ENGINE_MODULES, &rel), lib.join(&rel)))
+        .filter(|(key, _)| rules.packs_from_engine(key))
+        .collect())
+}
 
 /// Audio: fetched after the first frame.
 const DEFAULT_LATE_AUDIO: &[&str] = &["**/*.ogg", "**/*.wav", "**/*.mp3", "**/*.flac"];
@@ -455,6 +486,19 @@ impl Rules {
     fn packs(&self, path: &str) -> bool {
         let any = |list: &[String]| list.iter().any(|p| glob_match(p, path));
         any(&self.include) || !any(&self.exclude)
+    }
+
+    /// [`packs`](Self::packs) for a file the search reaches in the engine
+    /// (#2245): the default `engine/**`, which keeps the engine's own tree
+    /// out, doesn't apply; every other exclude does.
+    fn packs_from_engine(&self, path: &str) -> bool {
+        let matches = |p: &String| glob_match(p, path);
+        self.include.iter().any(matches)
+            || !self
+                .exclude
+                .iter()
+                .filter(|p| p.as_str() != ENGINE_TREE)
+                .any(matches)
     }
 
     /// `None` for the main bundle, or the late part's name.
@@ -848,7 +892,10 @@ fn gather_game(args: &BundleArgs) -> Result<Gathered> {
     // after it; only those `[packages]` lets in (#1529)
     let packages = mount_package_schemas(root, &listed, &mut mounts, project.packages.as_ref())?;
 
-    let paths = collect(root, &rules, &mounts)?;
+    let mut paths = collect(root, &rules, &mounts)?;
+    for (key, path) in engine_modules(&project, &rules)? {
+        paths.entry(key).or_insert(path);
+    }
     let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for (path, from) in &paths {
         let bytes = std::fs::read(from).with_context(|| format!("reading {}", from.display()))?;
@@ -1066,7 +1113,9 @@ fn gather_scene(args: &BundleArgs) -> Result<Gathered> {
         }
     }
 
-    // Where a bundle path is on the disk: under a mount, else the project
+    // Where a bundle path is on the disk: under a mount, else in a tagged
+    // engine's checkout for `engine/` (#2245), else the project
+    let checkout = project.engine.as_ref().and_then(|e| e.checkout.clone());
     let disk = |key: &str| -> PathBuf {
         mounts
             .iter()
@@ -1076,6 +1125,7 @@ fn gather_scene(args: &BundleArgs) -> Result<Gathered> {
             })
             .max_by_key(|(len, _)| *len)
             .map(|(_, path)| path)
+            .or_else(|| Some(checkout.as_ref()?.join(key.strip_prefix("engine/")?)))
             .unwrap_or_else(|| root.join(key))
     };
     let add = |paths: &mut BTreeMap<String, PathBuf>, key: String, path: PathBuf| {
@@ -1151,6 +1201,10 @@ fn gather_scene(args: &BundleArgs) -> Result<Gathered> {
                 add(&mut paths, key, lib.join(&rel));
             }
         }
+    }
+    // ... and the engine's, which the rules keep out with its tree
+    for (key, path) in engine_modules(&project, &rules)? {
+        add(&mut paths, key, path);
     }
 
     // Then what the scene names, round by round
