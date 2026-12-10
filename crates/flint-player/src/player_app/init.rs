@@ -1128,6 +1128,42 @@ impl PlayerApp {
         self.hud.fonts_warned.clear();
         self.hud.fonts_root = root;
         self.hud.fonts_installed = true;
+        self.build_fonts();
+    }
+
+    /// Build the fonts just installed with one empty egui pass (#2237), as
+    /// the headless HUD does: egui makes them at a pass, and until one the
+    /// scripts' `measure_text` could only guess, in the first scene's
+    /// `on_init` and its first `on_update` (0.6 em a character, 40% wide
+    /// of what Inter draws), or measure in the last scene's fonts at a
+    /// transition. The pass is the window's or the target's size and pixel
+    /// density, so text is laid out as the first frame lays it out; the
+    /// atlas it makes is uploaded with that frame's.
+    pub(super) fn build_fonts(&mut self) {
+        let target = super::offscreen::HudTarget::of(self.render_context.as_ref(), self.offscreen)
+            .map_or([64, 64], |t| t.size);
+        let (size, ppp) = match self.window.as_ref() {
+            Some(window) => {
+                let size = window.inner_size();
+                let ppp = egui_winit::pixels_per_point(&self.hud.egui_ctx, window);
+                ([size.width.max(1), size.height.max(1)], ppp)
+            }
+            None => (target, self.launch.pixels_per_point.unwrap_or(1.0)),
+        };
+        let mut raw_input = super::offscreen::raw_input(size, ppp);
+        // On the game clock under --frame-step, as the frames' passes are
+        if let Some(step) = self.core.clock.frame_step {
+            raw_input.time = Some(self.core.clock.total_time);
+            raw_input.predicted_dt = step as f32;
+        }
+        // An empty pass: its one output is the atlas, kept for the next frame
+        #[allow(clippy::disallowed_methods)]
+        let output = self.hud.egui_ctx.run_ui(raw_input, |_| {});
+        let textures = self.hud.pending_textures.take_before(output.textures_delta);
+        self.hud.pending_textures.0 = textures;
+        self.hud
+            .egui_fonts_ready
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Give scripts a `measure_text` that lays text out with the same font

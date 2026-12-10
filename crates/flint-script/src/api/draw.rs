@@ -505,7 +505,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "measure_text",
-        "The size text would draw at, in the default font.",
+        "The size text would draw at, in the default font, laid out with the HUD's fonts from on_init on; a host with no HUD estimates 0.6 em a character.",
     )
     .arg("text", Str)
     .arg("size", Num)
@@ -522,7 +522,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "measure_text",
-        "The size text would draw at; opts: font (\"\" for the default, \"monospace\" for a fixed pitch), spacing (extra letter spacing).",
+        "The size text would draw at, laid out with the HUD's fonts from on_init on (a host with no HUD estimates 0.6 em a character); opts: font (\"\" for the default, \"monospace\" for a fixed pitch), spacing (extra letter spacing).",
     )
     .arg("text", Str)
     .arg("size", Num)

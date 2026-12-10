@@ -1354,6 +1354,9 @@ impl PlayerApp {
         self.hud
             .egui_fonts_ready
             .store(true, std::sync::atomic::Ordering::Relaxed);
+        // The font atlas of the pass that built the fonts (#2237) goes up first
+        let textures = std::mem::take(&mut full_output.textures_delta);
+        full_output.textures_delta = self.hud.pending_textures.take_before(textures);
 
         if let (Some(state), Some(window)) = (egui_winit, window) {
             state.handle_platform_output(window, full_output.platform_output);
