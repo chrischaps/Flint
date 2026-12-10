@@ -1,0 +1,14 @@
+# The public surface of `user-styles` at its release 0.2.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record user-styles`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.2.0
+command	style check
+command	style new
+command	style prelude
+flag	style new --dir
+flag	style new --force
+flag	style new --inputs
+flag	style new --stage
+flag	style prelude --composed
+flag	style prelude --pass
+spec	*.shader.toml

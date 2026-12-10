@@ -1,7 +1,7 @@
-# The public surface of `animation` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# The public surface of `animation` at its release 0.1.1 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record animation`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.0
+version	0.1.1
 component	animator	{"open":false}
 component_field	animator.autoplay	{"default":false,"required":false,"type":"bool"}
 component_field	animator.blend_duration	{"default":0.3,"required":false,"type":"f32"}

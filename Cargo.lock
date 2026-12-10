@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "flint-ai-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1612,7 +1612,7 @@ dependencies = [
 
 [[package]]
 name = "flint-android"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -1629,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "flint-animation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "flint-arch-analyzer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "quote",
@@ -1662,7 +1662,7 @@ dependencies = [
 
 [[package]]
 name = "flint-ascii"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -1682,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "flint-asset"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "serde",
@@ -1694,7 +1694,7 @@ dependencies = [
 
 [[package]]
 name = "flint-asset-gen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1721,7 +1721,7 @@ dependencies = [
 
 [[package]]
 name = "flint-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1747,7 +1747,7 @@ dependencies = [
 
 [[package]]
 name = "flint-audio-worklet"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "kira",
@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "flint-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "boon",
@@ -1818,7 +1818,7 @@ dependencies = [
 
 [[package]]
 name = "flint-constraint"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -1831,7 +1831,7 @@ dependencies = [
 
 [[package]]
 name = "flint-contour"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "flint-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "profiling",
  "semver",
@@ -1862,7 +1862,7 @@ dependencies = [
 
 [[package]]
 name = "flint-debug-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "flint-core",
@@ -1880,7 +1880,7 @@ dependencies = [
 
 [[package]]
 name = "flint-display-bloom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-package",
@@ -1891,7 +1891,7 @@ dependencies = [
 
 [[package]]
 name = "flint-ecs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-schema",
@@ -1903,7 +1903,7 @@ dependencies = [
 
 [[package]]
 name = "flint-first-person"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -1916,7 +1916,7 @@ dependencies = [
 
 [[package]]
 name = "flint-flipbook"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-animation",
  "flint-core",
@@ -1931,7 +1931,7 @@ dependencies = [
 
 [[package]]
 name = "flint-geometry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "flint-grass"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -1966,7 +1966,7 @@ dependencies = [
 
 [[package]]
 name = "flint-import"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-asset",
  "flint-core",
@@ -1981,7 +1981,7 @@ dependencies = [
 
 [[package]]
 name = "flint-invert"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "flint-kuwahara"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2013,7 +2013,7 @@ dependencies = [
 
 [[package]]
 name = "flint-living"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2045,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "flint-music"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2068,7 +2068,7 @@ dependencies = [
 
 [[package]]
 name = "flint-ocean"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "egui",
@@ -2093,7 +2093,7 @@ dependencies = [
 
 [[package]]
 name = "flint-package"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2120,7 +2120,7 @@ dependencies = [
 
 [[package]]
 name = "flint-palette-style"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2135,7 +2135,7 @@ dependencies = [
 
 [[package]]
 name = "flint-panels"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2155,7 +2155,7 @@ dependencies = [
 
 [[package]]
 name = "flint-particles"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2185,7 +2185,7 @@ dependencies = [
 
 [[package]]
 name = "flint-pencil"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2203,7 +2203,7 @@ dependencies = [
 
 [[package]]
 name = "flint-physics"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crossbeam",
  "flint-core",
@@ -2227,11 +2227,11 @@ dependencies = [
 
 [[package]]
 name = "flint-pixels"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "flint-player"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2312,7 +2312,7 @@ dependencies = [
 
 [[package]]
 name = "flint-procgen"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bincode",
  "flint-asset",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "flint-procgen-ai"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-ai-core",
  "flint-import",
@@ -2355,7 +2355,7 @@ dependencies = [
 
 [[package]]
 name = "flint-procgen-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2381,7 +2381,7 @@ dependencies = [
 
 [[package]]
 name = "flint-query"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -2395,7 +2395,7 @@ dependencies = [
 
 [[package]]
 name = "flint-reality"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-package",
@@ -2406,7 +2406,7 @@ dependencies = [
 
 [[package]]
 name = "flint-render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "dirs",
@@ -2455,7 +2455,7 @@ dependencies = [
 
 [[package]]
 name = "flint-rig"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2485,7 +2485,7 @@ dependencies = [
 
 [[package]]
 name = "flint-rig-2d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-animation",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "flint-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "flint-core",
@@ -2521,7 +2521,7 @@ dependencies = [
 
 [[package]]
 name = "flint-scene"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-asset",
  "flint-core",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "flint-schema"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "indexmap",
@@ -2550,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "flint-script"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -2570,7 +2570,7 @@ dependencies = [
 
 [[package]]
 name = "flint-sprite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2588,7 +2588,7 @@ dependencies = [
 
 [[package]]
 name = "flint-terrain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2623,7 +2623,7 @@ dependencies = [
 
 [[package]]
 name = "flint-user-styles"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2646,7 +2646,7 @@ dependencies = [
 
 [[package]]
 name = "flint-vehicle"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "flint-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "egui",
@@ -2694,7 +2694,7 @@ dependencies = [
 
 [[package]]
 name = "flint-watercolor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "flint-core",
@@ -2712,7 +2712,7 @@ dependencies = [
 
 [[package]]
 name = "flint-widgets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "flint-ascii",
@@ -2729,7 +2729,7 @@ dependencies = [
 
 [[package]]
 name = "flint-wooze"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flint-core",
  "flint-ecs",

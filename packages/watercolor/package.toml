@@ -23,10 +23,10 @@
 
 [package]
 name = "watercolor"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The watercolor style: washes on paper, per entity with watercolor_style, and its look"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["watercolor"]

@@ -22,10 +22,10 @@
 
 [package]
 name = "engine"
-version = "0.1.0"
+version = "0.2.0"
 tier = "kernel"
 summary = "The kernel: what every game links"
-api = "0.1.0"
+api = "0.2.0"
 
 # The packages the engine doesn't carry, and where each lives (ADR 0145
 # section 12, #2175). A game writing `rhythm = "*"` is told the line to

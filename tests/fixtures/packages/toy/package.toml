@@ -16,7 +16,7 @@ name = "toy"
 version = "0.1.0"
 tier = "feature"
 summary = "A spring on a body, pulled each fixed physics step: the Package API's gate"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 # Its spring pulls a Rapier body (#1617: physics is a package of its own)
 [requires]

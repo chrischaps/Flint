@@ -23,10 +23,10 @@
 
 [package]
 name = "kuwahara"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The Kuwahara style: the frame painted in brush pools, and its ink_wash look"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["kuwahara"]

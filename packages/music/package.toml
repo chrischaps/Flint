@@ -25,7 +25,7 @@ name = "music"
 version = "0.1.1"
 tier = "feature"
 summary = "Music sessions: stems on buses, the conductor and the beat"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 # It plays on the audio package's mixer (`flint_audio::engine::of_mut`, ADR
 # 0017), so a game that leaves audio out leaves music out too (#1619).

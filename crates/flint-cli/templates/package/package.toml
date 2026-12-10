@@ -8,7 +8,7 @@ name = "{{package}}"
 version = "0.1.0"
 tier = "game"
 summary = "Turns each entity with a {{snake}}_spin about its up axis"
-engine = "^0.1"
+engine = "^0.2"
 
 # Its crate's two parts: `player::PACKAGE` (the subsystem and the script
 # module) and `cli::extensions()` (the command)

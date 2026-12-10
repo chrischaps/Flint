@@ -12,10 +12,10 @@
 
 [package]
 name = "debug-hud"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "The F3/F4 debug panels, F2's graph and the corner cards in a game"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["debug-hud"]

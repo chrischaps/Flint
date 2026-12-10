@@ -1025,7 +1025,7 @@ def self_test():
         p = tool("--book", str(book_dir))
         check(p.returncode == 0, "--book writes the page")
         text = (book_dir / PAGE).read_text(encoding="utf-8")
-        check(f"| `toy` | {toy_3} | `{toy_e3}` |" in text and text.index(f"| {toy_3}") < text.index(f"| {toy_2}"), "the page lists toy's releases, newest first")
+        check(f"| `toy` | {toy_3} | `{toy_e3}` |" in text and text.index(f"| `toy` | {toy_3} |") < text.index(f"| `toy` | {toy_2} |"), "the page lists toy's releases, newest first")
         p = tool("--check-book", str(book_dir))
         check(p.returncode == 0, f"--check-book passes on the page --book wrote: {p.stderr.strip()}")
         edit("packages/toy/package.toml", f'version = "{toy_3}"', f'version = "{ahead(toy_3)}"')

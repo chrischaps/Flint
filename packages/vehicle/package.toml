@@ -13,10 +13,10 @@
 
 [package]
 name = "vehicle"
-version = "0.1.0"
+version = "0.1.1"
 tier = "feature"
 summary = "Raycast-wheel vehicles on a Rapier body, with arcade assists, stepped at the fixed rate"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 # Its chassis is a Rapier body and its wheels Rapier's raycast wheels
 # (#1617: physics is a package of its own)

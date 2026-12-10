@@ -13,10 +13,10 @@
 
 [package]
 name = "animation"
-version = "0.1.0"
+version = "0.1.1"
 tier = "standard"
 summary = "Clips on one clock: playback, layers, crossfades, sequences and cues, property clips and tween"
-engine = "^0.1"
+engine = ">=0.1, <0.3"
 
 [build]
 features = ["animation"]
