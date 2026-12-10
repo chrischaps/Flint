@@ -82,6 +82,63 @@ fn a_playtest_crossing_three_tiles_streams_them_and_reads_the_same_bytes_twice()
     );
 }
 
+/// #1975: a ball left resting on a tile the camera flies away from is
+/// where it was when the camera comes back. Stream Return
+/// (`tests/fixtures/scenes/terrain/stream_return.scene.toml`): a 3 m ball
+/// dropped on the west tile of the middle row rolls into a hollow and
+/// rests; the camera flies to x = 720, where its tile is out, waits 10 s
+/// and comes back. Measured (2026-12-09): it rests at (112.52, 43.87,
+/// 351.99) at 43.1 s, 40.7 m under the ray beside it; halfway through the
+/// wait no collider is there at all, and it is where it rested to the bit,
+/// and again once its tile is back. Without the hold it fell through
+/// (#1975: the Range's ball went from y 262 to -9,431 in 75 s).
+#[test]
+fn a_ball_left_resting_on_a_tile_that_streams_out_is_where_it_was_when_the_camera_comes_back() {
+    let run = |_: u8| {
+        let out = Command::new(FLINT)
+            .current_dir(repo())
+            .args([
+                "--json",
+                "playtest",
+                "tests/fixtures/scenes/terrain/stream_return.scene.toml",
+                "--timeout",
+                "120",
+            ])
+            .output()
+            .expect("run flint");
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let first = run(1);
+    assert!(first == run(2), "two runs differ");
+
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let rest = &log["rest"];
+    assert!(rest.is_array(), "{report:#}");
+    assert!(
+        log["ground_at_rest"].as_f64().unwrap() > 0.0,
+        "ground under it at rest: {report:#}"
+    );
+    // The camera away, its tile is out: nothing to stand on, and still
+    // the ball is where it lay
+    assert_eq!(
+        log["ground_while_away"].as_f64(),
+        Some(-1.0),
+        "its tile still in while the camera was away: {report:#}"
+    );
+    assert_eq!(&log["ball_while_away"], rest, "it moved while held");
+    // Back, its ground is in again, and the ball where it was, to the bit
+    assert_eq!(&log["back"], rest, "not where it was");
+    assert_eq!(log["ground_back"], log["ground_at_rest"], "{report:#}");
+}
+
 /// A still binds the tiles within their load radius of its camera and no
 /// others: Stream Flight's camera stands over the west tile of the middle
 /// row, 216 m from the next.

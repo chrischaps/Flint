@@ -24,6 +24,9 @@ pub struct PhysicsDebugPanel {
     /// Whether the view is drawn
     pub drawing: bool,
     pub parts: ViewParts,
+    /// Dynamic bodies held still over ground that isn't in (#1975), among
+    /// the asleep and awake: `PhysicsSystem::held`
+    held: usize,
 }
 
 impl Default for PhysicsDebugPanel {
@@ -40,6 +43,7 @@ impl PhysicsDebugPanel {
             stats: PhysicsStats::default(),
             drawing: false,
             parts: ViewParts::default(),
+            held: 0,
         }
     }
 }
@@ -75,6 +79,7 @@ impl DebugPanel for PhysicsDebugPanel {
         }
         if let Some(physics) = crate::of(ctx.resources) {
             self.stats = physics.stats();
+            self.held = physics.held().count();
         }
         self.drawing = ctx
             .resources
@@ -98,7 +103,14 @@ impl DebugPanel for PhysicsDebugPanel {
                 ));
                 ui.end_row();
                 ui.label("Dynamic");
-                ui.label(format!("{} awake · {} asleep", s.awake, s.asleep));
+                if self.held > 0 {
+                    ui.label(format!(
+                        "{} awake · {} asleep · {} held (no ground)",
+                        s.awake, s.asleep, self.held
+                    ));
+                } else {
+                    ui.label(format!("{} awake · {} asleep", s.awake, s.asleep));
+                }
                 ui.end_row();
                 ui.label("Colliders");
                 ui.label(format!("{} ({} sensors)", s.colliders, s.sensors));

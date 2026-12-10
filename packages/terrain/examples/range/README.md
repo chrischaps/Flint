@@ -89,9 +89,10 @@ The ball, 3 m across, is let go low on the face west of the spur's foot, at
 (-400, -600). It runs into the forest at 17.1 s and on down through it for
 another 600 m, and is stopped by `range_1_0__pines_431_273` at 72.1 s,
 z = -1332, at 9.2 m/s, on tiles that stream in round the camera chasing it
-(it crosses from tile [1, 1] into [1, 0]); the same every run. A body stands only on ground that is in, so the ball
-goes once the camera flies on, before its tile streams out from under it
-(#1975).
+(it crosses from tile [1, 1] into [1, 0]); the same every run. When the
+camera flies on, the ball's tile streams out from under it, and physics
+holds it still where it lies until its ground is in again (#1975): the
+ball is against its trunk whenever the camera comes back.
 
 ## The frame time
 

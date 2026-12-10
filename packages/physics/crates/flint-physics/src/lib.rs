@@ -50,6 +50,9 @@ mod debug_view_tests;
 mod gravity_tests;
 #[cfg(test)]
 mod heightfield_tests;
+mod held;
+#[cfg(test)]
+mod held_tests;
 #[cfg(test)]
 mod joint_tests;
 #[cfg(test)]
@@ -216,6 +219,9 @@ pub struct PhysicsSystem {
     /// The dynamic bodies' poses as the last step began, for the frame to
     /// draw them between steps (#1683, [`between`])
     between: between::BetweenSteps,
+    /// Dynamic bodies held still over ground that isn't in (#1975,
+    /// [`held`]), by entity
+    held: std::collections::BTreeMap<EntityId, held::Held>,
 }
 
 impl Default for PhysicsSystem {
@@ -237,6 +243,7 @@ impl PhysicsSystem {
             last_step_ms: None,
             steps_taken: 0,
             between: between::BetweenSteps::default(),
+            held: Default::default(),
         }
     }
 
@@ -742,6 +749,7 @@ impl PhysicsSystem {
         }
         self.sync.meshes.remove(&entity_id);
         self.between.forget(entity_id);
+        self.held.remove(&entity_id);
         self.sync.carried.remove(&entity_id);
         self.sync.bodies_seen.remove(&entity_id);
         self.sync.synced_entities.remove(&entity_id);
@@ -763,6 +771,7 @@ impl PhysicsSystem {
         self.last_step_ms = None;
         self.steps_taken = 0;
         self.between.clear();
+        self.held.clear();
     }
 
     /// Register a static trimesh collider for the surface of a solid (a
