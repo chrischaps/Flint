@@ -1904,12 +1904,14 @@ fn render_stats_overlay(
                     format_count(kind.instances)
                 ));
             }
-            // Repeated meshes drawn a batch at a time (#1824)
+            // Repeated meshes drawn a batch at a time (#1824), the batches
+            // kept from the frame before when nothing joined or left (#1967)
             if stats.instanced_batches > 0 {
                 ui.label(format!(
-                    "Instanced: {} copies in {} draws",
+                    "Instanced: {} copies in {} draws{}",
                     format_count(stats.instanced_copies),
-                    stats.instanced_batches
+                    stats.instanced_batches,
+                    if stats.instanced_kept { ", kept" } else { "" }
                 ));
             }
             // Still models' draws kept from the frame before (#1831)

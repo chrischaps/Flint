@@ -214,6 +214,7 @@ impl SceneRenderer {
             kinds,
             instanced_batches,
             instanced_copies,
+            instanced_kept: self.instancing.kept,
             kept_entities: self.kept_draws.reused,
             read_entities: self.kept_draws.made,
             shadow_draw_calls,
