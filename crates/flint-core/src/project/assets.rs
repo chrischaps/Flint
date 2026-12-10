@@ -1413,8 +1413,10 @@ impl Project {
         out
     }
 
-    /// The mounted engine directory: `<root>/engine` when it is a directory
-    /// and this project isn't the engine checkout itself.
+    /// The mounted engine directory: the checkout of the release `[engine]
+    /// tag` names, once `flint build` has made it (#2245, as
+    /// [`engine_dir`](Self::engine_dir) reads it), else `<root>/engine` when
+    /// it is a directory; none in the engine checkout itself.
     pub fn engine_mount(&self) -> Option<PathBuf> {
         self.engine_under(&self.root)
     }
@@ -1424,6 +1426,10 @@ impl Project {
     fn engine_under(&self, root: &Path) -> Option<PathBuf> {
         if self.found == Found::Engine {
             return None;
+        }
+        // A tagged engine's checkout is outside the game: its own spelling
+        if let Some(checkout) = self.engine.as_ref().and_then(|e| e.checkout.clone()) {
+            return Some(checkout);
         }
         let engine = under(root, "engine");
         vfs::is_dir(&engine).then_some(engine)
@@ -1790,6 +1796,97 @@ mod tests {
                 for (line, path) in lines[1..].iter().zip(&want) {
                     assert_eq!(*line, format!("  {}", shown(path)));
                 }
+            },
+        );
+    }
+
+    /// A game on `[engine] tag` has no `engine/`: the search's engine place
+    /// is the checkout `flint build` recorded (#2245), so `import "menu"`
+    /// finds the engine's `scripts/lib/menu.rhai` there as a subtree game
+    /// finds it under `engine/`. Before the build there is no engine place,
+    /// and a bundle of the game (its record not packed, the engine's files
+    /// packed at `engine/`) searches `engine/` as a subtree's.
+    #[test]
+    fn a_tagged_engine_is_searched_in_its_checkout() {
+        const TAGGED: &str = "[project]\nschemas = [\"engine/schemas\", \"schemas\"]\n\n\
+                              [engine]\ntag = \"engine-v0.3.0\"\ngit = \"file:///remote\"\n";
+        const RECORD: &str = "tag = \"engine-v0.3.0\"\nsource = \"file:///remote\"\n\
+                              commit = \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\
+                              dir = \"cache/engines/engine-v0.3.0\"\n";
+        let with = |files: &[(&str, &str)], f: &dyn Fn()| {
+            let mut source = MemorySource::new();
+            for (path, text) in files {
+                source.insert(*path, *text);
+            }
+            vfs::scoped(Arc::new(source), f)
+        };
+        let checkout = Path::new("cache/engines/engine-v0.3.0");
+        let engine = [
+            (
+                "cache/engines/engine-v0.3.0/crates/flint-core/Cargo.toml",
+                "",
+            ),
+            ("cache/engines/engine-v0.3.0/scripts/lib/menu.rhai", ""),
+            (
+                "cache/engines/engine-v0.3.0/particles/fire.particles.toml",
+                "",
+            ),
+            ("game/scenes/a.scene.toml", ""),
+            ("game/flint.toml", TAGGED),
+        ];
+        let menu = |p: &Project| {
+            p.resolve(
+                AssetKind::Scripts,
+                "lib/menu.rhai",
+                Path::new("game/scenes"),
+            )
+        };
+
+        let mut built = vec![("game/.flint/engine.toml", RECORD)];
+        built.extend(engine);
+        with(&built, &|| {
+            let p = project("game/scenes/a.scene.toml");
+            assert_eq!(p.engine_mount().as_deref(), Some(checkout));
+            assert_eq!(menu(&p).unwrap(), checkout.join("scripts/lib/menu.rhai"));
+            assert_eq!(
+                fire(&p, "game/scenes").unwrap(),
+                checkout.join("particles").join(FIRE)
+            );
+            let dirs = p.search_dirs(AssetKind::Scripts, Path::new("game/scenes"));
+            assert_eq!(
+                dirs.last().map(PathBuf::as_path),
+                Some(&*checkout.join("scripts"))
+            );
+        });
+
+        // No build yet: no engine place, and the miss says where it looked
+        with(&engine, &|| {
+            let p = project("game/scenes/a.scene.toml");
+            assert_eq!(p.engine_mount(), None);
+            let err = menu(&p).unwrap_err();
+            assert_eq!(
+                err.tried,
+                paths(&[
+                    "game/scenes/scripts/lib/menu.rhai",
+                    "game/scripts/lib/menu.rhai"
+                ])
+            );
+        });
+
+        // A bundle: the record isn't packed, the engine's files are at engine/
+        with(
+            &[
+                ("game/flint.toml", TAGGED),
+                ("game/scenes/a.scene.toml", ""),
+                ("game/engine/scripts/lib/menu.rhai", ""),
+            ],
+            &|| {
+                let p = project("game/scenes/a.scene.toml");
+                assert_eq!(p.engine_mount(), Some(PathBuf::from("game/engine")));
+                assert_eq!(
+                    menu(&p).unwrap(),
+                    Path::new("game/engine/scripts/lib/menu.rhai")
+                );
             },
         );
     }
