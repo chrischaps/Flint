@@ -18,36 +18,86 @@ use web_time::Instant;
 /// How far back the readout looks.
 pub(crate) const WINDOW_SECS: f64 = 10.0;
 
-/// The player's work in a frame, in the order it runs. A mark ends the
-/// phase it names and starts the next.
+flint_package::frame_enum! {
+/// The player's work in a frame, in the order it runs: what F2, `--perf`,
+/// the perf report, a hitch's line and a trace's `phases` track time. A
+/// mark ends the phase it names and starts the next, so a phase holds
+/// everything since the mark before it. A phase is named for the work it
+/// holds, a [`Stage`] for the work it follows: [`STAGE_PHASES`] says which
+/// phase each stage's subsystem calls are counted in (#2260).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Phase {
-    /// Pointer lock, pads, the clock, transitions, extensions, events
-    Input,
-    /// Scripts' `on_update`, and the events and `on_init`s before it
-    Scripts,
-    /// The fixed-step physics and the camera that follows it
-    Physics,
-    /// Camera overrides, `on_draw_ui` and script commands
-    ScriptUi,
-    /// Audio triggers, animation, particles
-    AnimFx,
-    /// Procgen, the renderer's sync with the world, late audio
-    Sync,
+pub enum Phase {
+    /// The frame's start: pointer lock, the pads (or the `clock` stage in
+    /// their place), the clock's tick, scripted input, the `input` stage,
+    /// the transition, extensions' `pre_update` and the frame's events.
+    Input = "input",
+    /// The `pre_scripts` stage, then scripts' `on_update` (and the events
+    /// and `on_init`s before it).
+    Scripts = "scripts",
+    /// The `scripts` stage, the fixed physics steps (every step stage),
+    /// the `view` stage and the camera following the frame's eye.
+    Physics = "physics",
+    /// The `physics` stage, style tweens and the `tweens` stage, script
+    /// commands and camera overrides, the `post_physics` stage, then
+    /// `on_draw_ui` and what it drew.
+    ScriptUi = "script ui",
+    /// The `script_ui` stage, late models, then sound, animation, bones
+    /// and IK, and particles: the `sound`, `animate`, `pose` and
+    /// `animation` stages.
+    AnimFx = "anim/fx",
+    /// The asset makers (procgen's queue) and the `made_assets` stage, the
+    /// renderer's sync with the world (with the subsystems'
+    /// `frame_inputs`), post overrides, quality, the `sync` stage, then the
+    /// frame's input cleared.
+    Sync = "sync",
     /// The wait for the next swapchain image (`AcquireFrame::acquire`):
     /// the presentation engine's, the compositor's or the GPU's time, not
     /// the player's (#1123). A full swapchain waits here for a free image.
-    Acquire,
-    /// The renderer: draw lists, encoding and submission
-    Render,
-    /// The egui pass over the frame
-    Hud,
-    /// Handing the frame to the swapchain
-    Present,
+    Acquire = "acquire",
+    /// The renderer: draw lists, encoding (with the subsystems'
+    /// `post_encode`) and submission.
+    Render = "render",
+    /// The egui pass over the frame.
+    Hud = "hud",
+    /// Handing the frame to the swapchain.
+    Present = "present",
+}
 }
 
+/// The phase each stage's subsystem calls are counted in, in the player's
+/// frame (#2260): the phase open when [`run_stage`](super::game_core::run_stage)
+/// (or the fixed steps, or the renderer's calls) reaches it. A stage is
+/// named for the kernel work it follows and a phase for the work it holds,
+/// so most stages are counted in the phase after their name's. `pre_render`
+/// is two calls: `frame_inputs` in the renderer's sync (`sync`) and
+/// `post_encode` after the scene is encoded (`render`). A capture
+/// (`flint render`) marks no phases. `stage_phase_tests.rs` holds it to
+/// the frame.
+pub const STAGE_PHASES: [(Stage, &[Phase]); 17] = [
+    (Stage::Clock, &[Phase::Input]),
+    (Stage::Input, &[Phase::Input]),
+    (Stage::PreScripts, &[Phase::Scripts]),
+    (Stage::Scripts, &[Phase::Physics]),
+    (Stage::FixedStep, &[Phase::Physics]),
+    (Stage::View, &[Phase::Physics]),
+    (Stage::Physics, &[Phase::ScriptUi]),
+    (Stage::Tweens, &[Phase::ScriptUi]),
+    (Stage::PostPhysics, &[Phase::ScriptUi]),
+    (Stage::ScriptUi, &[Phase::AnimFx]),
+    (Stage::Sound, &[Phase::AnimFx]),
+    (Stage::Animate, &[Phase::AnimFx]),
+    (Stage::Pose, &[Phase::AnimFx]),
+    (Stage::Animation, &[Phase::AnimFx]),
+    (Stage::MadeAssets, &[Phase::Sync]),
+    (Stage::Sync, &[Phase::Sync]),
+    (Stage::PreRender, &[Phase::Sync, Phase::Render]),
+];
+
+use flint_package::Stage;
+
 impl Phase {
-    pub(crate) const ALL: [Phase; 10] = [
+    /// Every phase, in the order a frame runs them.
+    pub const ALL: [Phase; 10] = [
         Phase::Input,
         Phase::Scripts,
         Phase::Physics,
@@ -61,26 +111,20 @@ impl Phase {
     ];
     pub(crate) const COUNT: usize = Self::ALL.len();
 
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Phase::Input => "input",
-            Phase::Scripts => "scripts",
-            Phase::Physics => "physics",
-            Phase::ScriptUi => "script ui",
-            Phase::AnimFx => "anim/fx",
-            Phase::Sync => "sync",
-            Phase::Acquire => "acquire",
-            Phase::Render => "render",
-            Phase::Hud => "hud",
-            Phase::Present => "present",
-        }
-    }
-
     /// A wait on the swapchain rather than the player's own work: the
     /// acquire and the present. `Frame::player_ms` leaves them out, and a
     /// hitch they hold the excess of is `elsewhere` (#1123).
-    pub(crate) fn is_wait(self) -> bool {
+    pub fn is_wait(self) -> bool {
         matches!(self, Phase::Acquire | Phase::Present)
+    }
+
+    /// The phases `stage`'s subsystem calls are counted in
+    /// ([`STAGE_PHASES`]): one, but `pre_render`'s two.
+    pub fn of_stage(stage: Stage) -> &'static [Phase] {
+        STAGE_PHASES
+            .iter()
+            .find(|(s, _)| *s == stage)
+            .map_or(&[], |(_, phases)| phases)
     }
 }
 
@@ -254,6 +298,9 @@ impl PerfRecorder {
 
     /// The end of `phase`, now.
     pub(crate) fn mark(&mut self, phase: Phase) {
+        // The table's test hears every mark, recording or not (#2260)
+        #[cfg(test)]
+        super::stage_phase_tests::heard_mark(phase);
         if !self.recording() {
             return;
         }

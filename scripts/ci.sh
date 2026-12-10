@@ -216,6 +216,8 @@ if [ "${1:-}" = "--full" ]; then
         cargo run --locked -q -p flint-cli --bin flint -- script api --check-book
         echo "ci: flint env --check-book"
         cargo run --locked -q -p flint-cli --bin flint -- env --check-book
+        echo "ci: flint describe --check-book"
+        cargo run --locked -q -p flint-cli --bin flint -- describe --check-book
     fi
     echo "ci: scripts/docs-check.py"
     # The flint just built; python3 where it runs (Windows' may be a stub)
