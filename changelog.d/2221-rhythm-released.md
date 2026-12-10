@@ -1,0 +1,4 @@
+### Rhythm 0.1.0 is released at chrischaps/flint-rhythm, and builds on engine 0.2.0 (#2221)
+**Package.** engine
+**What changed.** The repository #2175 named now exists: [chrischaps/flint-rhythm](https://github.com/chrischaps/flint-rhythm) holds the rhythm package's history and its first tag, `rhythm-v0.1.0`, so `rhythm = { version = "^0.1", git = "https://github.com/chrischaps/flint-rhythm" }` under `[packages]` fetches and builds. Its `engine` range is `>=0.1, <0.3`, like the carried packages' since `engine-v0.2.0` (#2244): the `^0.1` it left the engine with admitted no kernel a game builds on today. Its CI builds it against the newest engine release its range admits, and against Flint's main each night.
+**What to do.** A game with a charted `music_session`: add the line above and run `flint build`. Nothing otherwise.
