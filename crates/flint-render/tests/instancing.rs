@@ -396,6 +396,127 @@ fn blockout_boxes_of_one_size_and_material_are_one_batch_and_the_frame_each_alon
     );
 }
 
+/// What a frame's renderer is set to besides the world: the selection (an
+/// entity drawn alone) and the draw-distance scale (a faded copy's band).
+#[derive(Clone, Copy)]
+struct Setup {
+    selected: Option<flint_core::EntityId>,
+    draw_distance_scale: f32,
+}
+
+impl Gpu {
+    /// A frame on `renderer` under `setup`, with whether it kept the
+    /// batches of the frame before, and the same frame from a new
+    /// renderer, which has nothing to keep.
+    fn kept_and_fresh(
+        &self,
+        renderer: &mut SceneRenderer,
+        world: &FlintWorld,
+        setup: Setup,
+    ) -> (Vec<u8>, bool, Vec<u8>) {
+        let set = |r: &mut SceneRenderer| {
+            r.set_selected_entity(setup.selected);
+            r.set_lod_settings(flint_render::LodSettings {
+                draw_distance_scale: setup.draw_distance_scale,
+                ..r.lod_settings()
+            });
+        };
+        set(renderer);
+        let frame = self.frame(renderer, world, false);
+        let kept = renderer.collect_stats().instanced_kept;
+        let mut fresh = self.renderer();
+        set(&mut fresh);
+        let first = self.frame(&mut fresh, world, false);
+        assert!(!fresh.collect_stats().instanced_kept);
+        (frame, kept, first)
+    }
+}
+
+/// #1967: a frame whose batchable items are the last frame's, each where it
+/// was, keeps the batches and reads only the copies' matrices; one where an
+/// item came, went, changed its material, was drawn alone or took another
+/// band groups again. Every frame is a new renderer's first, byte for byte.
+#[test]
+fn the_batches_are_kept_while_no_copy_joins_or_leaves_and_every_frame_is_a_fresh_ones() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    let mut world = grove();
+    // Two copies that dither away from 12 m (a batch of their own)
+    for (n, x) in [(0, 2.0), (1, 3.0)] {
+        spawn(
+            &mut world,
+            &format!("faded_{n}"),
+            &post_at(x, 3.5, 0.0, "[lod]\ndraw_distance = 30.0\nfade = 18.0"),
+        );
+    }
+    let mut setup = Setup {
+        selected: None,
+        draw_distance_scale: 1.0,
+    };
+    let mut step = |world: &FlintWorld, setup: Setup, keeps: bool, what: &str| {
+        let (frame, kept, fresh) = gpu.kept_and_fresh(&mut renderer, world, setup);
+        assert_eq!(kept, keeps, "{what}: kept the batches");
+        assert_eq!(
+            differing(&frame, &fresh),
+            0,
+            "{what}: the frame is a new renderer's"
+        );
+        frame
+    };
+
+    let first = step(&world, setup, false, "the first frame");
+    let lit = first.chunks(4).filter(|p| p[..3] != first[..3]).count();
+    assert!(lit > 500, "the grove is in the picture ({lit} pixels)");
+    let still = step(&world, setup, true, "a still frame");
+    assert_eq!(differing(&first, &still), 0);
+
+    // A copy that moves keeps its place in its batch, and is drawn where
+    // it went
+    let mover = world.get_id("post_2_2").unwrap();
+    world
+        .set_component(
+            mover,
+            "transform",
+            toml::from_str("position = [0.75, 0, 5.0]\nrotation = [0, 40, 0]").unwrap(),
+        )
+        .unwrap();
+    let moved = step(&world, setup, true, "a copy moved");
+    assert!(differing(&still, &moved) > 0, "the frame shows the move");
+
+    // One gone, then one new: each groups again, and the frame after keeps
+    let gone = world.get_id("post_0_0").unwrap();
+    world.despawn(gone).unwrap();
+    step(&world, setup, false, "a copy despawned");
+    step(&world, setup, true, "the frame after a despawn");
+    spawn(&mut world, "newcomer", &post_at(3.5, 0.5, 30.0, ""));
+    step(&world, setup, false, "a copy spawned");
+    step(&world, setup, true, "the frame after a spawn");
+
+    // A copy painted another colour has another material: its own draw
+    let painted = world.get_id("post_4_4").unwrap();
+    world
+        .set_component(
+            painted,
+            "material",
+            toml::from_str("color = [0.9, 0.2, 0.2, 1.0]").unwrap(),
+        )
+        .unwrap();
+    step(&world, setup, false, "a copy's material changed");
+    step(&world, setup, true, "the frame after it");
+
+    // Selected, a copy draws alone; let go, it joins again
+    setup.selected = world.get_id("post_1_3");
+    step(&world, setup, false, "a copy selected");
+    step(&world, setup, true, "still selected");
+    setup.selected = None;
+    step(&world, setup, false, "the selection let go");
+
+    // Another draw-distance scale writes the faded copies' bands again
+    setup.draw_distance_scale = 0.8;
+    step(&world, setup, false, "another draw-distance scale");
+    step(&world, setup, true, "the same scale again");
+}
+
 #[test]
 fn a_described_frame_names_the_batched_pipeline() {
     let gpu = gpu_or_skip!();

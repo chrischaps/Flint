@@ -37,6 +37,12 @@
 //! doubling and their bind groups are made again only then, so a still
 //! scene allocates nothing a frame.
 //!
+//! A frame whose batchable items are the last grouping's (each where it
+//! was, under the same key, none come or gone) keeps its batches (#1967):
+//! one walk of the list gives each member its old place and reads its
+//! matrices again, with no sort. That was 3.6-5.2 ms a frame of a still
+//! 5,000-tree forest's extraction; a copy that moved keeps its place too.
+//!
 //! Off for a frame a replay steps (its controls hide entities, limit draws
 //! and time them one by one), and for a pass whose instanced pipelines
 //! aren't built: then every member draws as itself, as before.
@@ -212,9 +218,42 @@ pub(super) struct Instancing {
     pub scene_drawn: (u32, u32),
     /// Batch draws and copies the shadow views drew, for the stats.
     pub shadow_drawn: (u32, u32),
-    /// Scratch: each item's key, then each run's start, end and first item.
+    /// Whether the last `group` kept the batches of the one before
+    /// (#1967): the stats' and the tests' answer.
+    pub kept: bool,
+    /// What the last grouping was made from, in list order: each item
+    /// that could join a batch (its key and index in the opaque static
+    /// layer) and the place it was given. A frame whose items answer the
+    /// same, item for item, has the same batches.
+    listed: Vec<Listed>,
+    /// The draw-distance scale the last grouping wrote the bands at.
+    listed_scale: f32,
+    /// Scratch: each listed item's key and its place in `listed`, then
+    /// each run's start, end and first item.
     keyed: Vec<(Key, u32)>,
     runs: Vec<(u32, u32, u32)>,
+}
+
+/// One item the last grouping could batch: its key, its index in the
+/// opaque static layer and, when it joined one, its batch and slot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Listed {
+    key: Key,
+    item: u32,
+    member: Option<Member>,
+}
+
+/// A copy's matrices as the instance array holds them: its draw's, with a
+/// faded copy's band (#1892) times `draw_scale` in the last column.
+fn instance_of(d: &super::DrawCall, draw_scale: f32) -> InstanceGpu {
+    let mut model_inv_transpose = d.model_inv_transpose;
+    if let Some([from, to]) = d.fade {
+        model_inv_transpose[3] = [from * draw_scale, to * draw_scale, 0.0, 1.0];
+    }
+    InstanceGpu {
+        model: d.model,
+        model_inv_transpose,
+    }
 }
 
 impl Instancing {
@@ -232,15 +271,26 @@ impl Instancing {
         draw_scale: f32,
     ) {
         flint_core::scope!("instancing::group");
+        self.kept = self.keep_batches(draws, &alone, draw_scale);
+        if self.kept {
+            return;
+        }
         let items = draws.layer_mut(Layer::OpaqueStatic);
         self.keyed.clear();
+        self.listed.clear();
+        self.listed_scale = draw_scale;
         for (i, item) in items.iter_mut().enumerate() {
             item.instance = None;
             if item.entity.is_some_and(&alone) {
                 continue;
             }
             if let Some(key) = key_of(item) {
-                self.keyed.push((key, i as u32));
+                self.keyed.push((key, self.listed.len() as u32));
+                self.listed.push(Listed {
+                    key,
+                    item: i as u32,
+                    member: None,
+                });
             }
         }
         // Equal keys side by side, each run in list order
@@ -255,8 +305,8 @@ impl Instancing {
                     .take_while(|(k, _)| *k == key)
                     .count();
             if end - start >= MIN_BATCH || key.faded {
-                self.runs
-                    .push((start as u32, end as u32, self.keyed[start].1));
+                let first = self.listed[self.keyed[start].1 as usize].item;
+                self.runs.push((start as u32, end as u32, first));
             }
             start = end;
         }
@@ -284,26 +334,72 @@ impl Instancing {
                 lead: None,
                 scene: 0..0,
             });
-            for &(_, i) in &self.keyed[start as usize..end as usize] {
+            for &(_, n) in &self.keyed[start as usize..end as usize] {
+                let listed = &mut self.listed[n as usize];
+                let i = listed.item;
                 let item = &mut items[i as usize];
                 let Draw::Static(d) = &item.draw else {
                     continue;
                 };
-                item.instance = Some(Member {
+                let member = Member {
                     batch: batch as u32,
                     slot: self.members.len() as u32,
-                });
+                };
+                item.instance = Some(member);
+                listed.member = Some(member);
                 self.members.push(i);
-                let mut model_inv_transpose = d.model_inv_transpose;
-                if let Some([from, to]) = d.fade {
-                    model_inv_transpose[3] = [from * draw_scale, to * draw_scale, 0.0, 1.0];
-                }
-                self.transforms.push(InstanceGpu {
-                    model: d.model,
-                    model_inv_transpose,
-                });
+                self.transforms.push(instance_of(d, draw_scale));
             }
         }
+    }
+
+    /// Give this frame's items the batches of the last grouping, when they
+    /// would come out the same (#1967): every item that could join a batch
+    /// is where the last one was, under the same key, and no other came or
+    /// went, at the same draw-distance scale. Then each member takes its
+    /// old place and only the matrices are read again (a copy may have
+    /// moved), in one walk of the list: a still forest groups nothing, and
+    /// a forest whose trees move only reads where they went. False, having
+    /// marked some items and written some slots, when anything differs:
+    /// the full grouping after it writes every one.
+    ///
+    /// A key's buffers and bind group are compared by address. A batch
+    /// holds its first member's, so the objects a batch's key names are
+    /// alive, and an item with that key now holds those same objects: its
+    /// copy draws through the batch as it would alone. An address an item
+    /// left that a new object took can only match a key no batch holds,
+    /// and such an item draws as itself either way.
+    fn keep_batches(
+        &mut self,
+        draws: &mut DrawList,
+        alone: &impl Fn(flint_core::EntityId) -> bool,
+        draw_scale: f32,
+    ) -> bool {
+        if self.listed.is_empty() || draw_scale != self.listed_scale {
+            return false;
+        }
+        let items = draws.layer_mut(Layer::OpaqueStatic);
+        let mut listed = self.listed.iter();
+        for (i, item) in items.iter_mut().enumerate() {
+            item.instance = None;
+            if item.entity.is_some_and(alone) {
+                continue;
+            }
+            let Some(key) = key_of(item) else {
+                continue;
+            };
+            let Some(was) = listed.next() else {
+                return false;
+            };
+            if was.key != key || was.item != i as u32 {
+                return false;
+            }
+            if let (Some(member), Draw::Static(d)) = (was.member, &item.draw) {
+                item.instance = Some(member);
+                self.transforms[member.slot as usize] = instance_of(d, draw_scale);
+            }
+        }
+        listed.next().is_none()
     }
 
     /// Whether the frame has a batch.
