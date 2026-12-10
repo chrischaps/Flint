@@ -242,6 +242,35 @@ pub(super) fn newest_stable(releases: &[Release]) -> Option<&Release> {
         .max_by(|a, b| a.version.cmp(&b.version))
 }
 
+/// Whether `range`, which doesn't admit `api`, lies below it (#2246): a
+/// release for an older kernel than the game's, which no engine move
+/// should be offered for (it would be a downgrade). A range lies above
+/// `api` when one of its comparators fails it for being too low; else
+/// below. What doesn't parse reads as above, the engine move's case.
+pub(super) fn needs_older(range: &str, api: &str) -> bool {
+    use semver::{Op, Version, VersionReq};
+    let (Ok(req), Ok(api)) = (VersionReq::parse(range), Version::parse(api)) else {
+        return false;
+    };
+    if req.comparators.is_empty() || req.matches(&api) {
+        return false;
+    }
+    !req.comparators.iter().any(|c| {
+        let floor = Version {
+            major: c.major,
+            minor: c.minor.unwrap_or(0),
+            patch: c.patch.unwrap_or(0),
+            pre: c.pre.clone(),
+            build: Default::default(),
+        };
+        !c.matches(&api)
+            && match c.op {
+                Op::Less | Op::LessEq => false,
+                _ => api <= floor,
+            }
+    })
+}
+
 /// `0.3` of `engine-v0.3.1`, `1` of `engine-v1.2.0`: the caret a tag's
 /// release is reached by.
 fn admits_version(tag: &str) -> String {
@@ -273,7 +302,7 @@ pub(super) fn engine_move(
         return (
             None,
             format!(
-                "and {engine_source} has no `engine-v*` release tag that {} admits yet",
+                "{engine_source} has no `engine-v*` release tag that {} admits yet",
                 r.engine
             ),
         );
@@ -292,4 +321,29 @@ pub(super) fn engine_move(
         format!("move the engine at {at} to {tag} (it is no subtree of this game)")
     };
     (Some(tag), words)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::needs_older;
+
+    #[test]
+    fn a_range_below_the_kernel_needs_an_older_one() {
+        // terrain-v0.2.0's `^0.1` on a 0.2.0 kernel (#2246)
+        assert!(needs_older("^0.1", "0.2.0"));
+        assert!(needs_older("<0.2.0", "0.2.0"));
+        assert!(needs_older(">=0.1, <0.2", "0.2.0"));
+        assert!(needs_older("~1.3", "1.4.0"));
+        assert!(needs_older("=0.1.5", "0.2.0"));
+        // Above it: an engine move takes it
+        assert!(!needs_older("^9.0", "0.2.0"));
+        assert!(!needs_older("^0.3", "0.2.0"));
+        assert!(!needs_older(">0.2.0", "0.2.0"));
+        assert!(!needs_older(">=0.1, >=0.3", "0.2.0"));
+        assert!(!needs_older("0.3.*", "0.2.0"));
+        // Admitted, any version, or unreadable: never older
+        assert!(!needs_older("^0.2", "0.2.0"));
+        assert!(!needs_older("*", "0.2.0"));
+        assert!(!needs_older("not a range", "0.2.0"));
+    }
 }

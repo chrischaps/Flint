@@ -121,15 +121,19 @@ impl AudioTrigger {
     /// Scan the world for entities with `audio_trigger` components. A
     /// trigger's `bus` is one of `buses`; any other name is reported once
     /// and plays on sfx, as an `audio_source`'s does.
+    ///
+    /// Runs every frame, so it walks the world's component index, not the
+    /// world (#1968): a scene without triggers costs a map lookup, and one
+    /// with them a look at each trigger it already has.
     pub fn load_rules(&mut self, world: &FlintWorld, buses: &Buses) {
-        for entity in world.all_entities() {
-            if self.entity_rules.contains_key(&entity.id) {
+        for &id in world.entities_with_component(comp::AUDIO_TRIGGER) {
+            if self.entity_rules.contains_key(&id) {
                 continue;
             }
 
             // The typed view (ADR 0115): a sound named with anything but a
             // string is reported once, and that rule is off
-            let trigger = world.view(entity.id, comp::AUDIO_TRIGGER);
+            let trigger = world.view(id, comp::AUDIO_TRIGGER);
             if !trigger.exists() {
                 continue;
             }
@@ -206,12 +210,12 @@ impl AudioTrigger {
                     max_same,
                     group: sound("group"),
                 },
-                seed: name_seed(&entity.name),
+                seed: name_seed(world.get_name(id).unwrap_or_default()),
                 plays: 0,
                 last: f64::NEG_INFINITY,
             };
 
-            self.entity_rules.insert(entity.id, rules);
+            self.entity_rules.insert(id, rules);
         }
     }
 

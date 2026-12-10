@@ -21,7 +21,9 @@
 //! `--build` runs it. A release that needs a newer kernel is refused,
 //! naming the engine pull (Flint never runs git on a game's repository).
 
-use super::game::{engine_move, newest, newest_any, range_on, split_spec, Game, Release, Releases};
+use super::game::{
+    engine_move, needs_older, newest, newest_any, range_on, split_spec, Game, Release, Releases,
+};
 use super::{project_packages, shown};
 use crate::commands::build::{self, sources};
 use crate::output::{self, Answer};
@@ -558,8 +560,22 @@ fn pick_or_refuse(
         return Ok(r.clone());
     }
     if let Some(r) = newest_any(all, req) {
+        // A release for an older kernel: never an engine move, a downgrade
+        // nobody wants, but the newest release this engine takes (#2246)
+        if needs_older(&r.engine, &game.api) {
+            let fits = match newest(all, "*", &game.api) {
+                Some(n) => format!("the newest release for this engine is {}", n.version),
+                None => format!("{url} has no release of {name} for this engine yet"),
+            };
+            bail!(
+                "refused: {name} {} needs engine {} (older than this game's {}); {fits}",
+                r.version,
+                r.engine,
+                game.api
+            );
+        }
         let engine_source = game.engine_source()?;
-        let (_, words) = engine_move(game, releases, &engine_source, r);
+        let (tag, words) = engine_move(game, releases, &engine_source, r);
         bail!(
             "refused: {name} {} needs engine {}, and this game's engine is {}{}. {}",
             r.version,
@@ -570,10 +586,11 @@ fn pick_or_refuse(
             } else {
                 ""
             },
-            if game.subtree {
-                format!("Pull it: {words}")
-            } else {
-                format!("To take it: {words}")
+            match (&tag, game.subtree) {
+                // No engine release admits it yet: the reason, said alone
+                (None, _) => words,
+                (Some(_), true) => format!("Pull it: {words}"),
+                (Some(_), false) => format!("To take it: {words}"),
             }
         );
     }
@@ -876,9 +893,9 @@ pub(super) fn update(args: UpdateArgs) -> Result<()> {
         bring(&game, &mut edit, &mut releases, &t.requires, &by)?;
     }
     // A newer one that needs another kernel, said apart
-    if let Some(n) = super::game::newest_stable(&all)
-        .filter(|n| n.version > t.version && !admits(&n.engine, &game.api))
-    {
+    if let Some(n) = super::game::newest_stable(&all).filter(|n| {
+        n.version > t.version && !admits(&n.engine, &game.api) && !needs_older(&n.engine, &game.api)
+    }) {
         let engine_source = game.engine_source()?;
         let (_, words) = engine_move(&game, &mut releases, &engine_source, n);
         edit.said.push(format!(

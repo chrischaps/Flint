@@ -110,13 +110,66 @@ fn set(world: &mut FlintWorld, id: EntityId, component: &str, field: &str, value
 // ----------------------------------------------------------------------
 
 #[test]
-fn the_forest_holds_its_trunks_pairs_with_the_ground_back_from_rapier() {
+fn the_forest_and_its_ground_stand_outside_rapiers_broad_phase() {
     let (mut world, mut sys, _) = forest(400, 0);
     steps(&mut sys, &mut world, 2);
     let pw = &sys.physics_world;
     assert_eq!(pw.narrow_phase.contact_pairs().count(), 0);
-    // Each trunk overlaps the ground's box; a few overlap a neighbour
-    assert!(pw.broad_phase.held() >= 400, "{}", pw.broad_phase.held());
+    // Every trunk and the ground are fixed: none is in the multi-SAP, and
+    // two fixed colliders are never paired, so nothing is held either
+    // (#1962; before, each trunk's pair with the ground was held)
+    assert_eq!(pw.broad_phase.outside(), 401);
+    assert_eq!(pw.broad_phase.held(), 0);
+}
+
+#[test]
+fn a_ball_among_the_trunks_meets_the_ground_and_a_trunk_outside() {
+    let (mut world, mut sys, balls) = forest(400, 1);
+    // A trunk in the ball's way, rolled into: x 20, z 30, as `forest` drops
+    // ball0
+    let trunk = world.get_id("terrain__pine_0").unwrap();
+    set(
+        &mut world,
+        trunk,
+        "transform",
+        "position",
+        &format!("[21, {}, 30]", ground(21.0, 30.0)),
+    );
+    sys.remove_entity(trunk);
+    steps(&mut sys, &mut world, 1);
+    let pw = &sys.physics_world;
+    // The ground and the moved trunk stand outside, the ball inside
+    assert_eq!(pw.broad_phase.outside(), 401);
+    let ball = sys.body_of(balls[0]).unwrap();
+    let kick = pw.rigid_body_set[ball].colliders()[0];
+    let set_v = |sys: &mut PhysicsSystem| {
+        let body = &mut sys.physics_world.rigid_body_set[ball];
+        body.set_linvel(vector![4.0, 0.0, 0.0], true);
+    };
+    steps(&mut sys, &mut world, 40);
+    set_v(&mut sys);
+    let mut touched = Vec::new();
+    for _ in 0..60 {
+        steps(&mut sys, &mut world, 1);
+        let pw = &sys.physics_world;
+        for pair in pw.narrow_phase.contact_pairs_with(kick) {
+            if pair.has_any_active_contact {
+                let other = if pair.collider1 == kick {
+                    pair.collider2
+                } else {
+                    pair.collider1
+                };
+                touched.push(sys.entity_of_collider(other));
+            }
+        }
+    }
+    let ground = world.get_id("terrain");
+    let trunk = world.get_id("terrain__pine_0");
+    assert!(touched.contains(&ground), "{touched:?}");
+    assert!(touched.contains(&trunk), "{touched:?}");
+    // It was stopped by the trunk, never passing through it
+    let x = pose(&sys, balls[0]).translation.x;
+    assert!(x < 21.0, "x {x}");
 }
 
 #[test]
@@ -135,6 +188,59 @@ fn a_trunk_made_dynamic_stands_on_the_ground_it_was_held_from() {
         "before {before:?}, after {after:?}"
     );
     assert!(sys.physics_world.narrow_phase.contact_pairs().count() > 0);
+}
+
+#[test]
+fn a_ball_rolled_away_from_a_trunk_made_kinematic_leaves_no_pair() {
+    let (mut world, mut sys, balls) = forest(100, 1);
+    let trunk = world.get_id("terrain__pine_0").unwrap();
+    set(
+        &mut world,
+        trunk,
+        "transform",
+        "position",
+        &format!("[21, {}, 30]", ground(21.0, 30.0)),
+    );
+    sys.remove_entity(trunk);
+    steps(&mut sys, &mut world, 40);
+    let ball = sys.body_of(balls[0]).unwrap();
+    let push = |sys: &mut PhysicsSystem, x: f32| {
+        sys.physics_world.rigid_body_set[ball].set_linvel(vector![x, 0.0, 0.0], true);
+    };
+    let collider = |sys: &PhysicsSystem, body: RigidBodyHandle| {
+        sys.physics_world.rigid_body_set[body].colliders()[0]
+    };
+    let pair = |sys: &PhysicsSystem| {
+        let (a, b) = (
+            collider(sys, ball),
+            collider(sys, sys.body_of(trunk).unwrap()),
+        );
+        sys.physics_world
+            .narrow_phase
+            .contact_pair(a, b)
+            .map(|p| p.has_any_active_contact)
+    };
+    // Pressed against the trunk
+    for _ in 0..30 {
+        push(&mut sys, 3.0);
+        steps(&mut sys, &mut world, 1);
+    }
+    assert_eq!(pair(&sys), Some(true));
+    // The trunk made kinematic through Rapier, as a package's `rapier_mut`
+    // could, and never moved: it goes inside the multi-SAP, which follows
+    // its pair with the ball from there
+    let body = sys.body_of(trunk).unwrap();
+    sys.physics_world.rigid_body_set[body]
+        .set_body_type(RigidBodyType::KinematicPositionBased, true);
+    steps(&mut sys, &mut world, 1);
+    assert_eq!(sys.physics_world.broad_phase.outside(), 100);
+    for _ in 0..40 {
+        push(&mut sys, -6.0);
+        steps(&mut sys, &mut world, 1);
+    }
+    // Rolled metres off: the inner phase followed the pair and dropped it
+    assert!(pose(&sys, balls[0]).translation.x < 17.0);
+    assert_eq!(pair(&sys), None);
 }
 
 #[test]

@@ -578,6 +578,88 @@ fn story_1_a_new_2d_game_takes_the_newest_sprite() {
     );
 }
 
+/// #2246: a release that needs an *older* kernel than the game's is refused
+/// naming the newest release this engine takes, never an engine move (a
+/// downgrade); one that needs a newer kernel no `engine-v*` tag admits yet
+/// is refused in a sentence of its own, not "To take it: and ...". Neither
+/// refusal edits flint.toml, and `outdated` offers no move for either.
+#[test]
+fn a_release_for_an_older_or_untagged_kernel_is_refused_in_words() {
+    let dir = scratch("older_kernel");
+    let source = dir.join("remote");
+    let url = remote(&source);
+    let toy = toy_folder(&dir);
+    let api = api();
+    // Below this kernel whatever its number
+    let older = format!("<{api}");
+    let fits = engine_range();
+    for (version, engine) in [
+        ("0.1.0", older.as_str()),
+        ("0.2.0", fits.as_str()),
+        ("0.3.0", "^9.0"),
+    ] {
+        release(
+            &source,
+            &toy,
+            &Rel {
+                name: "toy",
+                version,
+                engine,
+                requires: &[],
+                recommends: &[],
+                notes: "- a toy",
+            },
+        );
+    }
+    let cache = dir.join("cache");
+    let src = Some(url.as_str());
+    let game = init(&dir, "blank");
+    let file = game.join("flint.toml");
+    let held = read(&file);
+
+    let (o, refused) = doc(&game, &cache, src, &["package", "add", "toy@=0.1.0"]);
+    assert!(!o.status.success());
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message,
+        format!(
+            "refused: toy 0.1.0 needs engine {older} (older than this game's {api}); the newest \
+             release for this engine is 0.2.0"
+        ),
+    );
+    assert_eq!(read(&file), held, "a refusal edits nothing");
+
+    // The source has no `engine-v9` tag
+    let (o, refused) = doc(&game, &cache, src, &["package", "add", "toy@^0.3"]);
+    assert!(!o.status.success());
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("toy 0.3.0 needs engine ^9.0"), "{message}");
+    assert!(
+        message.ends_with(&format!(
+            ". {url} has no `engine-v*` release tag that ^9.0 admits yet"
+        )),
+        "{message}"
+    );
+    assert!(!message.contains(": and "), "{message}");
+    assert_eq!(read(&file), held, "a refusal edits nothing");
+
+    // Taken at 0.2.0: the newer one is named, with no engine tag to move to,
+    // and the older one never
+    set_packages(
+        &game,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}"),
+    );
+    ok(&game, &cache, src, &["build", "--dry-run"]);
+    assert_eq!(
+        lock(&game)["packages"]["toy"]["version"].as_str(),
+        Some("0.2.0")
+    );
+    let outdated = ok(&game, &cache, src, &["package", "outdated"]);
+    let toy_row = row(&outdated, "toy");
+    assert_eq!(toy_row["newer"]["version"], "0.3.0", "{toy_row:#}");
+    assert!(toy_row["newer"]["engine_tag"].is_null(), "{toy_row:#}");
+}
+
 /// The game's `engine/` as a link to this engine checkout: a subtree, as
 /// `flint build` finds one, without copying the engine.
 fn link_engine(game: &Path) -> PathBuf {
