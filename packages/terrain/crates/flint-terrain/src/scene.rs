@@ -163,7 +163,7 @@ pub fn read_ground(
         }
         // What grows on it, as the bind spawns it (#1825): its trunks stand
         // in a playtest as in a window
-        scatter(world, entity, &name, &made, scene_dir);
+        scatter(world, entity, &name, &made, project, scene_dir);
         let pos = position_of(world, entity, &made);
         let terrain = Terrain::generate_tile(
             &made.heightmap,
@@ -191,15 +191,28 @@ pub fn read_ground(
 /// folder and the scene's, `scene_dir` (#1880). A tile of a range spawns
 /// what the range's rules place on its own area (#1888). Returns what it
 /// placed and spawned, which [`impostors`] draws the far trees of.
+///
+/// The rules test the maps the terrain is drawn with (SkiMountain#10): a
+/// `splat_map` the component names is read here, found from `scene_dir` as
+/// the renderer finds it, when a rule keeps to a layer.
 pub fn scatter(
     world: &mut FlintWorld,
     entity: EntityId,
     name: &str,
     made: &MadeTerrain,
+    project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
 ) -> Option<crate::scatter::ScatterReport> {
+    let drawn = crate::scatter::drawn_splat(made, project, scene_dir, name);
     let (Some(report), Some(recipe)) = (
-        crate::scatter::scatter_made(world, entity, name, made, scene_dir),
+        crate::scatter::scatter_made(
+            world,
+            entity,
+            name,
+            made,
+            scene_dir,
+            drawn.as_ref().map(Option::as_ref),
+        ),
         &made.recipe,
     ) else {
         return None;
@@ -576,7 +589,14 @@ pub fn bind_terrain(
         // What grows on it (#1825): spawned before the host loads the
         // scene's models, so they draw, and before physics builds, so they
         // stand; and past a distance, drawn as cards (#1892)
-        let report = scatter(world, entity, &name, &made, &scope.scene_dir);
+        let report = scatter(
+            world,
+            entity,
+            &name,
+            &made,
+            &scope.project,
+            &scope.scene_dir,
+        );
         impostors(
             renderer,
             device,

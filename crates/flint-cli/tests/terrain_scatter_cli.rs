@@ -5,7 +5,7 @@
 //! game with the pine beside it.
 
 use flint_core::components as comp;
-use flint_terrain::scatter::{place, Placement};
+use flint_terrain::scatter::{place, Placement, Tested};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -66,7 +66,7 @@ fn placements(dir: &Path) -> Vec<Placement> {
     let recipe = made.recipe.as_ref().unwrap();
     place(
         &recipe.source.spec,
-        &recipe.maps,
+        &Tested::bake(&recipe.maps),
         &made.heightmap,
         &made.config,
         recipe.seed,
@@ -449,7 +449,7 @@ fn spawned_models(dir: &Path, spec: &str) -> Vec<(String, Option<PathBuf>)> {
     )
     .expect("the recipe is found from the scene");
     let report =
-        flint_terrain::scatter::scatter_made(&mut world, id, "mountain", &made, &scene_dir)
+        flint_terrain::scatter::scatter_made(&mut world, id, "mountain", &made, &scene_dir, None)
             .expect("the recipe has a rule");
     report
         .spawned
@@ -577,4 +577,172 @@ fn a_recipe_in_another_folder_draws_the_trees_its_own_paths_name() {
         .and_then(|s| s["count"].as_u64())
         .unwrap_or(0);
     assert!(models > 0, "no model loaded: {:#}", report["load"]);
+}
+
+/// SkiMountain's test slope at a small size (#1985, SkiMountain#10): a
+/// recipe whose own bake is flat and all layer 0, and whose one
+/// `[[scatter]]` rule keeps to layer 3 (the forest strips) and to slopes
+/// over 0.3 rise over run. The scene's terrain names a `heightmap` (flat
+/// for the first 32 m, then a pitch at 0.5) and a `splat_map` (two forest
+/// strips down the fall line, lanes between) in the bake's place.
+const SLOPE_RECIPE: &str = r#"[meta]
+name = "test_slope"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 3
+
+[geometry]
+width = 96.0
+depth = 96.0
+height_scale = 40.0
+resolution = 65
+chunk_resolution = 16
+
+[[scatter]]
+name = "forest_pines"
+model = "pine"
+density = 0.3
+spacing = 2.5
+layer = 3
+layer_min = 0.9
+slope_min = 0.3
+collider = false
+"#;
+
+/// Each pine the rule planted, judged by the ground the skis read
+/// (`terrain_surface`, `terrain_slope`), not by the scatter's own sums: a
+/// pine off the forest layer, on ground under 12 degrees (the rule's 0.3 is
+/// 16.7; the drawn normals blend across the break of slope) or on the flat
+/// start is `bad`. World x of the strips: the terrain's corner is at -48.
+const SLOPE_FOREST: &str = r#"
+fn on_update() {
+    let slope = get_entity("slope");
+    let pines = 0;
+    let west = 0;
+    let east = 0;
+    let bad = 0;
+    let first_bad = "";
+    for k in get_children(slope) {
+        let n = entity_name(k);
+        if !n.contains("__forest_pines_") { continue; }
+        pines += 1;
+        let p = get_world_position(k);
+        let forest = terrain_surface(p.x, p.z).weights[3];
+        let deg = terrain_slope(p.x, p.z);
+        if p.x >= -32.0 && p.x < -16.0 { west += 1; }
+        if p.x >= 16.0 && p.x < 32.0 { east += 1; }
+        if forest < 0.85 || deg < 12.0 || p.z < -17.0 {
+            bad += 1;
+            if first_bad == "" {
+                first_bad = `${n} at (${p.x}, ${p.z}): forest ${forest}, ${deg} degrees`;
+            }
+        }
+    }
+    test_log("pines", pines);
+    test_log("west", west);
+    test_log("east", east);
+    test_log("bad", bad);
+    test_log("first_bad", first_bad);
+    test_pass();
+}
+"#;
+
+/// The slope's game: the recipe, the pine, the maps and the check.
+fn slope_game(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("terrain_scatter_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::fs::create_dir_all(dir.join("playtests")).unwrap();
+    std::fs::copy(
+        repo().join("tests/fixtures/scenes/models/pine.glb"),
+        dir.join("models/pine.glb"),
+    )
+    .unwrap();
+    std::fs::write(dir.join("test_slope.terrain.toml"), SLOPE_RECIPE).unwrap();
+    std::fs::write(dir.join("playtests/forest.rhai"), SLOPE_FOREST).unwrap();
+    // A sample a metre: flat to z = 32 m, then 0.5 m a metre (of 40)
+    let heights = image::ImageBuffer::from_fn(97, 97, |_, z| {
+        let h = (z as f32 - 32.0).max(0.0) * 0.5 / 40.0;
+        image::Luma([(h * 65535.0).round() as u16])
+    });
+    heights.save(dir.join("slope.png")).unwrap();
+    // A texel a metre: forest (layer 3, alpha) at x 16..32 and 64..80 m,
+    // the lanes layer 0
+    let splat = image::ImageBuffer::from_fn(96, 96, |x, _| {
+        if (16..32).contains(&x) || (64..80).contains(&x) {
+            image::Rgba([0u8, 0, 0, 255])
+        } else {
+            image::Rgba([255u8, 0, 0, 0])
+        }
+    });
+    splat.save(dir.join("lanes.png")).unwrap();
+    dir
+}
+
+/// A playtest of the slope's scene, its terrain naming `maps` (TOML lines
+/// after `spec`); the check's log.
+fn slope_run(dir: &Path, maps: &str) -> Value {
+    let scene = format!(
+        "[scene]\nname = \"Test Slope\"\n\n\
+         [entities.slope]\narchetype = \"terrain\"\n\
+         [entities.slope.transform]\nposition = [-48.0, 0.0, -48.0]\n\
+         [entities.slope.terrain]\nspec = \"test_slope.terrain.toml\"\n{maps}"
+    );
+    std::fs::write(dir.join("game.scene.toml"), scene).unwrap();
+    let schemas = repo().join("schemas").to_string_lossy().into_owned();
+    let out = Command::new(FLINT)
+        .current_dir(dir)
+        .args([
+            "--json",
+            "playtest",
+            "game.scene.toml",
+            "--test-script",
+            "playtests/forest.rhai",
+            "--schemas",
+            &schemas,
+            "--exit-after",
+            "1",
+        ])
+        .output()
+        .expect("run flint");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let d: Value = serde_json::from_str(&stdout).unwrap_or_else(|e| {
+        panic!(
+            "one JSON document ({e}):\n{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        )
+    });
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    d["log"].clone()
+}
+
+/// A terrain that names its own painted maps gets the forest its maps ask
+/// for (#1985, from SkiMountain#10, whose `playtests/test_slope_forest.rhai`
+/// this is): the recipe's rule planted on the scene's `heightmap` and
+/// `splat_map`, every pine on the forest layer and the pitch, in both
+/// strips. The same recipe with no maps of its own tests its flat, all
+/// layer 0 bake, as every recipe alone always has, and plants nothing.
+#[test]
+fn a_terrain_that_paints_its_own_maps_gets_the_forest_they_ask_for() {
+    let dir = slope_game("drawn_maps");
+
+    let log = slope_run(
+        &dir,
+        "heightmap = \"slope.png\"\nsplat_map = \"lanes.png\"\n",
+    );
+    let pines = log["pines"].as_u64().unwrap();
+    assert!(pines > 40, "{log:#}");
+    assert_eq!(log["bad"], 0, "{log:#}");
+    let (west, east) = (log["west"].as_u64().unwrap(), log["east"].as_u64().unwrap());
+    assert!(west > 10 && east > 10, "{log:#}");
+    assert_eq!(west + east, pines, "every pine in a strip: {log:#}");
+
+    // The recipe alone: its bake is flat and all layer 0
+    let alone = slope_run(&dir, "");
+    assert_eq!(alone["pines"], 0, "{alone:#}");
 }

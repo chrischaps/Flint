@@ -443,7 +443,7 @@ mod tests {
         let mut spawned = Vec::new();
         for (i, (id, m)) in ids.iter().zip(&made).take(4).enumerate() {
             let name = format!("t{i}");
-            let ids = crate::scatter::scatter_made(&mut world, *id, &name, m, &dir)
+            let ids = crate::scatter::scatter_made(&mut world, *id, &name, m, &dir, None)
                 .expect("the rule places")
                 .spawned
                 .ids;
@@ -470,7 +470,7 @@ mod tests {
         }
         let whole = crate::scatter::place(
             &made[4].recipe.as_ref().unwrap().source.spec,
-            &made[4].recipe.as_ref().unwrap().maps,
+            &crate::scatter::Tested::bake(&made[4].recipe.as_ref().unwrap().maps),
             &made[4].heightmap,
             &made[4].config,
             made[4].recipe.as_ref().unwrap().seed,
@@ -500,7 +500,7 @@ mod tests {
         let all = crate::scatter::range_placed(&made[0]).expect("a range with a rule");
         let mut total = 0;
         for m in &made {
-            let own = crate::scatter::placed(m).unwrap();
+            let own = crate::scatter::placed(m, None).unwrap();
             let share = crate::scatter::share_of(&all, m);
             assert_eq!(share.placements, own.placements);
             total += own.placements.len();
@@ -615,7 +615,7 @@ mod tests {
             assert_eq!(bake.position, [0.0, 5.0, 0.0]);
             assert_eq!(bake.ground.grid.heights, whole.height_grid().heights);
             let trees = &bake.scatter.as_ref().expect("the range has a rule").0;
-            assert_eq!(*trees, crate::scatter::placed(&m).unwrap());
+            assert_eq!(*trees, crate::scatter::placed(&m, None).unwrap());
         }
     }
 
