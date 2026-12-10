@@ -523,3 +523,127 @@ fn a_deep_zoom_keeps_the_font_atlas_small() {
     );
     assert!(twins[1] < binned[1], "{twins:?} against {binned:?}");
 }
+
+/// Where each glyph of `galley` puts its ink on screen, in pixels from the
+/// galley's origin: the centre of its texels' coverage, each texel mapped
+/// through its quad as the GPU samples it. A glyph egui drew a quarter
+/// pixel over (its subpixel bin) has its ink a quarter pixel over in its
+/// picture, so this sees what the eye does, not where the quad starts.
+fn ink_centres(ctx: &egui::Context, galley: &egui::Galley) -> Vec<(char, f32)> {
+    let atlas = ctx.fonts(|f| f.image());
+    let ppp = galley.pixels_per_point;
+    let mut out = Vec::new();
+    for placed in &galley.rows {
+        let vertices = &placed.row.visuals.mesh.vertices;
+        for g in &placed.row.glyphs {
+            if g.uv_rect.is_nothing() {
+                continue;
+            }
+            let quad = &vertices[g.first_vertex as usize..g.first_vertex as usize + 4];
+            let xs = quad.iter().map(|v| v.pos.x + placed.pos.x);
+            let left = xs.clone().fold(f32::MAX, f32::min);
+            let right = xs.fold(f32::MIN, f32::max);
+            let [u0, v0] = g.uv_rect.min.map(usize::from);
+            let [u1, v1] = g.uv_rect.max.map(usize::from);
+            let texel_w = (right - left) * ppp / (u1 - u0) as f32;
+            let (mut sum, mut weight) = (0.0f32, 0.0f32);
+            for v in v0..v1 {
+                for u in u0..u1 {
+                    let a = atlas.pixels[v * atlas.size[0] + u].a() as f32;
+                    sum += a * (left * ppp + (u - u0) as f32 * texel_w + texel_w * 0.5);
+                    weight += a;
+                }
+            }
+            if weight > 0.0 {
+                out.push((g.chr, sum / weight));
+            }
+        }
+    }
+    out
+}
+
+/// The gaps between letters of a line drawn off its rung (#2238), seen in
+/// its ink: no pair of letters more than a pixel wider apart than the same
+/// pair at the rung's size (scaled), at 11.4, 13.7 and 17.3 pt, over 603
+/// pairs. flint-viz's summaries at 95% zoom (11.4 pt) read "s tepped at
+/// the fixed rate": each glyph went on a whole pixel twice, once by egui
+/// in the rung's layout and again after the scale, and a pair sat up to
+/// 1.68 px wider. Rounded once, it was 1.19; with the row's pixels chosen
+/// for its gaps (`fonts::spaced_pixels`), 0.80.
+///
+/// What is left is the pictures': a twin has one picture of each glyph, on
+/// a whole pixel, where the rung's text is drawn from egui's quarter-pixel
+/// pictures, each hinted on its own; laid out at the rung itself (scale 1,
+/// every gap within half a pixel of its pen's) the twin's ink still parts
+/// from the rung's by up to a pixel. egui's own text at the exact size,
+/// four pictures of each glyph, is within 0.65 of the rung's.
+#[test]
+fn letters_off_a_rung_are_spaced_as_on_it() {
+    let ctx = egui::Context::default();
+    install_fonts(&ctx, default_definitions());
+    let _ = paint(&ctx, &[]); // fonts built
+    let lines = [
+        "stepped at the fixed rate",
+        "judged against the music",
+        "without it: the scene's living stand still",
+        "The quick brown fox jumps over the lazy dog",
+        "Sphinx of black quartz, judge my vow; 0123456789",
+        "feature · left out (display-bloom) · FlintKart writes 14 tables",
+    ];
+    // Each pair's gap less the same pair's at the rung, scaled: the
+    // ladder's, and egui's own at the exact size for the measure
+    let (mut ladder, mut egui_own) = (Vec::new(), Vec::new());
+    let mut widest = (f32::MIN, String::new());
+    for size in [11.4f32, 13.7, 17.3] {
+        let ts = TextScale::of(size);
+        assert!(!ts.is_exact(), "{size} pt is off its rung");
+        let laid = |font: egui::FontId, line: &str| {
+            ctx.fonts_mut(|f| f.layout_job(text_layout_job(line, font, egui::Color32::WHITE, 0.0)))
+        };
+        let twin = ctx.fonts(|f| {
+            ts.layout_font(
+                &f.definitions().families,
+                &egui::FontId::proportional(ts.rung),
+            )
+        });
+        for line in lines {
+            let drawn = ink_centres(&ctx, &ts.apply(laid(twin.clone(), line)));
+            let rung = ink_centres(&ctx, &laid(egui::FontId::proportional(ts.rung), line));
+            let own = ink_centres(&ctx, &laid(egui::FontId::proportional(size), line));
+            assert_eq!(drawn.len(), rung.len(), "{line}");
+            let off = |a: &[(char, f32)], r: &[(char, f32)]| {
+                (a[1].1 - a[0].1) - (r[1].1 - r[0].1) * ts.scale
+            };
+            for (d, r) in drawn.windows(2).zip(rung.windows(2)) {
+                let o = off(d, r);
+                if o > widest.0 {
+                    widest = (o, format!("{}{} at {size} pt in {line:?}", d[0].0, d[1].0));
+                }
+                ladder.push(o);
+            }
+            for (e, r) in own.windows(2).zip(rung.windows(2)) {
+                egui_own.push(off(e, r));
+            }
+        }
+    }
+    let summary = |v: &[f32]| {
+        let mean = v.iter().map(|x| x.abs()).sum::<f32>() / v.len() as f32;
+        let wider = v.iter().cloned().fold(f32::MIN, f32::max);
+        format!(
+            "widest {wider:.2} px, mean {mean:.2} px off over {} pairs",
+            v.len()
+        )
+    };
+    let said = format!(
+        "ladder {}; egui at the exact size {}",
+        summary(&ladder),
+        summary(&egui_own)
+    );
+    assert_eq!(ladder.len(), 603, "{said}");
+    assert!(
+        widest.0 < 1.0,
+        "{} is {:.2} px wider than at the rung: {said}",
+        widest.1,
+        widest.0
+    );
+}
