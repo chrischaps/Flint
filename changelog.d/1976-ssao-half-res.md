@@ -1,4 +1,0 @@
-### SSAO at half resolution: the quality key `ssao_half_res`, on by default on an integrated GPU (#1976)
-**Package.** engine
-**What changed.** A new quality key, `ssao_half_res` (`--quality ssao_half_res=on`, `?quality=`, a script's `set_quality(#{ ssao_half_res: true })`, a dev profile's `[quality]`), draws SSAO at half resolution: the depth is taken down to a quarter of the pixels, the occlusion found there, blurred, and brought back up by depth into the texture the composite reads. The player starts with it on where the GPU is integrated (`gpu_info().class == "integrated"`), where full-resolution SSAO was the largest part of an outdoor frame; everywhere else, and in `flint render`, it is off, and the frame is the full pass's byte for byte. `get_quality()` lists it after `ssao_samples`.
-**What to do.** Nothing. A game that wants the full pass on an integrated GPU sets `ssao_half_res = false` in its quality tier.
