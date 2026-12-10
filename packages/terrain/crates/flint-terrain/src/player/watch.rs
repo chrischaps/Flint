@@ -299,13 +299,14 @@ impl SpecWatch {
                 &scope,
                 None,
             );
+            let spec = made.recipe.as_ref().map(|r| r.source.spec.clone());
             let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
             let tile = loaded.ground();
             grids.push(SurfaceGrid::of_ground(&tile));
             ground.put(tile);
             // A streamed tile's trees are the ones it despawns when it goes
             if let Some(streamer) = streamer.as_deref_mut() {
-                streamer.rebuilt(*entity, ctx.world);
+                streamer.rebuilt(*entity, ctx.world, spec.as_ref());
             }
             tracing::info!(target: "player", "[terrain] '{name}' rebuilt from {words}");
         }

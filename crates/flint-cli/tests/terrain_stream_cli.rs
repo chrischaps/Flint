@@ -348,3 +348,100 @@ fn saving_a_streamed_ranges_recipe_rebuilds_the_tiles_in_and_no_others() {
     // And the west tile, out at the save, streams in from it
     assert_eq!(saved["west"], fresh["west"], "{log}");
 }
+
+/// Stream Flight in a copy of the range in `dir` whose pines hand over to
+/// impostors 25 m off when `cards` (`impostor = { distance = 20, fade = 5
+/// }`), else meshes at every distance, flown by `stream_patches.rhai`: the
+/// playtest's report, and each second's `[x, trunks, trunks within 25 m,
+/// the farthest trunk's distance]`.
+fn patches_playtest(dir: &Path, cards: bool) -> (Vec<u8>, Vec<[f64; 4]>) {
+    let fixtures = repo().join("tests/fixtures/scenes/terrain");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let scene = std::fs::read_to_string(fixtures.join("stream_flight.scene.toml"))
+        .unwrap()
+        .replace("stream_flight.rhai", "stream_patches.rhai");
+    std::fs::write(dir.join("stream_patches.scene.toml"), scene).unwrap();
+    std::fs::copy(
+        fixtures.join("scripts/stream_patches.rhai"),
+        dir.join("scripts/stream_patches.rhai"),
+    )
+    .unwrap();
+    let recipe = std::fs::read_to_string(fixtures.join("stream.terrain.toml")).unwrap();
+    let collider = "collider = { radius = 0.4, height = 6.0 }";
+    assert!(recipe.contains(collider));
+    let recipe = if cards {
+        recipe.replace(
+            collider,
+            &format!("{collider}\nimpostor = {{ distance = 20.0, fade = 5.0 }}"),
+        )
+    } else {
+        recipe
+    };
+    std::fs::write(dir.join("stream.terrain.toml"), recipe).unwrap();
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .arg("--json")
+        .arg("playtest")
+        .arg(dir.join("stream_patches.scene.toml"))
+        .args(["--timeout", "20"])
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = report["log"].as_object().expect("the flight's log");
+    let marks = (0..=17)
+        .map(|k| {
+            let a = log[&format!("at_{k}")].as_array().unwrap();
+            std::array::from_fn(|i| a[i].as_f64().unwrap())
+        })
+        .collect();
+    (out.stdout, marks)
+}
+
+/// #1974: a streamed tile's trees are entities by patch near the camera.
+/// With the pines' meshes drawn only within 25 m, the trunks standing are
+/// those of the 64 m patches within reach of the camera (25 m, and the
+/// 64 m lead, kept 32 m more), not every tree of every tile in. Every
+/// trunk within 25 m is still there (the same count as the range whose
+/// pines are meshes everywhere, mark by mark), none stands farther than a
+/// patch past where it goes, and two runs read the same bytes.
+#[test]
+fn a_streamed_tiles_trees_are_entities_by_patch_near_the_camera() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_patches");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let (first, patched) = patches_playtest(&tmp.join("cards"), true);
+    let (second, _) = patches_playtest(&tmp.join("cards"), true);
+    assert!(first == second, "two runs differ");
+    let (_, whole) = patches_playtest(&tmp.join("meshes"), false);
+    // Reach 25, lead 64, keep 32, and a 64 m patch's diagonal
+    let farthest = 25.0 + 64.0 + 32.0 + 64.0 * std::f64::consts::SQRT_2;
+    for (k, (p, w)) in patched.iter().zip(&whole).enumerate() {
+        assert_eq!(p[0], w[0], "at {k} s");
+        assert_eq!(p[2], w[2], "at {k} s: a trunk within reach is missing");
+        assert!(p[3] <= farthest, "at {k} s: a trunk {} m off", p[3]);
+        assert!(
+            p[1] <= w[1],
+            "at {k} s: {} trunks, past the tiles' {}",
+            p[1],
+            w[1]
+        );
+    }
+    assert!(
+        patched.iter().any(|p| p[2] > 0.0),
+        "no trunk ever near the camera: {patched:?}"
+    );
+    // Measured (2026-12-09): the tiles' trunks are 126 to 264 as one or
+    // two tiles are in; the patches' 98 to 135, whatever is in. The tiles
+    // here are a few patches wide, so most of one is near the camera
+    let most = |marks: &[[f64; 4]]| marks.iter().map(|m| m[1]).fold(0.0, f64::max);
+    assert!(
+        most(&patched) < 0.6 * most(&whole),
+        "the trunks follow the tiles in: {patched:?} against {whole:?}"
+    );
+}

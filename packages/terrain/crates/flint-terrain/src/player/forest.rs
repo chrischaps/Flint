@@ -1,0 +1,545 @@
+//! A streamed tile's trees as entities by patch near the camera (#1974).
+//!
+//! A tile's `[[scatter]]` can place thousands of meshed trees, but a tree
+//! whose rule has an `impostor` draws as a mesh only within its reach
+//! (`distance + fade`, times the renderer's draw-distance scale): past it
+//! the mesh is dithered away and its card, which the impostor feature
+//! draws from the placements with no entity (#1892), is the whole tree. So
+//! a streamed tile keeps its trees as a [`Forest`]: its placements grouped
+//! in [`PATCH`] squares, and only the patches within reach of the camera
+//! spawned, their trunks' colliders with them. A patch comes in
+//! [`PATCH_LEAD`] metres before its nearest tree is in reach, which is the
+//! frames the budget has to spawn it, and goes [`PATCH_KEEP`] metres past
+//! that, so a camera along the line doesn't spawn and despawn it each
+//! frame.
+//!
+//! A patch already within reach when it is wanted (a cut, or a tile that
+//! arrived late) is **late** and spawned whole that frame: a hitch once,
+//! never a tree missing near the camera. A rule with no impostor draws its
+//! meshes at every distance, so its trees are in a patch with no reach,
+//! always in while the tile is, spawned a share a frame as every tree was
+//! before (whole on the tile underfoot).
+
+use crate::scatter::{ModelAssets, Placement};
+use crate::spec::TerrainSpec;
+use flint_core::components as comp;
+use flint_core::EntityId;
+use flint_ecs::FlintWorld;
+
+/// The side of a patch, metres. Smaller patches follow the reach's circle
+/// more closely (fewer trees spawned past it) at more patches to test: a
+/// 2048 m tile is 32 x 32 of them, a few microseconds a frame.
+pub const PATCH: f32 = 64.0;
+
+/// Metres before its nearest tree's reach a patch is wanted: the budget's
+/// lead. At 40 m/s a camera takes over a second to cross it, and a patch's
+/// trees come in a few frames.
+pub const PATCH_LEAD: f32 = 64.0;
+
+/// Metres past where it is wanted a spawned patch stays.
+pub const PATCH_KEEP: f32 = 32.0;
+
+/// A tile's trees, by patch: what is spawned of each, and what to spawn.
+pub(super) struct Forest {
+    /// Its rules: what [`crate::scatter::spawn`] reads of each tree's.
+    spec: TerrainSpec,
+    /// Every tree that spawns, each patch's together; `model` the
+    /// entity's `model.asset`.
+    trees: Vec<Placement>,
+    patches: Vec<Patch>,
+}
+
+struct Patch {
+    /// World x and z of its trees, first corner to last.
+    min: [f32; 2],
+    max: [f32; 2],
+    /// Metres from a tree within which its mesh draws (before the draw
+    /// distance scale); infinite: always.
+    reach: f32,
+    /// Its trees in [`Forest::trees`].
+    first: usize,
+    end: usize,
+    /// Its trees spawned.
+    ids: Vec<EntityId>,
+    /// Of its trees, how many are spawned (or left out: a name taken).
+    next: usize,
+}
+
+/// A tree that spawns, where its patch is decided: its reach and its place
+/// in the world.
+struct Grouped {
+    tree: Placement,
+    id: Option<EntityId>,
+    reach: f32,
+    at: [f32; 2],
+}
+
+impl Patch {
+    /// Metres in plan from (x, z) to its nearest tree's place.
+    fn distance(&self, x: f32, z: f32) -> f32 {
+        let dx = (self.min[0] - x).max(x - self.max[0]).max(0.0);
+        let dz = (self.min[1] - z).max(z - self.max[1]).max(0.0);
+        (dx * dx + dz * dz).sqrt()
+    }
+
+    fn always(&self) -> bool {
+        self.reach.is_infinite()
+    }
+}
+
+/// What a patch is to a camera `distance` metres from it, its reach times
+/// `scale`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Want {
+    /// Spawned, or to be.
+    In { late: bool },
+    /// Despawned, or never spawned.
+    Out,
+    /// As it is: in the band between coming and going.
+    Keep,
+}
+
+/// [`Want`] for a patch whose trees reach `reach` (infinite: always in),
+/// `distance` from the camera, at the draw distance `scale`, on a tile
+/// that is `underfoot` (where a patch with no reach is late, as every tree
+/// of the tile under the camera was).
+pub(super) fn want(reach: f32, distance: f32, scale: f32, underfoot: bool) -> Want {
+    if reach.is_infinite() {
+        return Want::In { late: underfoot };
+    }
+    let reach = reach * scale;
+    if distance <= reach {
+        Want::In { late: true }
+    } else if distance <= reach + PATCH_LEAD {
+        Want::In { late: false }
+    } else if distance <= reach + PATCH_LEAD + PATCH_KEEP {
+        Want::Keep
+    } else {
+        Want::Out
+    }
+}
+
+/// A patch to spawn this frame: tile, patch, and the order they go in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Wanted {
+    pub late: bool,
+    pub distance: f32,
+    pub tile: usize,
+    pub patch: usize,
+}
+
+impl Wanted {
+    /// Late first (they skip the budget), then nearest first, ties by tile
+    /// and patch, so a run spawns in one order.
+    pub fn order(a: &Wanted, b: &Wanted) -> std::cmp::Ordering {
+        b.late
+            .cmp(&a.late)
+            .then(a.distance.total_cmp(&b.distance))
+            .then(a.tile.cmp(&b.tile))
+            .then(a.patch.cmp(&b.patch))
+    }
+}
+
+/// A rule's reach: `distance + fade` of its impostor, infinite with none.
+fn reach_of(spec: &TerrainSpec, rule: usize) -> f32 {
+    spec.scatter
+        .get(rule)
+        .and_then(|r| r.impostor)
+        .map_or(f32::INFINITY, |i| i.distance + i.fade.max(0.0))
+}
+
+impl Forest {
+    /// A streamed tile's placements, none spawned: `origin` is its
+    /// entity's position, which its trees stand from. Trees drawn only as
+    /// cards spawn nothing and are left out.
+    pub fn of(
+        spec: &TerrainSpec,
+        placements: Vec<Placement>,
+        models: &ModelAssets,
+        origin: [f32; 3],
+    ) -> Self {
+        let grouped = placements
+            .into_iter()
+            .filter(|p| spec.scatter.get(p.rule).is_none_or(|r| r.spawns()))
+            .map(|mut tree| {
+                tree.model = models.get(&tree.model).to_string();
+                Grouped {
+                    reach: reach_of(spec, tree.rule),
+                    at: [origin[0] + tree.position[0], origin[2] + tree.position[2]],
+                    id: None,
+                    tree,
+                }
+            })
+            .collect();
+        Self::grouped(spec.clone(), grouped)
+    }
+
+    /// The trees `terrain` (named `name`, standing at `origin`) already has
+    /// spawned (`ids`, its scattered children: the bind's, or a rebuild's),
+    /// read back from their components, each patch spawned whole. A tree
+    /// whose `lod` was taken off (its model has no impostor) reaches
+    /// everywhere, as does one whose rule its name doesn't name.
+    pub fn adopt(
+        world: &FlintWorld,
+        name: &str,
+        spec: Option<&TerrainSpec>,
+        origin: [f32; 3],
+        ids: &[EntityId],
+    ) -> Self {
+        let prefix = format!("{name}__");
+        let spec = spec.cloned().unwrap_or_else(|| {
+            let mut spec = TerrainSpec::default_spec(name);
+            spec.scatter.clear();
+            spec
+        });
+        let mut grouped = Vec::with_capacity(ids.len());
+        for &id in ids {
+            let Some(suffix) = world.get_name(id).and_then(|n| n.strip_prefix(&prefix)) else {
+                continue;
+            };
+            let transform = world.view(id, comp::TRANSFORM);
+            let position = transform.vec3("position", [0.0; 3]);
+            let lod = world.view(id, "lod");
+            let rule = rule_named(&spec, suffix);
+            let reach = match rule {
+                Some(rule) if lod.exists() => reach_of(&spec, rule),
+                _ => f32::INFINITY,
+            };
+            grouped.push(Grouped {
+                tree: Placement {
+                    rule: rule.unwrap_or(usize::MAX),
+                    name: suffix.to_string(),
+                    model: world.view(id, comp::MODEL).str("asset", "").to_string(),
+                    position,
+                    yaw: transform.vec3("rotation", [0.0; 3])[1],
+                    scale: transform.vec3("scale", [1.0; 3])[0],
+                },
+                id: Some(id),
+                reach,
+                at: [origin[0] + position[0], origin[2] + position[2]],
+            });
+        }
+        Self::grouped(spec, grouped)
+    }
+
+    /// Trees made into patches: by [`PATCH`] square and reach, in a fixed
+    /// order (the squares', then the trees' own).
+    fn grouped(spec: TerrainSpec, mut grouped: Vec<Grouped>) -> Self {
+        let key = |g: &Grouped| {
+            (
+                (g.at[1] / PATCH).floor() as i32,
+                (g.at[0] / PATCH).floor() as i32,
+                g.reach.to_bits(),
+            )
+        };
+        // Stable: within a patch the trees keep their order
+        grouped.sort_by_key(key);
+        let mut trees = Vec::with_capacity(grouped.len());
+        let mut patches: Vec<Patch> = Vec::new();
+        let mut last = None;
+        for g in grouped {
+            let k = key(&g);
+            if last != Some(k) {
+                last = Some(k);
+                patches.push(Patch {
+                    min: g.at,
+                    max: g.at,
+                    reach: g.reach,
+                    first: trees.len(),
+                    end: trees.len(),
+                    ids: Vec::new(),
+                    next: 0,
+                });
+            }
+            let patch = patches.last_mut().expect("pushed above");
+            for a in 0..2 {
+                patch.min[a] = patch.min[a].min(g.at[a]);
+                patch.max[a] = patch.max[a].max(g.at[a]);
+            }
+            patch.end += 1;
+            if let Some(id) = g.id {
+                patch.ids.push(id);
+                patch.next += 1;
+            }
+            trees.push(g.tree);
+        }
+        Self {
+            spec,
+            trees,
+            patches,
+        }
+    }
+
+    /// How many patches it has.
+    #[cfg(test)]
+    pub fn patches(&self) -> usize {
+        self.patches.len()
+    }
+
+    /// Its trees spawned now.
+    pub fn spawned(&self) -> usize {
+        self.patches.iter().map(|p| p.ids.len()).sum()
+    }
+
+    /// Every tree spawned, taken: what goes when the tile does.
+    pub fn take_ids(&mut self) -> Vec<EntityId> {
+        let mut ids = Vec::with_capacity(self.spawned());
+        for patch in &mut self.patches {
+            ids.append(&mut patch.ids);
+            patch.next = 0;
+        }
+        ids
+    }
+
+    /// Each patch weighed for a camera at (`x`, `z`) and draw distance
+    /// `scale`: those to go have their trees moved to `leaving`, those to
+    /// come (and not yet whole) are pushed onto `wanted` as tile `tile`'s.
+    pub fn weigh(
+        &mut self,
+        tile: usize,
+        (x, z): (f32, f32),
+        scale: f32,
+        underfoot: bool,
+        leaving: &mut Vec<EntityId>,
+        wanted: &mut Vec<Wanted>,
+    ) {
+        for (j, patch) in self.patches.iter_mut().enumerate() {
+            let distance = if patch.always() {
+                0.0
+            } else {
+                patch.distance(x, z)
+            };
+            match want(patch.reach, distance, scale, underfoot) {
+                Want::Out if patch.next > 0 => {
+                    leaving.append(&mut patch.ids);
+                    patch.next = 0;
+                }
+                Want::In { late } if patch.next < patch.end - patch.first => {
+                    wanted.push(Wanted {
+                        late,
+                        distance,
+                        tile,
+                        patch: j,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Up to `count` more of patch `j`'s trees spawned under `terrain`
+    /// (named `name`). A name already taken by a tree still `leaving` (its
+    /// patch went and came back before it was despawned) takes that tree
+    /// back. How many were handled.
+    pub fn spawn(
+        &mut self,
+        j: usize,
+        count: usize,
+        world: &mut FlintWorld,
+        terrain: EntityId,
+        name: &str,
+        leaving: &mut Vec<EntityId>,
+    ) -> usize {
+        let patch = &mut self.patches[j];
+        let from = patch.first + patch.next;
+        let end = from.saturating_add(count).min(patch.end);
+        let made = crate::scatter::spawn(
+            world,
+            terrain,
+            name,
+            &self.spec,
+            &self.trees[from..end],
+            &ModelAssets::default(),
+        );
+        patch.ids.extend(made.ids);
+        for taken in &made.taken_names {
+            let back = world
+                .get_id(taken)
+                .and_then(|id| leaving.iter().position(|&l| l == id));
+            if let Some(k) = back {
+                patch.ids.push(leaving.swap_remove(k));
+            }
+        }
+        patch.next += end - from;
+        end - from
+    }
+
+    /// Of patch `j`'s trees, how many are still to spawn.
+    pub fn left(&self, j: usize) -> usize {
+        let p = &self.patches[j];
+        p.end - p.first - p.next
+    }
+}
+
+/// The rule a placement's name (`<rule>_<column>_<row>`) is of: the one
+/// whose name it starts with, followed by two numbers.
+fn rule_named(spec: &TerrainSpec, placement: &str) -> Option<usize> {
+    spec.scatter.iter().position(|rule| {
+        placement
+            .strip_prefix(rule.name.as_str())
+            .and_then(|rest| rest.strip_prefix('_'))
+            .and_then(|rest| rest.split_once('_'))
+            .is_some_and(|(c, r)| c.parse::<u32>().is_ok() && r.parse::<u32>().is_ok())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spec::ScatterRule;
+
+    fn spec() -> TerrainSpec {
+        let mut spec = TerrainSpec::default_spec("t");
+        let rule = |name: &str, impostor: &str| -> ScatterRule {
+            toml::from_str(&format!(
+                "name = \"{name}\"\nmodel = \"pine\"\ndensity = 0.01\n{impostor}"
+            ))
+            .expect("a rule")
+        };
+        let near = "impostor = { distance = 250.0, fade = 40.0 }";
+        spec.scatter = vec![
+            rule("pines", near),
+            rule("rocks", ""),
+            rule("stands", "impostor = { distance = 250.0, mesh = false }"),
+            rule("pines_2", near),
+        ];
+        spec
+    }
+
+    fn tree(rule: usize, name: &str, x: f32, z: f32) -> Placement {
+        Placement {
+            rule,
+            name: name.into(),
+            model: "pine".into(),
+            position: [x, 0.0, z],
+            yaw: 0.0,
+            scale: 1.0,
+        }
+    }
+
+    #[test]
+    fn a_patch_comes_in_its_lead_is_late_in_its_reach_and_goes_past_its_keep() {
+        let r = 290.0;
+        assert_eq!(want(r, 100.0, 1.0, false), Want::In { late: true });
+        assert_eq!(want(r, 290.0, 1.0, false), Want::In { late: true });
+        assert_eq!(want(r, 300.0, 1.0, false), Want::In { late: false });
+        assert_eq!(want(r, 354.0, 1.0, false), Want::In { late: false });
+        assert_eq!(want(r, 370.0, 1.0, false), Want::Keep);
+        assert_eq!(want(r, 387.0, 1.0, false), Want::Out);
+        // The draw distance scale moves the meshes' reach, and the patches'
+        assert_eq!(want(r, 500.0, 2.0, false), Want::In { late: true });
+        assert_eq!(want(r, 200.0, 0.5, false), Want::In { late: false });
+        // A rule with no impostor is always in, late only underfoot
+        assert_eq!(
+            want(f32::INFINITY, 1e9, 1.0, false),
+            Want::In { late: false }
+        );
+        assert_eq!(want(f32::INFINITY, 1e9, 1.0, true), Want::In { late: true });
+    }
+
+    #[test]
+    fn trees_group_by_square_and_reach_and_cards_alone_are_left_out() {
+        let spec = spec();
+        let placements = vec![
+            tree(0, "pines_0_0", 10.0, 10.0),
+            tree(0, "pines_1_0", 70.0, 10.0),
+            tree(1, "rocks_0_0", 12.0, 12.0),
+            tree(2, "stands_0_0", 11.0, 11.0),
+            tree(0, "pines_0_1", 20.0, 30.0),
+        ];
+        let forest = Forest::of(
+            &spec,
+            placements,
+            &ModelAssets::default(),
+            [-64.0, 0.0, 0.0],
+        );
+        // (-54, 10) and (-44, 30) share a square; (6, 10) is the next; the
+        // rock is its own (no reach); the card spawns nothing
+        assert_eq!(forest.trees.len(), 4);
+        assert_eq!(forest.patches(), 3);
+        let shared = forest
+            .patches
+            .iter()
+            .find(|p| p.end - p.first == 2)
+            .expect("two pines share a square");
+        assert_eq!(shared.min, [-54.0, 10.0]);
+        assert_eq!(shared.max, [-44.0, 30.0]);
+        assert_eq!(shared.reach, 290.0);
+        assert!(forest.patches.iter().any(|p| p.always()));
+        assert_eq!(forest.spawned(), 0);
+    }
+
+    #[test]
+    fn wanted_patches_go_late_first_then_nearest_then_by_tile() {
+        let w = |late, distance, tile, patch| Wanted {
+            late,
+            distance,
+            tile,
+            patch,
+        };
+        let mut all = [
+            w(false, 10.0, 0, 0),
+            w(true, 200.0, 1, 3),
+            w(false, 10.0, 0, 1),
+            w(true, 50.0, 2, 0),
+            w(false, 5.0, 1, 0),
+        ];
+        all.sort_by(Wanted::order);
+        let order: Vec<(usize, usize)> = all.iter().map(|w| (w.tile, w.patch)).collect();
+        assert_eq!(order, vec![(2, 0), (1, 3), (1, 0), (0, 0), (0, 1)]);
+    }
+
+    #[test]
+    fn a_placements_rule_is_the_one_its_name_starts_with_and_two_numbers() {
+        let spec = spec();
+        assert_eq!(rule_named(&spec, "pines_12_40"), Some(0));
+        assert_eq!(rule_named(&spec, "pines_2_12_40"), Some(3));
+        assert_eq!(rule_named(&spec, "rocks_0_0"), Some(1));
+        assert_eq!(rule_named(&spec, "pines_x_1"), None);
+        assert_eq!(rule_named(&spec, "ferns_1_1"), None);
+    }
+
+    #[test]
+    fn patches_spawn_near_the_camera_go_past_their_keep_and_come_back_whole() {
+        let spec = spec();
+        let mut world = FlintWorld::new();
+        let terrain = world.spawn("t").unwrap();
+        // A row of pines every 10 m along x, out to 1 km
+        let placements: Vec<Placement> = (0..100)
+            .map(|i| tree(0, &format!("pines_{i}_0"), i as f32 * 10.0, 5.0))
+            .collect();
+        let mut forest = Forest::of(&spec, placements, &ModelAssets::default(), [0.0; 3]);
+        let mut leaving = Vec::new();
+        let mut frame = |forest: &mut Forest, x: f32, leaving: &mut Vec<EntityId>| {
+            let mut wanted = Vec::new();
+            forest.weigh(0, (x, 5.0), 1.0, false, leaving, &mut wanted);
+            wanted.sort_by(Wanted::order);
+            for w in wanted {
+                forest.spawn(w.patch, usize::MAX, &mut world, terrain, "t", leaving);
+            }
+        };
+        // At x = 0 the patches within 290 + 64 m: x up to 383 (the square
+        // from 320 to 383 is 320 m off its nearest tree)
+        frame(&mut forest, 0.0, &mut leaving);
+        assert_eq!(forest.spawned(), 39);
+        assert!(leaving.is_empty());
+        let ids = |forest: &Forest| {
+            let mut ids: Vec<EntityId> =
+                forest.patches.iter().flat_map(|p| p.ids.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let first = ids(&forest);
+        // Far down the row the first patches go (x 0 to 383 is past 290 +
+        // 96 of 800), and the far end's come: x 450 to 990
+        frame(&mut forest, 800.0, &mut leaving);
+        assert!(first.iter().all(|id| leaving.contains(id)));
+        assert_eq!(forest.spawned(), 55);
+        // And back before they are despawned: the same entities return,
+        // and the far end's go
+        frame(&mut forest, 0.0, &mut leaving);
+        assert_eq!(ids(&forest), first);
+        assert_eq!(leaving.len(), 55);
+        assert!(first.iter().all(|id| !leaving.contains(id)));
+    }
+}
