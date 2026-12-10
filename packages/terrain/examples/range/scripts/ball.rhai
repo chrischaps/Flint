@@ -21,24 +21,14 @@ fn r2(x) {
 }
 
 fn on_update() {
-    if !entity_exists(self_entity()) {
-        return;
-    }
     let p = get_position(self_entity());
     // A second after the trunk, the run is done: the input script's waits
-    // have settled by then, and its last `expect` been asked
+    // have settled by then, and its last `expect` been asked. In play the
+    // camera flies on, and the tile under the ball streams out behind it
+    // (#1889); physics holds the ball where it lies until its ground is
+    // back (#1975), so it is there whenever the camera comes round again
     if stopped_by != "" && total_time() > stopped_at + 1.0 {
         test_pass();
-        // In play the camera flies on, and the tile under the ball streams
-        // out behind it (#1889): no ground holds a body there. The ball goes
-        // once the camera is well clear (its tile goes past 750 m), before
-        // its ground does
-        let eye = get_camera_position();
-        let dx = eye.x - p.x;
-        let dz = eye.z - p.z;
-        if dx * dx + dz * dz > 600.0 * 600.0 {
-            despawn_entity(self_entity());
-        }
         return;
     }
     if in_forest {

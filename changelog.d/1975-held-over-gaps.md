@@ -1,0 +1,4 @@
+### A body on a streamed tile that goes waits for it, rather than falling through the world (#1975)
+**Package.** terrain
+**What changed.** When a tile of a streamed range (`load_radius`) goes out, its collider goes with it, and every dynamic body over it used to fall through the world for good. Now physics holds each dynamic body whose centre is over a tile that isn't in still, with its velocity, and lets it go the step the tile's ground is back: a ball left resting is where it was, to the bit, and asleep; one rolling rolls on. A body made over a tile that is out waits for it. The F3 Physics panel counts the bodies held (`held (no ground)`). A scene that streams nothing is unchanged.
+**What to do.** Nothing. A script that despawned a body before its tile streamed out (the Range's ball did) no longer needs to.

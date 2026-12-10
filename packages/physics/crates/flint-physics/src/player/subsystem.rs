@@ -9,7 +9,7 @@ use super::nav_module::NAV;
 use crate::{of_mut, CollisionLayers, PhysicsSystem, StaticHeightfield};
 use flint_core::frame_notes::{self, NoteKind};
 use flint_core::EntityId;
-use flint_package::surfaces::{MadeTriangles, Surfaces};
+use flint_package::surfaces::{GroundGaps, MadeTriangles, Surfaces};
 use flint_package::{FixedCtx, SceneCtx, Stage, StageCtx, StepStage, Subsystem};
 use flint_script::context::ScriptCommand;
 
@@ -295,6 +295,14 @@ impl Subsystem for PhysicsSubsystem {
             StepStage::SyncIn => {
                 flint_core::scope!("physics::fixed_update");
                 physics.sync_in(ctx.world);
+                // Bodies over a streamed tile that is out held still, and
+                // let go once it is in (#1975): after the sync-in, so a
+                // body made this step over one never falls
+                if let Some((physics, gaps)) =
+                    ctx.resources.get_two_mut::<PhysicsSystem, GroundGaps>()
+                {
+                    physics.hold_over_gaps(!gaps.gaps.is_empty(), |x, z| gaps.holds(x, z));
+                }
             }
             StepStage::Integrate => {
                 flint_core::scope!("physics::fixed_update");

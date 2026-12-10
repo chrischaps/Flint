@@ -22,6 +22,11 @@
 //!    heightfield gone, its trees despawned a share a frame (their bodies
 //!    named in `Surfaces::gone`).
 //!
+//! 5. **Gaps**: where a tile's ground isn't in ([`GroundGaps`], every
+//!    tile but those arriving and in), for physics to hold still what
+//!    stands there until it is (#1975): a body the camera leaves behind
+//!    would otherwise fall through the world once its tile went.
+//!
 //! Steps 2 to 4 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
 //! budget: the tile the camera stands on, which is finished in the frame
 //! it is needed (a cold start, a cut to another valley: a hitch once,
@@ -36,7 +41,7 @@ use crate::stream::{Footprint, Radii, TileBake, TileOrder, TileWork};
 use flint_core::components as comp;
 use flint_core::{EntityId, Transform, Vec3};
 use flint_package::bind::SceneGround;
-use flint_package::surfaces::{ShapeMaker, SurfaceGrid, Surfaces};
+use flint_package::surfaces::{GroundGap, GroundGaps, ShapeMaker, SurfaceGrid, Surfaces};
 use flint_package::{SceneCtx, StageCtx};
 use std::path::{Path, PathBuf};
 
@@ -209,6 +214,26 @@ impl Streamer {
             leaving: Vec::new(),
             retire: Retire::new(),
         })
+    }
+
+    /// Where the ground isn't in now (#1975): each tile whose heightfield
+    /// isn't in physics' world (out, wanted, baking or failed; an arriving
+    /// tile's ground came first), as the plan it covers, put in the run's
+    /// resources for physics to hold still what stands there. Rewritten in
+    /// place: no allocation once the list has its room.
+    pub fn publish_gaps(&self, resources: &mut flint_package::Resources) {
+        let gaps = &mut resources.get_or_insert_with(GroundGaps::default).gaps;
+        gaps.clear();
+        gaps.extend(
+            self.tiles
+                .iter()
+                .filter(|t| !matches!(t.state, State::In { .. } | State::Arriving(_)))
+                .map(|t| GroundGap {
+                    entity: t.entity,
+                    min: t.footprint.min,
+                    max: t.footprint.max,
+                }),
+        );
     }
 
     /// The tiles in now, by entity: what a test reads.

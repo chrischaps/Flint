@@ -8,6 +8,9 @@
 //! And [`MadeTriangles`]: the triangles of every mesh an asset maker made
 //! (a procgen model), by name, kept for the run as the renderer keeps the
 //! meshes (#1222), so a collider that names one has its triangles.
+//!
+//! And [`GroundGaps`]: where a streamed ground isn't in (#1975), so what
+//! stands there is held still until it is.
 
 use crate::assets::MadeMeshes;
 use flint_core::EntityId;
@@ -116,6 +119,43 @@ pub struct Surfaces {
     /// physics package removes their bodies, since a despawn is unheard.
     /// Empty at a scene's entry.
     pub gone: Vec<EntityId>,
+}
+
+/// Where the ground isn't in (#1975): each tile of a streamed range that
+/// is out now, as the plan of the world it would stand over. A package
+/// whose ground comes and goes (the terrain's streamer, #1889) keeps it in
+/// the run's resources, and the package that moves bodies (physics) holds
+/// still every dynamic body over a gap until its ground is back, so
+/// nothing left behind falls through the world. Absent, or empty: every
+/// ground is in.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GroundGaps {
+    pub gaps: Vec<GroundGap>,
+}
+
+/// One tile's plan while it is out: world X and Z, its edges included.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundGap {
+    /// The terrain whose ground this is.
+    pub entity: EntityId,
+    /// Least X and Z.
+    pub min: [f32; 2],
+    /// Most X and Z.
+    pub max: [f32; 2],
+}
+
+impl GroundGap {
+    /// Whether (x, z) is over it, its edges included.
+    pub fn holds(&self, x: f32, z: f32) -> bool {
+        x >= self.min[0] && x <= self.max[0] && z >= self.min[1] && z <= self.max[1]
+    }
+}
+
+impl GroundGaps {
+    /// Whether (x, z) is over a tile that isn't in.
+    pub fn holds(&self, x: f32, z: f32) -> bool {
+        self.gaps.iter().any(|g| g.holds(x, z))
+    }
 }
 
 /// The triangles of the meshes the asset makers made, by name: what the
