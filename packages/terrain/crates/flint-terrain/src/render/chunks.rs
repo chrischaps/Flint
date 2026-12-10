@@ -287,6 +287,46 @@ pub(crate) struct TerrainRenderer {
     /// `drawn` as `prepare` read it: what this frame's bands are held by,
     /// so every camera of the frame asks the switch the core was handed.
     pub(crate) held: Vec<Option<u8>>,
+    /// Its chunks' box in world x and z, worked out by the first track sync
+    /// that sees it (#1987).
+    pub(crate) bounds: Option<([f32; 2], [f32; 2])>,
+    /// Its page table and group 3 once a track lies over it (#1987): from
+    /// then it draws through the tracked stages.
+    pub(crate) tracks: Option<super::tracks::TerrainTracks>,
+    /// Whether a track sync has handed it the pages already over it.
+    pub(crate) tracks_seen: bool,
+    /// The atlas its group 3 was made over (`TrackGpu`'s generation).
+    pub(crate) tracks_atlas: u64,
+}
+
+impl TerrainRenderer {
+    /// Its chunks' box in world x and z: `None` with no chunk.
+    pub(crate) fn footprint(&self) -> Option<([f32; 2], [f32; 2])> {
+        let mut draws = self.draws.iter();
+        let first = draws.next()?;
+        let mut min = [first.aabb_min[0], first.aabb_min[2]];
+        let mut max = [first.aabb_max[0], first.aabb_max[2]];
+        for d in draws {
+            min = [min[0].min(d.aabb_min[0]), min[1].min(d.aabb_min[2])];
+            max = [max[0].max(d.aabb_max[0]), max[1].max(d.aabb_max[2])];
+        }
+        Some((min, max))
+    }
+
+    /// Whether the track page `key` (pages `metres` a side) is in its table's
+    /// span.
+    pub(crate) fn covers(&self, key: flint_geometry::tracks::PageKey, metres: f32) -> bool {
+        self.takes_tracks()
+            && self.bounds.is_some_and(|(min, max)| {
+                let [lo, hi] = super::tracks::span(min, max, metres);
+                (lo[0]..=hi[0]).contains(&key[0]) && (lo[1]..=hi[1]).contains(&key[1])
+            })
+    }
+
+    /// Whether it draws tracks: ground with chunks, not a far ring.
+    pub(crate) fn takes_tracks(&self) -> bool {
+        !self.far && !self.draws.is_empty()
+    }
 }
 
 /// One triangle list the terrain's chunks are drawn with, and its edges.
