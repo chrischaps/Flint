@@ -37,7 +37,11 @@ with its range widened (`^0.1` becomes `>=0.1, <0.3`) when nothing under its
 folder changed on this branch, else a minor with the new range (`^0.2`).
 The toy fixture's range and `flint init --package`'s template follow the
 kernel too. Its PR runs the package matrix: `bash scripts/package-check.sh
---build` and each package's tests.
+--build` and each package's tests. A package the kernel's `[outside]` table
+names (rhythm, #2175) lives in its own repository, so the release can't
+widen it; it reads that repository's tags and says, of the newest release
+the table's `version` resolves to, whether its range admits the new `api`,
+and if not the release to make there (#2244).
 
   bash scripts/package-release.sh <name> <version> [--engine <range>] [--dry-run]
                                             [--base <ref>] [--no-lock]
@@ -59,6 +63,11 @@ kernel too. Its PR runs the package matrix: `bash scripts/package-check.sh
                                            tags `rhythm-v<version>` with it, from its own
                                            package.toml and notes, run from a Flint checkout)
       every release, from the tags: the data form a resolver reads
+  python3 scripts/package-releases.py outside [--api <version>]
+      each package the kernel's [outside] table names: does its newest
+      release (its own repository's tags) admit the kernel's api, or the one
+      given? Exit 1 when one is left behind; a repository that can't be read
+      is said, not counted. A kernel release prints the same lines
   python3 scripts/package-releases.py --book [<book dir>]
       write <book>/src/reference/package-releases.md (default docs/book)
   python3 scripts/package-releases.py --check-book [<book dir>]
@@ -307,10 +316,11 @@ def set_key(text, table, key, value, path):
     return "".join(out)
 
 
-def tags():
-    """Every tag's name, type, date and message."""
+def tags(cwd=None):
+    """Every tag's name, type, date and message: this repository's, or the
+    one at `cwd` (an outside package's, fetched by `outside_releases`)."""
     fmt = "%(refname:short)%1f%(objecttype)%1f%(taggerdate:short)%1f%(contents)%1e"
-    out = git("for-each-ref", "refs/tags", f"--format={fmt}")
+    out = run(["git", "for-each-ref", "refs/tags", f"--format={fmt}"], cwd=cwd).stdout
     rows = []
     for rec in out.split("\x1e"):
         rec = rec.lstrip("\n")
@@ -338,12 +348,12 @@ def releases():
     return _RELEASES[0]
 
 
-def read_releases():
+def read_releases(cwd=None):
     """Every release, newest first: what the tags' messages say (the data
     form, ADR 0145 section 7). A tag whose message doesn't open with its own
     name and version (`dxc-static-v...`, a light tag) is not a release."""
     out = []
-    for tag, kind, date, message in tags():
+    for tag, kind, date, message in tags(cwd):
         m = TAG_RE.match(tag)
         if not m or kind != "tag":
             continue
@@ -539,6 +549,96 @@ def kernel_edits(api, base_commit):
     return edits, said
 
 
+def outside_releases(name, url):
+    """Every release of a package kept in a repository of its own, read from
+    that repository's `<name>-v*` tags (#2244): fetched shallow into a scratch
+    bare repository and read as `list` reads this one's. Refused when the
+    repository can't be read (not made yet, offline, private with no
+    credentials), with git's own last line; never a prompt."""
+    tmp = tempfile.mkdtemp(prefix=f"outside-{name}-")
+    try:
+        run(["git", "init", "-q", "--bare", tmp])
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+        try:
+            p = subprocess.run(
+                ["git", "-C", tmp, "fetch", "-q", "--depth=1", "--no-tags", url,
+                 f"+refs/tags/{name}-v*:refs/tags/{name}-v*"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            raise Refused(f"{url} didn't answer in 120 s")
+        if p.returncode != 0:
+            said = [line.strip() for line in p.stderr.splitlines() if line.strip()]
+            raise Refused(said[-1] if said else f"git fetch exited {p.returncode}")
+        return [r for r in read_releases(tmp) if r["package"] == name]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def outside_check(api):
+    """What the kernel at `api` means for each package its `[outside]` table
+    names (#2244), as (lines, behind). Such a package isn't carried, so a
+    kernel release can't widen its range as it does the carried ones'; it
+    reads the package's own tags and says, of the newest release the line a
+    game is told to write (`version` there) resolves to, whether its
+    `engine` range admits `api`, and if not, the release to make in that
+    repository. `behind` counts those; one that can't be read is said, not
+    counted."""
+    outside = tomllib.loads(read(manifest_path(KERNEL))).get("outside", {})
+    lines, behind = [], 0
+    for name, entry in sorted(outside.items()):
+        url, line_range = entry.get("git"), entry.get("version", "*")
+        if not url:
+            lines.append(f"{name} (outside): [outside] gives it no `git`, so its releases can't be read")
+            continue
+        try:
+            rels = outside_releases(name, url)
+        except Refused as e:
+            lines.append(f"{name} (outside, {url}) can't be read ({e}): check by hand that its newest "
+                         f"release's engine range admits {api}")
+            continue
+        if not rels:
+            lines.append(f"{name} (outside, {url}) has no release yet (no {name}-v* tag): its first "
+                         f"must admit {api}, as engine = \"{caret(api)}\" does")
+            continue
+        newest = lambda rs: max(rs, key=lambda r: order(version(r["version"])))  # noqa: E731
+        in_line = [r for r in rels if admits(line_range, r["version"])]
+        ok = [r for r in in_line if admits(r["engine"], api)]
+        if ok:
+            r = newest(ok)
+            lines.append(f"{name} (outside, {url}): {r['version']} ({r['tag']}) says engine = \"{r['engine']}\", "
+                         f"which admits {api}")
+            continue
+        behind += 1
+        last = newest(in_line or rels)
+        try:
+            wider = widened(last["engine"], api, name)
+        except Refused:
+            wider = caret(api)
+        said = (f"{name} (outside, {url}): its newest release {last['version']} ({last['tag']}) says "
+                f"engine = \"{last['engine']}\", which {api} leaves behind, so a game's "
+                f"`{name} = {{ version = \"{line_range}\", git = \"{url}\" }}` won't build on this engine. "
+                f"In that repository, release {name} {patched(last['version'])} with engine = \"{wider}\"")
+        later = [r for r in rels if r not in in_line and admits(r["engine"], api)]
+        if later:
+            r = newest(later)
+            said += (f", or move [outside] {name}'s version past \"{line_range}\": "
+                     f"{r['version']} ({r['tag']}) admits {api}")
+        lines.append(said)
+    return lines, behind
+
+
+def outside_cmd(opts):
+    """`outside [--api <v>]`: `outside_check` on its own, at the kernel's
+    `api` on disk or the one given; exit 1 when one is left behind."""
+    api = opts.get("api") or tomllib.loads(read(manifest_path(KERNEL)))["package"]["api"]
+    version(api)
+    lines, behind = outside_check(api)
+    for line in lines or ["the kernel's [outside] table names no package"]:
+        print(f"package-release: {line}")
+    return 1 if behind else 0
+
+
 def record_surfaces(names):
     """A release records the surface it releases (#2118): each released
     package's `packages/<name>/surface.txt`, from a `flint` built with every
@@ -592,7 +692,11 @@ def release(args):
         if engine:
             raise Refused("the kernel has no engine range: --engine is a package's")
         edits, said = kernel_edits(ver, base_commit)
+        # The packages it doesn't carry: their ranges are theirs to widen,
+        # so the release says which it leaves behind (#2244)
+        outside_said, _ = outside_check(ver)
     else:
+        outside_said = []
         text = set_key(read(path), "package", "version", ver, path)
         said = [f"{name} {current} -> {ver}"]
         if engine:
@@ -623,6 +727,10 @@ def release(args):
         ]
         if others:
             print(f"\nThe re-released packages' tags, made after the merge too: {', '.join(others)}")
+        if outside_said:
+            print("\nThe packages kept outside, which this release can't edit:")
+            for line in outside_said:
+                print(f"package-release: outside: {line}")
         print(f"\nThe tag package-release.yml makes after the merge: {tag}, annotated, its message:\n")
         print(msg)
         return 0
@@ -638,6 +746,8 @@ def release(args):
             raise Refused(f"the release wrote outside {folder} (" + ", ".join(outside) + "): put back, nothing released")
     for line in said:
         print(f"package-release: {line}")
+    for line in outside_said:
+        print(f"package-release: outside: {line}")
     record_surfaces([name] + [
         p.split("/")[1] for p in edits if p.startswith("packages/") and p.endswith("/package.toml") and p != path
     ])
@@ -869,6 +979,18 @@ def self_test():
         (tree / "changelog").mkdir()
         (tree / "packages/toy").mkdir()
         shutil.copyfile(REPO / FIXTURES / "toy/package.toml", tree / "packages/toy/package.toml")
+        # The kernel's [outside] table names two packages kept elsewhere
+        # (#2244): rhythm, a repository here with release tags, and one
+        # whose repository isn't there. Nothing in the self-test asks GitHub
+        far, gone = tmp / "rhythm", (tmp / "gone").as_posix()
+        kernel_toml = tree / manifest_path(KERNEL)
+        text = kernel_toml.read_text(encoding="utf-8")
+        table = ("[outside]\n"
+                 f'rhythm = {{ git = "{far.as_posix()}", version = "^0.1", commands = ["music chart"] }}\n'
+                 f'gone = {{ git = "{gone}", version = "^0.1" }}\n\n')
+        m = re.search(r"^\[outside\]\r?\n.*?(?=^\[)", text, re.S | re.M)
+        text = text[:m.start()] + table + text[m.end():] if m else text.replace("[provides]", table + "[provides]", 1)
+        kernel_toml.write_text(text, encoding="utf-8")
 
         def sh(*a, check_ok=True, input=None):
             p = subprocess.run(a, cwd=tree, capture_output=True, text=True, encoding="utf-8", errors="replace", input=input)
@@ -1044,6 +1166,45 @@ def self_test():
         g("fetch", "-q", "origin", "+refs/tags/*:refs/tags/*")
         g("checkout", "--", ".")
 
+        print(f"package-releases: self-test: outside packages ({api} -> {api_2})")
+        far.mkdir()
+        (far / "package.toml").write_text("[package]\nname = \"rhythm\"\n", encoding="utf-8")
+
+        def far_git(*a):
+            subprocess.run(["git", *a], cwd=far, check=True, capture_output=True)
+
+        def far_release(ver, rng):
+            """A release as rhythm's own workflow tags it, with `message`."""
+            msg = tmp / "far-message.txt"
+            msg.write_text(outside_message({"package": {"name": "rhythm", "version": ver, "engine": rng}}, ""), encoding="utf-8")
+            far_git("tag", "-a", "--cleanup=verbatim", "-F", str(msg), f"rhythm-v{ver}")
+
+        far_git("init", "-q", "-b", "main")
+        far_git("config", "user.name", "self-test")
+        far_git("config", "user.email", "self-test@example.invalid")
+        far_git("add", "-A")
+        far_git("commit", "-q", "-m", "rhythm")
+        far_release("0.1.0", caret(api))
+        # A later release past the line's ^0.1, on the new api
+        far_release("0.2.0", caret(api_2))
+        p = tool("outside")
+        check(p.returncode == 0 and f'0.1.0 (rhythm-v0.1.0) says engine = "{caret(api)}", which admits {api}' in p.stdout,
+              f"outside: a release whose range admits the kernel is said so: {p.stdout}{p.stderr}")
+        check("gone (outside" in p.stdout and "can't be read" in p.stdout and p.stdout.count("\n") == 2,
+              f"outside: a repository that isn't there is said, not counted: {p.stdout}")
+        wider = widened(caret(api), api_2, "rhythm")
+        p = rel("engine", api_2, "--dry-run", "--no-lock")
+        check(p.returncode == 0 and f'engine = "{caret(api)}", which {api_2} leaves behind' in p.stdout
+              and f'release rhythm 0.1.1 with engine = "{wider}"' in p.stdout
+              and "move [outside] rhythm's version past \"^0.1\": 0.2.0 (rhythm-v0.2.0)" in p.stdout,
+              f"a kernel release names the outside release it leaves behind, the one to make, and the later one: {p.stdout}{p.stderr}")
+        p = tool("outside", "--api", api_2)
+        check(p.returncode == 1 and "leaves behind" in p.stdout, f"outside --api: exit 1 when one is left behind: {p.stdout}")
+        far_release("0.1.1", wider)
+        p = tool("outside", "--api", api_2)
+        check(p.returncode == 0 and f'0.1.1 (rhythm-v0.1.1) says engine = "{wider}", which admits {api_2}' in p.stdout,
+              f"outside: once rhythm widens its range, the kernel's {api_2} leaves nothing behind: {p.stdout}{p.stderr}")
+
         print(f"package-releases: self-test: a kernel minor ({api} -> {api_2})")
         # Two packages the new api is outside, one changed on the branch and
         # one not: sprite and physics, unless a release left either admitting it
@@ -1144,6 +1305,8 @@ def main(argv):
             return tag(opts)
         if cmd == "list":
             return list_cmd(opts)
+        if cmd == "outside":
+            return outside_cmd(opts)
         if cmd == "message":
             return message_cmd(opts)
         print(__doc__, file=sys.stderr)
