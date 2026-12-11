@@ -574,3 +574,114 @@ fn a_streamed_tiles_trees_are_entities_by_patch_near_the_camera() {
         "the trunks follow the tiles in: {patched:?} against {whole:?}"
     );
 }
+
+const TRACKS: &str = "tests/fixtures/scenes/terrain/stream_tracks.scene.toml";
+
+/// Stream Tracks drawn at 0 s and 26 s of its scripts' time, with `extra`
+/// flags, as PNG bytes; `None` without a GPU.
+fn tracks_moments(name: &str, extra: &[&str]) -> Option<[Vec<u8>; 2]> {
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to draw Stream Tracks on");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["render", TRACKS, "--output"])
+        .arg(&out_png)
+        .args(["--width", "320", "--height", "180", "--no-grid"])
+        .args(["--scripts", "--time", "0,26"])
+        .args(extra)
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    Some([0, 1].map(|i| std::fs::read(dir.join(format!("{name}_{i:04}.png"))).unwrap()))
+}
+
+/// #1987: a tile's tracks are kept while it is out and drawn again when it
+/// comes back. Stream Tracks presses a zig-zag into the west tile at the
+/// start; its camera flies east until that tile goes (past its 125 m) and
+/// back to where it started. The frame at 26 s is the frame at 0 to the
+/// byte, and the same flight with no tracks (the skier's script off) is
+/// another frame, so the tracks are in both.
+#[test]
+fn a_tiles_tracks_are_drawn_again_when_it_streams_back_in() {
+    let Some([start, back]) = tracks_moments("tracks", &[]) else {
+        return;
+    };
+    assert!(start == back, "the tile came back without its tracks");
+    let Some([bare, _]) = tracks_moments("bare", &["--set", "skier.script.enabled=false"]) else {
+        return;
+    };
+    let (start, bare) = (
+        image::load_from_memory(&start).unwrap().to_rgb8(),
+        image::load_from_memory(&bare).unwrap().to_rgb8(),
+    );
+    let marked = start
+        .pixels()
+        .zip(bare.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
+        .count();
+    assert!(marked > 500, "only {marked} pixels show the tracks");
+}
+
+/// #1987: a playtest reads a track where it was pressed whether its tile
+/// is in or not: the field is the CPU's, kept while the tile is out
+/// (`track_keep`, default on). Read at the start, at 11.5 s (the camera
+/// at x 720, the west tile out) and at 25 s (back).
+#[test]
+fn a_tracks_depth_is_read_the_same_with_its_tile_in_out_and_back() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let test_script = dir.join("read_tracks.rhai");
+    std::fs::write(
+        &test_script,
+        r#"
+fn read(key) {
+    // Halfway along the first groove, from (100, 354) to (130, 362)
+    test_log(key, terrain_track(115.0, 358.0).depth);
+}
+
+fn on_update() {
+    let t = total_time();
+    if t < 0.5 { read("home"); }
+    if t > 11.4 && t < 11.6 { read("away"); }
+    if t > 25.0 { read("back"); }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["--json", "playtest", TRACKS, "--exit-after", "25.5"])
+        .arg("--test-script")
+        .arg(&test_script)
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    let log = &report["log"];
+    let depth = |k: &str| {
+        log[k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {report:#}"))
+    };
+    let home = depth("home");
+    assert!(home > 0.1, "the groove's middle is {home} m deep");
+    assert_eq!(depth("away"), home, "read with the tile out");
+    assert_eq!(depth("back"), home, "read with the tile back");
+}

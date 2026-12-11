@@ -22,7 +22,7 @@
 // The web writes no file: the report's types go unused there
 #![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
-use super::frame_history::FrameHistory;
+use super::frame_history::{FrameHistory, SubsystemKey};
 use super::pacing::Spread;
 use super::perf::Phase;
 use flint_core::sound::SoundReport;
@@ -54,6 +54,10 @@ pub(crate) struct RunTotals {
     /// By the history's script index (`FrameHistory::script_names`)
     script_sum: Vec<f64>,
     script_max: Vec<f32>,
+    /// By the history's subsystem index (`FrameHistory::subsystem_keys`,
+    /// #2259)
+    subsystem_sum: Vec<f64>,
+    subsystem_max: Vec<f32>,
     /// Each frame's wall time, begin to begin, summed (#1414)
     frame_ms_sum: f64,
     /// The frames the hitch detector judged hitches, and their wall time
@@ -106,12 +110,21 @@ impl RunTotals {
                 self.script_sum[i] += ms as f64;
                 self.script_max[i] = self.script_max[i].max(ms);
             }
+            if self.subsystem_sum.len() < f.subsystems.len() {
+                self.subsystem_sum.resize(f.subsystems.len(), 0.0);
+                self.subsystem_max.resize(f.subsystems.len(), 0.0);
+            }
+            for (i, &ms) in f.subsystems.iter().enumerate() {
+                self.subsystem_sum[i] += ms as f64;
+                self.subsystem_max[i] = self.subsystem_max[i].max(ms);
+            }
         }
     }
 
     /// The run's CPU side: each phase, in frame order, and each script
-    /// that ran, slowest mean first.
-    pub(crate) fn cpu(&self, names: &[String]) -> Cpu {
+    /// that ran and each subsystem at each stage it took time at
+    /// (`keys`, #2259), slowest mean first.
+    pub(crate) fn cpu(&self, names: &[String], keys: &[SubsystemKey]) -> Cpu {
         let n = self.frames.max(1) as f64;
         let phases: Vec<Timed> = Phase::ALL
             .iter()
@@ -134,6 +147,26 @@ impl RunTotals {
             })
             .collect();
         scripts.sort_by(|a, b| b.mean_ms.total_cmp(&a.mean_ms));
+        let mut subsystems: Vec<SubsystemTimed> = self
+            .subsystem_sum
+            .iter()
+            .zip(&self.subsystem_max)
+            .zip(keys)
+            // A row a frame's preemption put over the floor once is noise:
+            // listed only for a mean of a microsecond, or one frame's spike
+            .filter(|((&sum, &max), _)| {
+                sum / n >= super::subsystem::FLOOR_MS as f64 || max >= SUBSYSTEM_SPIKE_MS
+            })
+            .map(|((&sum, &max), k)| SubsystemTimed {
+                name: k.name.to_string(),
+                stage: k.stage.to_string(),
+                phase: k.phase.label().to_string(),
+                place: k.place,
+                mean_ms: sum / n,
+                max_ms: max,
+            })
+            .collect();
+        subsystems.sort_by(|a, b| b.mean_ms.total_cmp(&a.mean_ms));
         Cpu {
             frames: self.frames,
             // The player's own work: every phase but the swapchain's waits
@@ -145,6 +178,7 @@ impl RunTotals {
                 .sum(),
             phases,
             scripts,
+            subsystems,
         }
     }
 
@@ -532,6 +566,34 @@ pub(crate) struct Cpu {
     pub work_ms: f64,
     pub phases: Vec<Timed>,
     pub scripts: Vec<Timed>,
+    /// Each subsystem at each stage it took time at (#2259), slowest mean
+    /// first: one whose mean is a microsecond or more, or whose worst frame
+    /// took 0.1 ms (a frame's calls under a microsecond aren't counted in a
+    /// row at all). A row's
+    /// `phase` is the perf phase the stage ran in, so the rows of a phase
+    /// add up to the subsystems' share of it.
+    pub subsystems: Vec<SubsystemTimed>,
+}
+
+/// A subsystem at a stage whose mean is under a microsecond is a row of
+/// `cpu.subsystems` only when one frame took this long there.
+const SUBSYSTEM_SPIKE_MS: f32 = 0.1;
+
+/// One subsystem at one stage over the run (#2259).
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SubsystemTimed {
+    /// `Subsystem::name`, or `extensions` for the game's own
+    pub name: String,
+    /// The stage (`sound`), a fixed step's stage (`integrate`) or the hook
+    /// (`post_encode`, `ui`, `frame_inputs`, `late_models`)
+    pub stage: String,
+    /// The perf phase it ran in, as `cpu.phases` names it
+    pub phase: String,
+    /// Its place in the run order, which tells two of one name apart
+    /// (65535: the extensions)
+    pub place: u16,
+    pub mean_ms: f64,
+    pub max_ms: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -618,7 +680,7 @@ impl PerfReport {
             draws: numbers.draws,
             gpu_objects: numbers.gpu_objects,
             gpu_memory: numbers.gpu_memory,
-            cpu: RunTotals::default().cpu(&[]),
+            cpu: RunTotals::default().cpu(&[], &[]),
             throughput: None,
             gpu: None,
             hitches: Hitches::default(),
@@ -798,7 +860,10 @@ impl super::PlayerApp {
         let mut report = PerfReport::new(numbers, scene, run, self.report_machine());
         report.pass_knobs = self.pass_knob_words();
         if let Some(to) = &self.stats.report {
-            report.cpu = to.totals.cpu(self.stats.perf.script_names());
+            report.cpu = to.totals.cpu(
+                self.stats.perf.script_names(),
+                self.stats.perf.subsystem_keys(),
+            );
             report.throughput = to
                 .totals
                 .throughput(&report.cpu, self.report_display(numbers));
@@ -1057,6 +1122,7 @@ mod tests {
             "cpu.phases[].mean_ms",
             "cpu.phases[].max_ms",
             "cpu.scripts",
+            "cpu.subsystems",
             "throughput",
             "throughput.mean_ms",
             "throughput.frames",
@@ -1246,7 +1312,7 @@ mod tests {
         totals.add_closed(&history, 2.0, |_| false);
         // Adding again adds nothing new
         totals.add_closed(&history, 2.0, |_| false);
-        let cpu = totals.cpu(&[]);
+        let cpu = totals.cpu(&[], &[]);
         assert_eq!(cpu.frames, 4, "frames at game time 2, 3, 4 and 5");
         let render = cpu.phases.iter().find(|p| p.name == "render").unwrap();
         assert!(render.mean_ms > 3.0 && render.max_ms > 3.0, "{render:?}");
@@ -1291,7 +1357,7 @@ mod tests {
     }
 
     fn throughput_of(totals: &RunTotals, display: Display) -> Throughput {
-        totals.throughput(&totals.cpu(&[]), display).unwrap()
+        totals.throughput(&totals.cpu(&[], &[]), display).unwrap()
     }
 
     /// #1414's first box: a run whose frames the GPU holds (unpaced, light
@@ -1388,6 +1454,6 @@ mod tests {
         assert!((t.steady_ms.unwrap() - 7.0).abs() < 0.01, "{t:?}");
         // No frame yet: no throughput
         let none = RunTotals::default();
-        assert!(none.throughput(&none.cpu(&[]), IMMEDIATE).is_none());
+        assert!(none.throughput(&none.cpu(&[], &[]), IMMEDIATE).is_none());
     }
 }

@@ -119,9 +119,18 @@ the `hud` phase (0.9), `sync` (0.6) and `anim/fx`
 (0.45). 139 draw calls a frame, 1.4 M triangles in the scene and 1.3 M in
 the shadows, about 2,500 chunk levels LOD-culled.
 
-The integrated GPU misses: it is GPU-bound at 19.4 ms, of which SSAO is
-7.95, the scene pass 6.8 and the shadows 2.5. The lever is SSAO at half
-resolution (#1976); the CPU's 5.2 ms would hold 60 fps.
+The integrated GPU missed: it was GPU-bound at 19.4 ms, of which SSAO was
+7.95, the scene pass 6.8 and the shadows 2.5. Since #1976 the player draws
+SSAO at half resolution on an integrated GPU (the quality key
+`ssao_half_res`), and the same loop holds (2026-12-10, the same laptop):
+
+| Intel Graphics | Frame p50 | p90 | p99 | GPU | SSAO |
+|---|---:|---:|---:|---:|---:|
+| `ssao_half_res=off` (the full pass) | 20.2 ms | 25.4 ms | 37.5 ms | 20.2 ms | 8.0 ms |
+| The default (half resolution) | **16.0 ms** | 20.1 ms | 23.9 ms | 16.0 ms | 2.6 ms |
+
+On the RTX, where it stays off, turning it on takes SSAO from 1.33 to 0.58
+ms and the frame's p50 from 4.5 to 4.3 ms.
 
 **What it took.** At the pines' first density (0.004, about 3,000 meshed
 pines a forest tile) the same loop on the RTX ran p50 4.6 ms but p90 14.7

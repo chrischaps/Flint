@@ -17,6 +17,10 @@ answer:
   The hitches track has all three.
 - `calm.trace.json`: the same game with no stalls, whose `encode_to` takes
   0.4 ms a frame where the stall trace's takes 0.9: what `diff` must find.
+- `subsystem.trace.json` (#2259): the calm game with its subsystems timed
+  one by one, `audio` and `stall` inside `subsystems` at the `sound` stage
+  every frame, and `stall` taking 20 ms there in frame 111: what `explain`
+  must name, with the stage.
 """
 
 import json
@@ -63,7 +67,7 @@ class Writer:
         )
 
 
-def trace(stalls, encode_ms):
+def trace(stalls, encode_ms, subsystems=False):
     w = Writer()
     main, io = w.track("main"), w.track("io")
     frames, phases, gpu, hitches, notes = [], [], [], [], []
@@ -94,6 +98,16 @@ def trace(stalls, encode_ms):
         w.x(main, "script::call", call, t - call, frame=f, depth=2, detail="scripts/stall.rhai")
         t += 0.01
         w.x(main, "run_scripts", rs_start, t - rs_start, frame=f, depth=1)
+        if subsystems:
+            # The stage's scope, each subsystem's inside it (#2259)
+            stage_start = t
+            t += 0.005
+            w.x(main, "audio", t, 0.03 + jitter, frame=f, depth=2)
+            t += 0.03 + jitter
+            held = 20.0 if f == 111 else 0.002
+            w.x(main, "stall", t, held, frame=f, depth=2)
+            t += held + 0.005
+            w.x(main, "subsystems", stage_start, t - stage_start, frame=f, depth=1, detail="sound")
         scripts_end = t
         w.x(main, "tick", tick_start, t - tick_start, frame=f, depth=0)
         # sync: the renderer's prepare, and a model load when there is one
@@ -135,6 +149,8 @@ def trace(stalls, encode_ms):
         ]:
             if stalls and f == at:
                 hitches.append((start, t - start, cause))
+        if subsystems and f == 111:
+            hitches.append((start, t - start, "subsystem stall at sound 20.0 ms"))
 
     tid = w.track("frames")
     for f, start, dur in frames:
@@ -167,6 +183,8 @@ def trace(stalls, encode_ms):
         "written_by": "tests/fixtures/traces/make_traces.py",
         "reason": "hitch at t=0.420 s, 104.2 ms: script stall.rhai:on_update 100.1 ms"
         if stalls
+        else "hitch at t=0.380 s, 24.3 ms: subsystem stall at sound 20.0 ms"
+        if subsystems
         else "exit",
         "scene": "flint-examples/hitch_metronome.scene.toml",
         "build": "debug",
@@ -180,3 +198,4 @@ def trace(stalls, encode_ms):
 
 (HERE / "stall.trace.json").write_text(trace(True, 0.9), newline="\n")
 (HERE / "calm.trace.json").write_text(trace(False, 0.4), newline="\n")
+(HERE / "subsystem.trace.json").write_text(trace(False, 0.4, subsystems=True), newline="\n")

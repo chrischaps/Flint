@@ -1650,6 +1650,7 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
             FalloffShape::Edge,
             FalloffShape::Radial,
             FalloffShape::Gradient,
+            FalloffShape::Line,
         ] {
             if ui
                 .selectable_label(f.shape == s, format!("{s:?}"))
@@ -1679,6 +1680,16 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
             f.direction = [r.sin(), -r.cos()];
             dirty = true;
         }
+    }
+    if f.shape == FalloffShape::Line {
+        // The points are drawn in the recipe; here only the band's size
+        dirty |= drag_f64(ui, "Radius", &mut f.radius, 0.001, 0.0..=0.5);
+        ui.label(format!(
+            "{} points (radii {}, weights {}): edit them in the recipe",
+            f.points.len(),
+            if f.radii.is_empty() { "unset" } else { "set" },
+            if f.weights.is_empty() { "unset" } else { "set" },
+        ));
     }
     dirty |= drag_f64(ui, "Width", &mut f.width, 0.005, 0.0..=1.0);
     dirty |= drag_f64(ui, "Curve", &mut f.curve, 0.05, 0.05..=8.0);

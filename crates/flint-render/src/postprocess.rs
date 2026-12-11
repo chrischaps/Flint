@@ -476,6 +476,9 @@ pub struct PostProcessResources {
     /// that meters, and when it next settles at once.
     pub(crate) exposure: std::sync::OnceLock<crate::auto_exposure::ExposureTargets>,
     pub(crate) exposure_settle: crate::auto_exposure::Settle,
+    /// SSAO at half resolution's targets (#1976), made the first frame
+    /// that draws it.
+    pub(crate) ssao_half: std::sync::OnceLock<crate::ssao_half::HalfTargets>,
 }
 
 /// A single level in the bloom mip chain.
@@ -558,6 +561,9 @@ pub struct PostProcessPipeline {
     /// The auto exposure meter's pipelines (#1891), built the first frame
     /// that meters.
     auto_exposure: std::sync::OnceLock<std::sync::Arc<crate::auto_exposure::ExposurePipelines>>,
+    /// SSAO at half resolution's own pipelines (#1976), built the first
+    /// frame that draws it.
+    pub(crate) ssao_half: std::sync::OnceLock<crate::ssao_half::HalfPipelines>,
     /// What the composite binds as the meter's state when nothing meters:
     /// never read, since the composite then takes `exposure`.
     exposure_unit: CountedBuffer,
@@ -1667,6 +1673,7 @@ impl PostProcessPipeline {
             // FXAA is created on demand via ensure_fxaa_resources (ADR 0050)
             fxaa: None,
             auto_exposure: std::sync::OnceLock::new(),
+            ssao_half: std::sync::OnceLock::new(),
             exposure_unit,
             exposure_asks: Default::default(),
             bloom_exposed: std::sync::OnceLock::new(),
@@ -1948,9 +1955,14 @@ impl PostProcessPipeline {
             inv_projection: camera.inverse_projection_matrix(),
             projection: camera.projection_matrix(),
             kernel: self.ssao_kernel,
-            noise_scale: [resources.width as f32 / 4.0, resources.height as f32 / 4.0],
+            noise_scale: crate::ssao_half::noise_scale(
+                resources.width,
+                resources.height,
+                config.ssao_half_res,
+            ),
             radius: config.ssao_radius,
-            bias: config.ssao_bias,
+            // x1 at full resolution: the bias as set, bit for bit
+            bias: config.ssao_bias * crate::ssao_half::bias_scale(config.ssao_half_res),
             intensity: config.ssao_intensity,
             near: camera.near,
             far: camera.far,
@@ -2008,6 +2020,19 @@ impl PostProcessPipeline {
                 ],
             })
         });
+
+        // At half resolution (#1976): its own four steps, ending where the
+        // blur below does
+        if config.ssao_half_res {
+            let groups = crate::ssao_half::SsaoGroups {
+                uniform: &uniform_bg,
+                depth: &depth_bg,
+                noise: &noise_bg,
+            };
+            let inv_projection = camera.inverse_projection_matrix();
+            self.run_ssao_half(queue, encoder, device, resources, groups, inv_projection);
+            return;
+        }
 
         // SSAO generation pass → writes to resources.ssao_view
         fullscreen_pass(
@@ -2818,6 +2843,9 @@ impl PostProcessResources {
         if let Some(v) = &self.fog_veil {
             bytes += bytes_of(&v.behind) + bytes_of(&v.veil);
         }
+        if let Some(h) = self.ssao_half.get() {
+            bytes += h.bytes();
+        }
         bytes
     }
 
@@ -2991,6 +3019,7 @@ impl PostProcessResources {
             binds: Default::default(),
             exposure: std::sync::OnceLock::new(),
             exposure_settle: Default::default(),
+            ssao_half: std::sync::OnceLock::new(),
         }
     }
 }

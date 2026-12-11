@@ -1,0 +1,65 @@
+# Tracks in the snow (#1987): the snow golden's slope (snow.scene.toml)
+# with a skier's carve down the powder, two grooves in S-turns that skid
+# to a stop, and a straight line down the ice that barely marks it. The
+# tracks are stamped by scripts/tracks.rhai at the start, so the case runs
+# with --scripts.
+#
+#   cargo run --bin flint -- render packages/terrain/goldens/scenes/tracks.scene.toml --scripts --output tracks.png --no-grid
+
+[scene]
+name = "Tracks In The Snow"
+version = "1.0"
+description = "A carve and a skid down powder, a faint line down ice (#1987)"
+
+[camera]
+position = [22.0, 9.0, -52.0]
+target = [10.0, 6.0, -20.0]
+fov = 55.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.70, 0.78, 0.90]
+fog_density = 0.0018
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.26, 0.58, 1.0]
+horizon_color = [0.66, 0.76, 0.90, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.15
+
+# Low and ahead, a little right, about 24 degrees up: it rakes the ripples,
+# lights the cliff's face (to the left, facing -x) and lies where the view
+# reflects off the ice chute, so the ice glints and the powder beside it
+# only brightens
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.35, 0.40, 0.85]
+color = [1.0, 0.93, 0.84]
+intensity = 3.0
+
+[entities.slope]
+archetype = "terrain"
+[entities.slope.transform]
+position = [-60, 0, -60]
+[entities.slope.terrain]
+heightmap = "../../../../tests/fixtures/scenes/terrain/snow/height.png"
+splat_map = "../../../../tests/fixtures/scenes/terrain/snow/splat.png"
+width = 120.0
+depth = 120.0
+height_scale = 40.0
+chunk_resolution = 32
+texture_tile = 12.0
+roughness = 0.9
+layer0_texture = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+layer0_normal = "../../../../tests/fixtures/scenes/terrain/snow/ripples_normal.png"
+layer0_roughness = 0.95
+layer1_texture = "../../../../tests/fixtures/scenes/terrain/snow/ice.png"
+layer1_roughness = 0.18
+layer2_texture = "../../../../tests/fixtures/scenes/terrain/snow/strata.png"
+layer2_triplanar = true
+
+[entities.skiers]
+[entities.skiers.script]
+source = "tracks.rhai"

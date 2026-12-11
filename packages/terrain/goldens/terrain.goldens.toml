@@ -67,6 +67,17 @@ name = "terrain-snow-roughness"
 scene = "packages/terrain/goldens/scenes/snow.scene.toml"
 args = ["--no-grid", "--debug-mode", "metalrough"]
 
+# Tracks in the snow (#1987): the snow slope with a skier's two grooves
+# carved down the powder in S-turns and the skid that stopped them, stamped
+# by the scene's script (`--scripts`), seen from above the stop. The
+# grooves are a normal leaned by the track field's slope, a bluer floor and
+# the ripples pressed out of a skid; the terrain draws through
+# `fs_layered_tracked`. Every case above stamps nothing, so draws as before
+[[case]]
+name = "terrain-tracks"
+scene = "packages/terrain/goldens/scenes/tracks.scene.toml"
+args = ["--no-grid", "--scripts", "--target", "10,3,-38", "--distance", "14", "--pitch", "35", "--yaw", "160"]
+
 # Distance LOD with no seams (#1822): hills at a grazing angle (`--pitch 5`)
 # with chunks at all three levels, where a slit between two levels would
 # show the sky. The tolerance is tight on purpose: the same frame drawn with

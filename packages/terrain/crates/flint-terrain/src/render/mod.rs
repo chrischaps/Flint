@@ -24,11 +24,14 @@ mod chunk_buffers;
 mod chunks;
 pub mod impostor;
 mod pipeline;
+mod tracks;
 
 pub use chunks::TerrainSplat;
 pub use pipeline::{
-    source, TerrainFrameFlags, TerrainLayerUniforms, TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR,
+    source, tracked_source, TerrainFrameFlags, TerrainLayerUniforms, TerrainUniforms, LAYER_NORMAL,
+    LAYER_TRIPLANAR,
 };
+pub use tracks::{TrackSync, TrackUniforms, COLS as TRACK_ATLAS_COLS};
 
 use crate::components as comp;
 use crate::terrain::LayerSurface;
@@ -40,7 +43,7 @@ use flint_geometry::terrain_chunk::TerrainChunk;
 use flint_render::feature::*;
 use flint_render::gpu_counts::CountedQueue;
 use flint_render::{DebugMode, TextureCache};
-use pipeline::{TerrainDebugPipelines, TerrainDrawCall, TerrainPipeline};
+use pipeline::{TerrainDebugPipelines, TerrainDrawCall, TerrainPipeline, TrackedPipelines};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -117,6 +120,12 @@ pub struct TerrainFeature {
     /// calls that are handed none: a staged tile's chunks and the editor's
     /// geometry write their vertices through it (#1948).
     queue: Option<wgpu::Queue>,
+    /// The tracks in the snow (#1987): the atlas and the page tables, made
+    /// by the first [`sync_tracks`](Self::sync_tracks).
+    tracks: Option<tracks::TrackGpu>,
+    /// The tracked lit pipelines (#1987): built the first frame a terrain
+    /// with tracks over it draws, and again at each MSAA change after.
+    tracked: Option<Arc<TrackedPipelines>>,
 }
 
 impl TerrainFeature {
@@ -803,6 +812,39 @@ impl TerrainFeature {
         self.named = 0;
         self.lod_distance = 0.0;
         self.rim = None;
+        if let Some(tracks) = &mut self.tracks {
+            tracks.forget(&mut []);
+        }
+    }
+
+    /// Hand the GPU the tracks `field` changed since the last call (#1987):
+    /// the terrain package's subsystem calls it once a frame, at its sync,
+    /// after every stamp of the frame. Pages over a drawn terrain go into
+    /// the atlas (what changed of each, a rectangle a level), each terrain a
+    /// page lies over gets its page table, and a page over no drawn terrain
+    /// gives its slot back.
+    pub fn sync_tracks(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        field: &mut flint_geometry::tracks::TrackField,
+    ) -> TrackSync {
+        let gpu = self
+            .tracks
+            .get_or_insert_with(|| tracks::TrackGpu::new(device));
+        gpu.sync(device, queue, &mut self.terrains, field)
+    }
+
+    /// How many drawn terrains have tracks over them (#1987).
+    pub fn tracked_count(&self) -> usize {
+        self.terrains.iter().filter(|t| t.tracks.is_some()).count()
+    }
+
+    /// The track pages in the atlas and its bytes (#1987).
+    pub fn track_pages(&self) -> (usize, u64) {
+        self.tracks
+            .as_ref()
+            .map_or((0, 0), |t| (t.resident(), t.bytes()))
     }
 
     /// The chunks the last full loads made, every terrain's.
@@ -853,7 +895,15 @@ impl TerrainFeature {
     /// scene pass under `view` (#1817), the choice it makes: a debug view's
     /// `fs_debug`, the overlay's lit under its lines, else lit, each plain
     /// or layered (#1823).
-    fn pipeline_name(&self, layered: bool, view: DebugMode) -> &'static str {
+    fn pipeline_name(&self, layered: bool, tracked: bool, view: DebugMode) -> &'static str {
+        let lit =
+            !(self.debug.is_some() && (view.as_u32() != 0 || view == DebugMode::WireframeOverlay));
+        if tracked && lit && self.tracked.is_some() {
+            return match layered {
+                true => "terrain layered tracked",
+                false => "terrain tracked",
+            };
+        }
         match (self.debug.is_some(), layered) {
             (true, false) if view.as_u32() != 0 => "terrain debug",
             (true, true) if view.as_u32() != 0 => "terrain debug layered",
@@ -862,6 +912,45 @@ impl TerrainFeature {
             (_, true) if self.layered.is_some() => "terrain layered",
             _ => "terrain",
         }
+    }
+
+    /// The pipeline a terrain's chunks draw through in the scene pass, and
+    /// its tracks' group 3 when it draws through a tracked twin (#1987): a
+    /// debug view draws through `fs_debug` and the wireframe overlay lit
+    /// under its lines (#1692), once their pipelines are made; a layered
+    /// terrain (#1823) through each one's layered twin; a terrain with
+    /// tracks over it through the tracked twins (the debug views draw it as
+    /// any other).
+    fn scene_pipeline<'a>(
+        &'a self,
+        lit: &'a TerrainPipeline,
+        terrain: &'a TerrainRenderer,
+    ) -> (&'a wgpu::RenderPipeline, Option<&'a wgpu::BindGroup>) {
+        let layered = terrain.layered;
+        let pipeline = match (&self.debug, &self.layered) {
+            (Some(d), _) if self.view.as_u32() != 0 => match layered {
+                true => &d.shaded_layered,
+                false => &d.shaded,
+            },
+            (Some(d), _) if self.view == DebugMode::WireframeOverlay => match layered {
+                true => &d.layered_under_lines,
+                false => &d.lit_under_lines,
+            },
+            _ => match (&terrain.tracks, &self.tracked) {
+                (Some(t), Some(p)) => {
+                    let p = match layered {
+                        true => &p.layered,
+                        false => &p.plain,
+                    };
+                    return (p, Some(&t.bind_group));
+                }
+                _ => match &self.layered {
+                    Some(l) if layered => &**l,
+                    _ => &lit.pipeline,
+                },
+            },
+        };
+        (pipeline, None)
     }
 
     /// The layered lit pipeline over the lit one, keyed as it is.
@@ -1011,6 +1100,12 @@ impl RenderFeature for TerrainFeature {
         if self.layered.is_some() {
             self.layered = Some(Self::layered_pipeline(device, &lit, cx.cache_key()));
         }
+        if self.tracked.is_some() {
+            self.tracked = self
+                .tracks
+                .as_ref()
+                .map(|t| Arc::new(lit.tracked_pipelines(device, t.layout())));
+        }
         self.pipeline = Some(lit);
         self.transform_layout = Some(layouts.transform.clone());
     }
@@ -1038,6 +1133,12 @@ impl RenderFeature for TerrainFeature {
                 self.layered = Some(Self::layered_pipeline(cx.device, lit, key));
             }
         }
+        // Tracks over a terrain (#1987): their pipelines, the first frame
+        if self.tracked.is_none() && self.tracked_count() > 0 {
+            if let (Some(lit), Some(tracks)) = (&self.pipeline, &self.tracks) {
+                self.tracked = Some(Arc::new(lit.tracked_pipelines(cx.device, tracks.layout())));
+            }
+        }
         // A debug view of a terrain (#1692): its pipelines and, for the two
         // wireframes, each chunk shape's edges, made the first frame one draws
         let lines = wireframe(cx.debug);
@@ -1057,7 +1158,9 @@ impl RenderFeature for TerrainFeature {
         let stride = self.stride();
         // The pipeline `draw_items` binds, by name, for the description
         // (#1817): plain and layered
-        let names = [false, true].map(|layered| self.pipeline_name(layered, cx.debug));
+        let names = [false, true].map(|layered| {
+            [false, true].map(|tracked| self.pipeline_name(layered, tracked, cx.debug))
+        });
         // An item a chunk level (#1822): with one level, a chunk's item at
         // every distance, as before; with more, each level's band, of which
         // the core keeps the one each camera's distance picks, its switches
@@ -1094,7 +1197,8 @@ impl RenderFeature for TerrainFeature {
                             }),
                             bounds: Some((d.aabb_min, d.aabb_max)),
                             triangles: 0,
-                            pipeline: names[usize::from(chunks.layered)],
+                            pipeline: names[usize::from(chunks.layered)]
+                                [usize::from(chunks.tracks.is_some())],
                             instances: 1,
                             soft_edge: false,
                             lod,
@@ -1133,7 +1237,7 @@ impl RenderFeature for TerrainFeature {
                         }),
                         bounds: Some((d.aabb_min, d.aabb_max)),
                         triangles: 0,
-                        pipeline: names[usize::from(s.layered)],
+                        pipeline: names[usize::from(s.layered)][0],
                         instances: 1,
                         soft_edge: false,
                         lod: None,
@@ -1212,7 +1316,7 @@ impl RenderFeature for TerrainFeature {
     /// Its cache: every terrain's splat map, the layers and normal maps
     /// once a file (#1924), the stand-ins' and staged tiles' too.
     fn texture_bytes(&self) -> u64 {
-        self.textures.as_ref().map_or(0, TextureCache::bytes)
+        self.textures.as_ref().map_or(0, TextureCache::bytes) + self.track_pages().1
     }
 
     fn listed(&self, _: Place, _: &mut dyn FnMut(Listed)) -> bool {
@@ -1248,18 +1352,6 @@ impl RenderFeature for TerrainFeature {
                 // wireframe overlay lit under its lines (#1692), once their
                 // pipelines are made; a layered terrain (#1823) through
                 // each one's layered twin
-                let pipeline_of = |layered: bool| match (&self.debug, &self.layered) {
-                    (Some(d), _) if self.view.as_u32() != 0 => match layered {
-                        true => &d.shaded_layered,
-                        false => &d.shaded,
-                    },
-                    (Some(d), _) if self.view == DebugMode::WireframeOverlay => match layered {
-                        true => &d.layered_under_lines,
-                        false => &d.lit_under_lines,
-                    },
-                    (_, Some(l)) if layered => &**l,
-                    _ => &lit.pipeline,
-                };
                 let mut bound: Option<&TerrainRenderer> = None;
                 for (terrain, draw, level) in chunks() {
                     if !same(bound, terrain) {
@@ -1267,11 +1359,15 @@ impl RenderFeature for TerrainFeature {
                             continue;
                         };
                         // Its twin in a replay's overdraw view (#1817)
-                        if !cx.set_pipeline(pipeline_of(terrain.layered)) {
+                        let (pipeline, tracks) = self.scene_pipeline(lit, terrain);
+                        if !cx.set_pipeline(pipeline) {
                             continue;
                         }
                         cx.pass.set_bind_group(1, material, &[]);
                         cx.pass.set_bind_group(2, cx.lights, &[]);
+                        if let Some(tracks) = tracks {
+                            cx.pass.set_bind_group(3, tracks, &[]);
+                        }
                         bound = Some(terrain);
                     }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
@@ -1554,6 +1650,52 @@ mod tests {
         )
         .validate(&module)
         .expect("the terrain's module validates");
+    }
+
+    /// The tracked module (#1987) parses and validates, and the plain one
+    /// is its first part to the byte: no frame without a track compiles
+    /// anything new.
+    #[test]
+    fn the_tracked_module_validates_and_leaves_the_plain_one_as_it_was() {
+        let source = tracked_source();
+        assert!(source.starts_with(&self::source()));
+        let module = naga::front::wgsl::parse_str(&source).expect("the tracked WGSL parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("the tracked module validates");
+        for entry in ["fs_tracked", "fs_layered_tracked"] {
+            assert!(
+                module.entry_points.iter().any(|e| e.name == entry),
+                "{entry}"
+            );
+        }
+        assert!(
+            !self::source().contains("track"),
+            "the plain module names no track"
+        );
+    }
+
+    /// The tracks' uniform is the WGSL's 32 bytes, its fields where the
+    /// WGSL puts them.
+    #[test]
+    fn the_track_uniforms_are_laid_out_as_the_wgsl() {
+        assert_eq!(std::mem::size_of::<TrackUniforms>(), 32);
+        let u = TrackUniforms {
+            first_page: [1, 2],
+            page: 3,
+            cols: 4,
+            texel: 5.0,
+            depth: 6.0,
+            levels: 7,
+            gradient_max: 8.0,
+        };
+        let words: &[u32] = bytemuck::cast_slice(bytemuck::bytes_of(&u));
+        assert_eq!(&words[..4], &[1, 2, 3, 4]);
+        assert_eq!(f32::from_bits(words[4]), 5.0);
+        assert_eq!(words[6], 7);
     }
 
     /// Its one kind takes the core's old terrain rank, and the core keeps

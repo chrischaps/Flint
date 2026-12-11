@@ -70,6 +70,12 @@ pub struct QualitySettings {
     /// SSAO's hemisphere samples at most, 1 to 64 (a scene asking for fewer
     /// keeps its own).
     pub ssao_samples: u32,
+    /// SSAO at half resolution (#1976): the depth taken down to a quarter
+    /// of the pixels, the occlusion looked for there, blurred, and brought
+    /// back up by depth. About a quarter of the pass's work, for a softer
+    /// shadow at fine edges. Off by default, so a frame is the full pass's;
+    /// the player turns it on where the GPU is integrated.
+    pub ssao_half_res: bool,
     pub fog: bool,
     pub volumetric: bool,
     /// Multiplies every LOD switch distance, at least 0.05 (#56): under 1
@@ -101,6 +107,7 @@ impl Default for QualitySettings {
             bloom: true,
             ssao: true,
             ssao_samples: 64,
+            ssao_half_res: false,
             fog: true,
             volumetric: true,
             lod_scale: 1.0,
@@ -244,7 +251,7 @@ fn nearest_power_of_two(n: f64, lo: u32, hi: u32) -> u32 {
 
 impl QualitySettings {
     /// Every key, in the order [`Self::entries`] lists them.
-    pub const KEYS: [&'static str; 15] = [
+    pub const KEYS: [&'static str; 16] = [
         "render_scale",
         "render_scale_auto",
         "msaa",
@@ -256,6 +263,7 @@ impl QualitySettings {
         "bloom",
         "ssao",
         "ssao_samples",
+        "ssao_half_res",
         "fog",
         "volumetric",
         "lod_scale",
@@ -354,6 +362,7 @@ impl QualitySettings {
             "bloom" => self.bloom = flag()?,
             "ssao" => self.ssao = flag()?,
             "ssao_samples" => self.ssao_samples = whole(num()?),
+            "ssao_half_res" => self.ssao_half_res = flag()?,
             "fog" => self.fog = flag()?,
             "volumetric" => self.volumetric = flag()?,
             "lod_scale" => self.lod_scale = num()? as f32,
@@ -389,7 +398,7 @@ impl QualitySettings {
     }
 
     /// The core's keys and values, in [`Self::KEYS`] order.
-    fn core_entries(&self) -> [(&'static str, QualityValue); 15] {
+    fn core_entries(&self) -> [(&'static str, QualityValue); 16] {
         use QualityValue::{Bool, Float, Int};
         [
             ("render_scale", Float(f32_to_f64(self.render_scale))),
@@ -403,6 +412,7 @@ impl QualitySettings {
             ("bloom", Bool(self.bloom)),
             ("ssao", Bool(self.ssao)),
             ("ssao_samples", Int(self.ssao_samples as i64)),
+            ("ssao_half_res", Bool(self.ssao_half_res)),
             ("fog", Bool(self.fog)),
             ("volumetric", Bool(self.volumetric)),
             ("lod_scale", Float(f32_to_f64(self.lod_scale))),
@@ -761,8 +771,9 @@ mod tests {
         assert!(q.apply_str("toy.glow=2.5").is_empty());
         let keys: Vec<_> = q.entries().into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys.len(), QualitySettings::KEYS.len() + 3);
-        assert_eq!(&keys[..15], &QualitySettings::KEYS[..]);
-        assert_eq!(&keys[15..], ["grass.blades", "toy.casts", "toy.glow"]);
+        let core = QualitySettings::KEYS.len();
+        assert_eq!(&keys[..core], &QualitySettings::KEYS[..]);
+        assert_eq!(&keys[core..], ["grass.blades", "toy.casts", "toy.glow"]);
         assert!(q
             .to_query()
             .ends_with("grass.blades=8,toy.casts=true,toy.glow=2.5"));

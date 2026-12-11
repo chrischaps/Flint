@@ -144,6 +144,7 @@ impl FrameHost for Prewarming<'_> {
     fn phase_done(&mut self, _phase: super::perf::Phase) {
         let _ = self.app.core.script.take_times();
         let _ = self.app.core.script.take_function_times();
+        self.app.core.subsystems.take_times(|_| ());
     }
 
     fn window_for_scripts(&mut self) {

@@ -43,9 +43,11 @@ use crate::{ProcGenError, Result, SeededRng};
 /// The terrain generator. See the module docs.
 pub struct TerrainGenerator;
 
-/// The widest map a spec may ask for: 4096² is 32 MB of heights and 64 MB
-/// of splat, and an agent's typo shouldn't ask for more.
-const MAX_RESOLUTION: u32 = 4096;
+/// The widest map a spec may ask for: 4097² is 32 MB of heights and 64 MB
+/// of splat, and an agent's typo shouldn't ask for more. One more than a
+/// power of two, so a range of it cuts into 2, 4, 8 or 16 tiles a side
+/// (`resolution - 1` must divide by `tiles`, #1888).
+const MAX_RESOLUTION: u32 = 4097;
 
 /// The `[params]` keys a terrain spec has, besides `[meta]` and `[seed]`.
 const PARAM_TABLES: [&str; 7] = [
@@ -374,7 +376,7 @@ pub fn param_schema() -> Json {
                             "rain_min_height": { "x-when": { "kind": ["hydraulic"] }, "type": "number", "description": "Droplets start only where the height is at least this, in the heights' units so far (as flatten's height), so the rain falls on land and not the sea floor. Unset: anywhere" }
                         })),
                         height_op("falloff", "Say where the land is: a shape over the map keeps the heights so far where it is 1 and sinks them where it is 0. Map coordinates run 0..1, u along +X and v along +Z. Put it after the noise and before erosion; a noise layer after it brings land back to the border", json!({
-                            "shape": { "type": "string", "enum": ["island", "edge", "radial", "gradient"], "default": "island", "description": "island: a disc that also fades out at the border, so the land never reaches the edge for any seed; edge: only the border fades; radial: a disc that may cross the border; gradient: land rises toward `direction`" },
+                            "shape": { "type": "string", "enum": ["island", "edge", "radial", "gradient", "line"], "default": "island", "description": "island: a disc that also fades out at the border, so the land never reaches the edge for any seed; edge: only the border fades; radial: a disc that may cross the border; gradient: land rises toward `direction`; line: a band along `points` (with a negative add, a gully or a couloir; with a positive one, a ridge)" },
                             "center": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.5, 0.5], "description": "[u, v]: the disc's middle (island, radial) or the line the gradient rises from" },
                             "radius": { "type": "number", "minimum": 0.0, "default": 0.25, "description": "How far from center the land is kept whole (island, radial)" },
                             "width": { "type": "number", "minimum": 0.0, "default": 0.2, "description": "How far the shape fades out: past radius, in from the border (island, edge) or past the line (gradient)" },
@@ -382,7 +384,10 @@ pub fn param_schema() -> Json {
                             "direction": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.0, -1.0], "description": "[u, v] the gradient rises toward; [0, -1] is toward -Z" },
                             "invert": { "type": "boolean", "default": false, "description": "Keep the land outside the shape instead: a crater, a lake, a bay" },
                             "blend": { "type": "string", "enum": ["sink", "multiply", "add"], "default": "sink", "description": "sink pulls the heights toward the lowest of them where the shape is 0, whatever the noise's sign; multiply scales them by the shape; add raises them by the shape times amplitude (a plateau)" },
-                            "amplitude": { "type": "number", "default": 1.0, "description": "What add raises the shape by, in the heights' units so far; only add reads it" }
+                            "amplitude": { "type": "number", "default": 1.0, "description": "What add raises the shape by, in the heights' units so far; only add reads it" },
+                            "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "[[u, v], ...]: the line a line shape follows, in order; whole within radius of it, fading over width past that" },
+                            "radii": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's own radius (line), eased between points; unset: radius at every point" },
+                            "weights": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's share of the shape (line), eased between points, so a gully fades out where it opens; unset: 1 at every point" }
                         }))
                     ]
                 }
@@ -487,6 +492,13 @@ mod tests {
     );
     const ISLAND: &str =
         include_str!("../../../../../../../tests/fixtures/scenes/terrain/island.terrain.toml");
+    const LINES: &str =
+        include_str!("../../../../../../../tests/fixtures/scenes/terrain/lines.terrain.toml");
+    /// `fnv` of the line recipe's height and splat pixels, as SkiMountain's
+    /// subtree bakes them (#1986): its `flint gen`'s two PNGs, decoded
+    /// (heights as little-endian samples), give these.
+    const LINES_HEIGHT: u64 = 0x17ea_ec25_7698_fede;
+    const LINES_SPLAT: u64 = 0x4504_c121_e128_21ba;
 
     fn small() -> &'static str {
         r#"
@@ -600,7 +612,7 @@ height_min = 0.4
     #[test]
     fn the_fixture_and_the_editors_default_have_nothing_unread() {
         let default = toml::to_string(&TerrainSpec::default_spec("d")).unwrap();
-        for text in [MEADOW, ISLAND, small(), default.as_str()] {
+        for text in [MEADOW, ISLAND, LINES, small(), default.as_str()] {
             let spec = from_terrain_toml(text).unwrap();
             let issues = validate_params(&param_schema(), &spec.params);
             assert!(issues.is_empty(), "{issues:?}");
@@ -775,6 +787,59 @@ height_min = 0.4
         );
     }
 
+    /// FNV-1a over bytes: a fingerprint of a map to pin a bake to.
+    fn fnv(bytes: &[u8]) -> u64 {
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        })
+    }
+
+    /// #1986's done-when: a recipe of line falloffs (a cliff band with a
+    /// break masked out, a gully that narrows and fades, an arête) bakes the
+    /// heights and splat SkiMountain's subtree baked from it: its `flint
+    /// gen` (the engine at SkiMountain d001e1a0) wrote PNGs byte for byte
+    /// this branch's, and these are their maps' fingerprints. Also a fixed
+    /// point for the line shape: a change to how it reads moves them.
+    #[test]
+    fn a_line_recipe_bakes_skimountains_heights() {
+        let spec = from_terrain_toml(LINES).unwrap();
+        assert!(validate_params(&param_schema(), &spec.params).is_empty());
+        let images = generate(&spec);
+        let (height, splat) = (&images[0], &images[1]);
+        assert_eq!((height.width, height.height), (257, 257));
+        assert_eq!(
+            (fnv(&height.pixels), fnv(&splat.pixels)),
+            (LINES_HEIGHT, LINES_SPLAT),
+            "the line recipe's bake moved: {:#x} {:#x}",
+            fnv(&height.pixels),
+            fnv(&splat.pixels)
+        );
+    }
+
+    /// #1986's done-when: the widest map is 4097 samples, one more than a
+    /// power of two, so a range of it cuts into 2, 4, 8 or 16 tiles a side
+    /// (`resolution - 1` must divide by `tiles`): 4 km at 1 m in 4 x 4,
+    /// as SkiMountain's run is. 4096 couldn't be cut at all.
+    #[test]
+    fn a_4097_sample_range_in_4_x_4_tiles_bakes() {
+        let spec = from_terrain_toml(
+            "[meta]\nname = \"wide\"\n[geometry]\nwidth = 4096.0\ndepth = 4096.0\n\
+             resolution = 4097\ntiles = 4\n\
+             [[height_layers]]\nop = \"falloff\"\nshape = \"gradient\"\n\
+             center = [0.5, 0.0]\ndirection = [0.0, 1.0]\nwidth = 1.0\nblend = \"add\"\n",
+        )
+        .unwrap();
+        let images = generate(&spec);
+        assert_eq!((images[0].width, images[0].height), (4097, 4097));
+        for tiles in [2, 4, 8, 16] {
+            assert_eq!(
+                flint_terrain::tile::tile_samples(4097, tiles),
+                Ok(4096 / tiles + 1)
+            );
+            assert!(flint_terrain::tile::tile_samples(4096, tiles).is_err());
+        }
+    }
+
     #[test]
     fn an_oversized_map_is_refused_before_baking() {
         let spec =
@@ -782,7 +847,7 @@ height_min = 0.4
         let err = GeneratorRegistry::with_built_ins()
             .generate_from_spec(&spec)
             .unwrap_err();
-        assert!(err.to_string().contains("4096"), "{err}");
+        assert!(err.to_string().contains("4097"), "{err}");
     }
 
     #[test]

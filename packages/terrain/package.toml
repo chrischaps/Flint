@@ -25,9 +25,9 @@
 
 [package]
 name = "terrain"
-version = "0.2.1"
+version = "0.3.0"
 tier = "standard"
-summary = "Heightmap ground: chunks, splat-map layers, grass, a heightfield and terrain_height"
+summary = "Heightmap ground: chunks, splat-map layers, grass, a heightfield, tracks in the snow and terrain_height"
 engine = ">=0.1, <0.3"
 
 [build]
@@ -44,8 +44,9 @@ archetypes = ["terrain"]
 script_modules = ["terrain"]
 # Every function those modules declare (#1641)
 script_functions = [
-    "terrain_height", "terrain_hold", "terrain_live_fields", "terrain_normal", "terrain_ready_at",
-    "terrain_release", "terrain_slope", "terrain_surface"
+    "terrain_clear_tracks", "terrain_height", "terrain_hold", "terrain_live_fields",
+    "terrain_normal", "terrain_ready_at", "terrain_release", "terrain_slope", "terrain_stamp",
+    "terrain_stamp_between", "terrain_surface", "terrain_track"
 ]
 commands = ["terrain-edit"]
 

@@ -24,6 +24,11 @@ use flint_ecs::FlintWorld;
 /// it from its fixed step as `ctx.resources.get::<SceneGround>()` and asks
 /// [`SceneGround::at`] for the height, normal and layer weights there.
 pub use flint_geometry::ground::{GroundPoint, GroundTile, SceneGround, SplatWeights};
+/// The scene's tracks in the snow (#1987): a package's fixed step stamps
+/// them as `ctx.resources.get::<GroundTracks>()` and [`GroundTracks::stamp`]
+/// (a [`Stamp`] a ski a step), and reads them back with
+/// [`GroundTracks::at`]. The terrain package draws them.
+pub use flint_geometry::tracks::{GroundTracks, Stamp, TrackPoint};
 use flint_render::BoundScene;
 
 /// What a binder is lent: the renderer the scene was just bound into, the

@@ -9,6 +9,7 @@
 //! | the scene's build | the [`TerrainSubsystem`], which hands the `terrain` module (`terrain_height`, `terrain_normal`, `terrain_slope`, `terrain_surface`) the ground the host kept in its resources |
 //! | each frame's `PreScripts` | a range's tiles streamed by the camera and by the points scripts hold (`terrain_hold`, #1990), where the ground is out for physics, and `terrain_ready` for each held point whose ground came in |
 //! | a package's fixed step (#1819) | the same ground, `ctx.resources.get::<SceneGround>()`: [`SceneGround::at`] is height, normal and layer weights at a point in one call |
+//! | a package's fixed step or a script (#1987) | the scene's tracks in the snow, [`GroundTracks`] in the run's resources and the `terrain` module's `terrain_stamp`: stamped there, drawn from the frame's sync |
 //!
 //! Every scene builds the subsystem, so `terrain_height` answers 0.0 in a
 //! scene without a terrain, as it always did. A capture keeps its bind's
@@ -24,7 +25,8 @@ mod watch;
 
 use crate::components as comp;
 use crate::scene::bind_terrain;
-use flint_package::bind::{BindCtx, GroundCtx, SceneGround};
+use flint_geometry::tracks::{TrackSettings, DEFAULT_DEPTH, DEFAULT_PAGES, DEFAULT_TEXEL};
+use flint_package::bind::{BindCtx, GroundCtx, GroundTracks, SceneGround};
 use flint_package::surfaces::GroundGaps;
 use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
@@ -126,6 +128,11 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     } else {
         Vec::new()
     };
+    // The scene's tracks in the snow (#1987): one field for the run, lent
+    // to packages' fixed steps and to scripts
+    let tracks = GroundTracks::new(track_settings(ctx.world));
+    ctx.resources.insert(tracks.clone());
+    ctx.script.set_module_state(tracks.clone());
     // A range's tiles that stream by distance (#1889), and where their
     // ground is out, for physics to hold what stands there (#1975)
     let streamer = Streamer::of(ctx);
@@ -141,7 +148,30 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         streamer,
         scene_dir: scene_dir.to_path_buf(),
         ready: Vec::new(),
+        tracks,
+        ground_tiles: Vec::new(),
     }))
+}
+
+/// How the scene keeps its tracks (#1987): its first `terrain` that writes
+/// any `track_*` key says, else the defaults.
+pub fn track_settings(world: &flint_ecs::FlintWorld) -> TrackSettings {
+    const KEYS: [&str; 4] = ["track_texel", "track_depth", "track_pages", "track_keep"];
+    let Some(view) = world
+        .entities_with_component(comp::TERRAIN)
+        .into_iter()
+        .map(|id| world.view(*id, comp::TERRAIN))
+        .find(|v| KEYS.iter().any(|k| v.has(k)))
+    else {
+        return TrackSettings::default();
+    };
+    TrackSettings {
+        texel: view.f32("track_texel", DEFAULT_TEXEL),
+        depth: view.f32("track_depth", DEFAULT_DEPTH),
+        pages: view.i64("track_pages", DEFAULT_PAGES as i64).max(1) as usize,
+        keep: view.bool("track_keep", true),
+    }
+    .held()
 }
 
 /// The scene's terrains, as its scripts read them (the `terrain` module)
@@ -159,6 +189,47 @@ pub struct TerrainSubsystem {
     /// The holds whose ground came in this frame (#1990), kept for its
     /// room.
     ready: Vec<(i64, f32, f32)>,
+    /// The scene's tracks in the snow (#1987), handed to the renderer at
+    /// each frame's sync.
+    tracks: GroundTracks,
+    /// The ground's tiles at the last look: a field that keeps no tracks
+    /// (`track_keep = false`) lets go of those over a tile gone.
+    ground_tiles: Vec<flint_core::EntityId>,
+}
+
+impl TerrainSubsystem {
+    /// A field that keeps no tracks (`track_keep = false`, #1987) lets go
+    /// of every page over no tile of the ground, once a tile has gone.
+    fn let_tracks_go(&mut self, resources: &flint_core::resources::Resources) {
+        let keep = self.tracks.field().settings().keep;
+        if keep {
+            return;
+        }
+        let Some(ground) = resources.get::<SceneGround>() else {
+            if !self.ground_tiles.is_empty() {
+                self.ground_tiles.clear();
+                self.tracks.field().retain_over(&[]);
+            }
+            return;
+        };
+        let tiles: Vec<_> = ground.tiles.iter().map(|t| t.entity).collect();
+        if tiles == self.ground_tiles {
+            return;
+        }
+        let gone = self.ground_tiles.iter().any(|e| !tiles.contains(e));
+        self.ground_tiles = tiles;
+        if gone {
+            let boxes: Vec<_> = ground
+                .tiles
+                .iter()
+                .map(|t| {
+                    let min = [t.origin[0], t.origin[2]];
+                    (min, [min[0] + t.size[0], min[1] + t.size[1]])
+                })
+                .collect();
+            self.tracks.field().retain_over(&boxes);
+        }
+    }
 }
 
 impl Subsystem for TerrainSubsystem {
@@ -212,6 +283,7 @@ impl Subsystem for TerrainSubsystem {
                 streamer.publish_gaps(ctx.resources);
             }
             self.say_ready(ctx);
+            self.let_tracks_go(ctx.resources);
             return;
         }
         if stage != Stage::Sync {
@@ -220,12 +292,22 @@ impl Subsystem for TerrainSubsystem {
         for live in &mut self.live {
             live.sync(ctx.world, ctx.renderer.as_deref_mut(), ctx.gpu);
         }
+        // Every stamp of the frame, scripts' and fixed steps', to the
+        // renderer (#1987)
+        if let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) {
+            if let Some(terrain) = renderer.feature_mut::<crate::render::TerrainFeature>() {
+                flint_core::scope!("terrain::tracks");
+                terrain.sync_tracks(device, queue, &mut self.tracks.field());
+            }
+        }
     }
 
-    /// The scene's heights go with it, and its holds.
+    /// The scene's heights go with it, and its holds and tracks.
     fn scene_unloading(&mut self, ctx: &mut SceneCtx) {
         ctx.script.set_module_state(TerrainGround::default());
         ctx.script.with_module_state(TerrainHolds::clear);
+        ctx.script.set_module_state(GroundTracks::default());
+        ctx.resources.remove::<GroundTracks>();
         self.watches.clear();
         // A tile's work under way runs on and is dropped
         self.streamer = None;

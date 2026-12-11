@@ -16,6 +16,7 @@ The terrain package gives a game outdoor ground: hills, mountains and valleys fr
 | Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
 | Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
 | Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
+| Leave tracks in it | [Tracks in the Snow](#tracks-in-the-snow) |
 | Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
 | See it all at once | [An Example: The Mountain](#an-example-the-mountain) |
 | Know how it is built | [How It Works](#how-it-works), [Architecture](#architecture), [Limitations](#limitations) |
@@ -249,7 +250,7 @@ frequency = 3.0
 
 [[height_layers]]
 op = "falloff"
-shape = "island"     # "island", "edge", "radial" or "gradient"
+shape = "island"     # "island", "edge", "radial", "gradient" or "line"
 center = [0.5, 0.5]  # map coordinates: u along +X, v along +Z, 0 to 1
 radius = 0.25        # whole this far from the center...
 width = 0.2          # ...and gone this much further out
@@ -266,17 +267,85 @@ That is [`tests/fixtures/scenes/terrain/island.terrain.toml`](https://github.com
 
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `shape` | `"island"` | `island`: a disc that also fades out at the map's border, so the land never reaches the edge wherever the disc is. `edge`: only the border fades; the land fills the map but stops short of its edge. `radial`: a disc that may cross the border (a mountain in a corner). `gradient`: the land rises toward `direction` from the line through `center` (a coast along one side, mountains in the north) |
+| `shape` | `"island"` | `island`: a disc that also fades out at the map's border, so the land never reaches the edge wherever the disc is. `edge`: only the border fades; the land fills the map but stops short of its edge. `radial`: a disc that may cross the border (a mountain in a corner). `gradient`: the land rises toward `direction` from the line through `center` (a coast along one side, mountains in the north). `line`: a band along `points` ([Landforms along a line](#landforms-along-a-line)) |
 | `center` | `[0.5, 0.5]` | The disc's middle, or the line the gradient rises from |
-| `radius` | `0.25` | How far from `center` the land is kept whole (`island`, `radial`) |
-| `width` | `0.2` | How far the shape fades out: past `radius`, in from the border (`island`, `edge`), or past the line (`gradient`) |
+| `radius` | `0.25` | How far from `center` the land is kept whole (`island`, `radial`), or from the line (`line`) |
+| `width` | `0.2` | How far the shape fades out: past `radius` (`island`, `radial`, `line`), in from the border (`island`, `edge`), or past the line (`gradient`) |
 | `curve` | `1.0` | The fade's exponent: above 1 shrinks the land toward where it is whole (steeper shores), below 1 widens it |
 | `direction` | `[0, -1]` | Which way a `gradient` rises, as `[u, v]`; `[0, -1]` is toward -Z |
 | `invert` | `false` | Keep the land outside the shape instead: a crater, a lake, a bay |
 | `blend` | `"sink"` | `sink` pulls the heights toward the lowest of them where the shape is 0, so the border lands on the map's floor whatever the noise's sign. `multiply` scales the heights by the shape, which leaves the border mid-height where the noise around it is below 0. `add` raises the heights by the shape times `amplitude`: a plateau |
 | `amplitude` | `1.0` | What `add` raises the shape by |
+| `points` | none | `[[u, v], ...]`: the line a `line` follows, in order |
+| `radii` | none | Each point's own `radius` (`line`), eased between points; unset, `radius` at every point |
+| `weights` | none | Each point's share of the shape (`line`), eased between points; unset, 1 at every point |
 
-The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle).
+The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's count of points, which are edited in the recipe).
+
+#### Landforms along a line
+
+Discs, gradients and the border say where the land is, but not where a gully runs or a ridge stands: on their own those come from noise, wherever the noise puts them. A `line` falloff is a band along `points`, in order: whole within `radius` of the line, gone `width` past that. `radii` gives each point its own radius and `weights` its own share, both eased along each segment, so a couloir narrows at its neck and a gully fades out where it opens instead of ending in a wall. With `blend = "add"`, a negative `amplitude` carves along the line and a positive one raises it; with `invert` and `multiply`, the line is a cut through whatever is in the heights so far.
+
+```toml
+# A cliff band across the slope: a sharp rise, less the same rise spread wide
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.5]
+direction = [0.0, 1.0]
+width = 0.02
+blend = "add"
+amplitude = 0.12
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.36]
+direction = [0.0, 1.0]
+width = 0.3
+blend = "add"
+amplitude = -0.12
+
+# A break: the band is gone along this line, a ramp through the cliff. It
+# multiplies everything so far, so the band comes first and nothing else yet
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.66, 0.36], [0.63, 0.5], [0.6, 0.64]]
+radius = 0.015
+width = 0.03
+invert = true
+blend = "multiply"
+
+# ...then the mountain's own rise and its noise...
+
+# A gully down from the top: narrow at its neck, fading out where it opens
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.3, 0.95], [0.32, 0.82], [0.27, 0.7], [0.3, 0.58]]
+radii = [0.012, 0.004, 0.01, 0.03]
+weights = [1.0, 1.0, 0.8, 0.0]
+width = 0.03
+blend = "add"
+amplitude = -0.1
+
+# An arête: radius 0 and a curve over 1 make a sharp crest
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.92, 0.98], [0.84, 0.8], [0.8, 0.62]]
+weights = [1.0, 1.0, 0.0]
+radius = 0.0
+width = 0.06
+curve = 2.0
+blend = "add"
+amplitude = 0.14
+```
+
+![A slope with a cliff band across it broken by a ramp, a gully narrowing down from the top, and a sharp arête in the east](../images/terrain-line-falloffs.jpg)
+
+That is [`tests/fixtures/scenes/terrain/lines.terrain.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/lines.terrain.toml). The line is read at its **nearest point**: a place beside a joint takes the radius and weight eased to that point of its own segment, so a bend's outside is rounded and nothing steps where the weights change. One point is a disc; no points, nothing. SkiMountain draws its whole route network this way: three cliff bands and their breaks, a ledge, switchbacks round rock fins, forking gullies.
 
 ## A Terrain Made From Its Recipe
 
@@ -350,6 +419,8 @@ spacing = 6.0
 *The terrain package's golden `terrain-forest`: one `[[scatter]]` rule, 391 pines, and no tree in the scene file.*
 
 **A rule's tests are a splat rule's.** `height_min` / `height_max` are normalized heights (0 the lowest point, 1 the summit), `slope_min` / `slope_max` rise over run, and each fades its density toward its edges as a splat rule fades its weight; `height_fade` is how much of the band each inner end fades over (0.1, a splat rule's edge, is a sharp treeline). `layer` keeps a rule to ground the splat map paints that layer, and `noise_amount` and `noise_scale` break the density into clumps. `yaw` turns each placement about Y by up to that many degrees (360 unless said), and `max` caps a rule's count (a terrain places at most 100,000, with a warning past it).
+
+**The tests read the maps the terrain is drawn with** (Flint#1985). A terrain whose component names its own `heightmap` or `splat_map` in place of the recipe's bake is planted on those: the height and slope bands read the drawn heights, and `layer` reads the painted splat map as the ground reads it. A hand-painted ski slope whose splat map paints forest strips between its lanes gets its trees in the strips and none on the lanes, though the recipe's own bake is flat. A splat map that can't be read is warned, and no rule with a `layer` plants on it. A terrain made from its recipe alone tests the bake, as it always has, tree for tree.
 
 **The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
 
@@ -715,6 +786,66 @@ fn fixed_update(&mut self, ctx: &mut FixedCtx) {
 
 `SceneGround::height`, `normal` and `weights` answer one part each. The script functions are these same calls, so a script and a package read one surface.
 
+## Tracks in the Snow
+
+A skier carves a line and it stays there. A script or a package presses tracks into the ground while the game runs, and every terrain under them draws them from the next frame: a groove whose walls catch the light, a floor a little bluer where the snow is packed, and the snow's sparkle and ripples pressed flat where it was churned.
+
+![Two skis' grooves carved down powder in S-turns, ending in a skid](../images/terrain-tracks.jpg)
+
+*The snow golden's slope with a carve and a skid stamped by its script (`packages/terrain/goldens/scenes/tracks.scene.toml`, golden `terrain-tracks`).*
+
+```rust
+// A skier carving S-turns down the slope at 15 m/s: where a ski is at time t
+fn ski(t, side) {
+    let z = 45.0 - 15.0 * t;
+    [16.0 + 6.5 * sin((45.0 - z) * 0.13) + side, z]
+}
+
+fn on_update() {
+    let now = total_time();
+    let was = now - delta_time();
+    // Each ski a groove 9 cm wide and 5 cm deep, from where it was last frame
+    for side in [-0.12, 0.12] {
+        let a = ski(was, side);
+        let b = ski(now, side);
+        terrain_stamp_between(a[0], a[1], b[0], b[1], 0.09, 0.05);
+    }
+}
+```
+
+- **`terrain_stamp(x, z, heading, width, length, depth)`** presses one groove: `width` metres across and `depth` deep along the `length` metres through (x, z) that `heading` points along (degrees about +y, 0 facing -z, as `forward_from_yaw`). Its ends are rounded and it is deepest down its middle. It returns false, marking nothing, for a width or depth that isn't over 0 or a number that isn't finite.
+- **`terrain_stamp_between(x0, z0, x1, z1, width, depth)`** is the same groove from one point to another: what a ski stamps each step, from where it was to where it is.
+- **`terrain_track(x, z)`** reads it back: `#{depth, disturbance}`, metres down and how churned the snow is (0 to 1), as the terrain draws it. A playtest asks it to hold that a line was carved.
+- **`terrain_clear_tracks()`** smooths the snow again, for a restart.
+
+Stamps keep the deepest any gave, so a ski stamping every frame leaves one groove with no beads along it, and two lines crossing leave the deeper where they meet. A stamp also churns the snow a little past its edges, so a wide shallow stamp (a skid, a fall) reads as a smear.
+
+A package stamps from its fixed step through the scene's `GroundTracks` in the run's resources, the same field the script functions write:
+
+```rust
+use flint_package::bind::{GroundTracks, Stamp};
+
+fn fixed_update(&mut self, ctx: &mut FixedCtx) {
+    let Some(tracks) = ctx.resources.get::<GroundTracks>() else { return };
+    for (was, now) in self.skis_last_step() {
+        tracks.stamp(&Stamp::between(was, now, 0.09, 0.05));
+    }
+}
+```
+
+**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks to draw again when it streams back in. Four keys on the first terrain that writes any set it up:
+
+| Key | Default | What it is |
+|---|---|---|
+| `track_texel` | 0.05 | Metres a texel. A groove is drawn at least three texels across (a 9 cm ski's at 15 cm, as shallow as keeps its volume), or sampled at texel centres it would bead along its length; a finer texel draws it sharper and costs memory only where the snow is skied |
+| `track_depth` | 0.5 | The deepest groove the field holds, in metres; depths are kept in 1/255ths of it |
+| `track_pages` | 2048 | The most pages kept (each about 22 KB, on the CPU and again on the GPU); past it the page stamped longest ago is let go |
+| `track_keep` | true | Whether a streamed tile keeps its tracks while it is out; false lets them go with the tile |
+
+**What it costs.** Two skis stamping every frame at 60 Hz, a skier carving S-turns at 15 m/s (`tests/fixtures/scenes/terrain/tracks_bench.scene.toml`, release, played a step of 1/60 s a frame): the stamps take about 0.02 ms of the script's frame and the upload (`terrain::tracks` in a trace) 0.036 ms on an RTX 5070 Laptop GPU and 0.07 ms on Intel's integrated GPU, about 1.5 KB a frame. A minute of carving keeps 544 pages, 11.9 MB. The tracked terrain's scene pass at 1080p, looking down the carve with tracks across much of the view, is 0.05 ms dearer than the same slope untracked on the RTX and 0.42 ms on the integrated GPU (1.91 to 2.33 ms); a terrain with no track over it draws through the shader it always did and costs nothing more.
+
+`flint render --scripts` draws what a scene's scripts stamp, so a capture or a golden can hold a line: `tests/fixtures/scenes/terrain/stream_tracks.scene.toml` presses a zig-zag into a tile, flies the camera until the tile streams out and back, and draws the same frame it started with, to the byte.
+
 ## Rendering
 
 Terrain uses its own `TerrainPipeline` with full PBR lighting --- the same Cook-Torrance BRDF, cascaded shadow maps, point lights, and spot lights as regular scene geometry. Terrain both **casts** and **receives** shadows.
@@ -1001,7 +1132,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 - **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975), unless a script holds that ground in ([`terrain_hold`](#tiles-that-stream), Flint#1990)
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
-- **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
+- **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play; [tracks](#tracks-in-the-snow) are drawn, not dug, so a body slides over a groove as over the snow round it
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 

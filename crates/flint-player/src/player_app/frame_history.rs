@@ -28,6 +28,7 @@
 //! passed through.
 
 use super::perf::Phase;
+use super::subsystem::Took;
 use flint_core::frame_notes::{self, FrameNote, NoteKind};
 use std::collections::VecDeque;
 use web_time::Instant;
@@ -80,6 +81,24 @@ impl ClockSample {
     }
 }
 
+/// A row of the frames' `subsystems` (#2259): one subsystem at one stage,
+/// and the phase the stage ran in. Its place in the run order tells two
+/// of one name apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubsystemKey {
+    pub place: u16,
+    pub name: &'static str,
+    pub stage: &'static str,
+    pub phase: Phase,
+}
+
+impl SubsystemKey {
+    /// `audio at sound`: how a hitch and a capture name it.
+    pub(crate) fn words(&self) -> String {
+        format!("{} at {}", self.name, self.stage)
+    }
+}
+
 /// One frame of the history. Times are ms unless named otherwise.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Frame {
@@ -98,6 +117,10 @@ pub(crate) struct Frame {
     /// [`FrameHistory::script_names`]; empty unless script timing is on
     /// (`--perf`, `?perf=1`).
     pub scripts: Vec<f32>,
+    /// Each subsystem's time at each stage, indexed as
+    /// [`FrameHistory::subsystem_keys`] (#2259); empty unless script
+    /// timing is on, which turns subsystem timing on with it.
+    pub subsystems: Vec<f32>,
     /// The clock's view of it, once the next tick has said.
     pub clock: Option<ClockSample>,
     /// From the previous frame's `present()` returning to this one's.
@@ -152,10 +175,13 @@ impl Frame {
     fn reset(&mut self) {
         let mut scripts = std::mem::take(&mut self.scripts);
         scripts.clear();
+        let mut subsystems = std::mem::take(&mut self.subsystems);
+        subsystems.clear();
         let mut notes = std::mem::take(&mut self.notes);
         notes.clear();
         *self = Frame {
             scripts,
+            subsystems,
             notes,
             ..Frame::default()
         };
@@ -180,6 +206,8 @@ pub(crate) struct FrameHistory {
     last_present: Option<Instant>,
     /// Script callbacks seen so far, in the order first seen.
     script_names: Vec<String>,
+    /// Subsystems at stages seen so far, in the order first seen (#2259).
+    subsystem_keys: Vec<SubsystemKey>,
     /// The newest frame still waits for the tick that measures it.
     awaiting_clock: bool,
     /// Frames begun since recording started: the web readout divides the
@@ -207,6 +235,7 @@ impl FrameHistory {
             under_way: Frame::default(),
             last_present: None,
             script_names: Vec::new(),
+            subsystem_keys: Vec::new(),
             awaiting_clock: false,
             frames_begun: 0,
         }
@@ -293,6 +322,31 @@ impl FrameHistory {
                 scripts.resize(i + 1, 0.0);
             }
             scripts[i] += ms;
+        }
+    }
+
+    /// This frame's time in each subsystem at each stage of `phase`
+    /// (`Subsystems::take_times`, #2259), added to what the frame has.
+    pub(crate) fn record_subsystems(&mut self, phase: Phase, took: &[Took]) {
+        for t in took {
+            let key = SubsystemKey {
+                place: t.place,
+                name: t.name,
+                stage: t.stage,
+                phase,
+            };
+            let i = match self.subsystem_keys.iter().position(|k| *k == key) {
+                Some(i) => i,
+                None => {
+                    self.subsystem_keys.push(key);
+                    self.subsystem_keys.len() - 1
+                }
+            };
+            let subsystems = &mut self.under_way.subsystems;
+            if subsystems.len() <= i {
+                subsystems.resize(i + 1, 0.0);
+            }
+            subsystems[i] += t.ms;
         }
     }
 
@@ -413,6 +467,11 @@ impl FrameHistory {
     /// The script callbacks the frames' `scripts` are indexed by.
     pub(crate) fn script_names(&self) -> &[String] {
         &self.script_names
+    }
+
+    /// The subsystems at stages the frames' `subsystems` are indexed by.
+    pub(crate) fn subsystem_keys(&self) -> &[SubsystemKey] {
+        &self.subsystem_keys
     }
 }
 

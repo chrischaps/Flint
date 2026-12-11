@@ -25,6 +25,16 @@ pub fn source() -> String {
     ])
 }
 
+/// The tracked stages' module (#1987): [`source`] then `tracks.wgsl`
+/// (`fs_tracked`, `fs_layered_tracked`). A module of its own, so the plain
+/// terrain's module is the bytes it always was.
+pub fn tracked_source() -> String {
+    let mut s = source();
+    s.push('\n');
+    s.push_str(include_str!("tracks.wgsl"));
+    s
+}
+
 /// Terrain-specific uniform data (bind group 1, binding 0)
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -128,6 +138,18 @@ pub struct TerrainPipeline {
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     sample_count: u32,
+    /// The core's groups 0 and 2, for the tracked layout (#1987).
+    transform_layout: wgpu::BindGroupLayout,
+    light_layout: wgpu::BindGroupLayout,
+}
+
+/// The lit pipelines of a terrain with tracks over it (#1987): its own
+/// module ([`tracked_source`]) and a layout with group 3, the tracks.
+pub struct TrackedPipelines {
+    /// `fs_tracked`: the lit chunk with its grooves.
+    pub plain: wgpu::RenderPipeline,
+    /// `fs_layered_tracked`: a layered terrain's.
+    pub layered: wgpu::RenderPipeline,
 }
 
 /// The debug views' pipelines for a terrain's chunks (#1692), over the lit
@@ -198,6 +220,20 @@ impl Variant {
     const LAYERED: Self = Self {
         label: "Terrain Layered Pipeline",
         entry: "fs_layered",
+        ..Self::LIT
+    };
+
+    /// The lit chunk with tracks over it (#1987).
+    const TRACKED: Self = Self {
+        label: "Terrain Tracked Pipeline",
+        entry: "fs_tracked",
+        ..Self::LIT
+    };
+
+    /// A layered terrain's lit chunk with tracks over it (#1987).
+    const LAYERED_TRACKED: Self = Self {
+        label: "Terrain Layered Tracked Pipeline",
+        entry: "fs_layered_tracked",
         ..Self::LIT
     };
 }
@@ -289,6 +325,46 @@ impl TerrainPipeline {
             layout,
             format,
             sample_count,
+            transform_layout: transform_layout.clone(),
+            light_layout: light_layout.clone(),
+        }
+    }
+
+    /// The tracked pipelines for this pipeline's targets (#1987), over the
+    /// tracks' group 3 layout: built the first frame a track lies under a
+    /// drawn terrain, so a scene with none never compiles them.
+    pub fn tracked_pipelines(
+        &self,
+        device: &wgpu::Device,
+        tracks_layout: &wgpu::BindGroupLayout,
+    ) -> TrackedPipelines {
+        let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Terrain Tracked Shader"),
+            source: wgpu::ShaderSource::Wgsl(tracked_source().into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Terrain Tracked Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(&self.transform_layout),
+                Some(&self.material_bind_group_layout),
+                Some(&self.light_layout),
+                Some(tracks_layout),
+            ],
+            immediate_size: 0,
+        });
+        let make = |variant: &Variant| {
+            build(
+                device,
+                &shader,
+                &layout,
+                self.format,
+                self.sample_count,
+                variant,
+            )
+        };
+        TrackedPipelines {
+            plain: make(&Variant::TRACKED),
+            layered: make(&Variant::LAYERED_TRACKED),
         }
     }
 

@@ -514,6 +514,11 @@ fn run_stage_with<H: FrameHost + ?Sized>(
     if !host.core().subsystems.is_empty() {
         flint_core::scope!("subsystems", stage.label());
         let (core, lent) = host.lend();
+        // Each subsystem's call timed where script callbacks are (#2259)
+        let timing = core.script.timing();
+        if core.subsystems.timing() != timing {
+            core.subsystems.set_timing(timing);
+        }
         core.with_subsystems_on(lent, policy, events, |subsystems, ctx| {
             subsystems.update(stage, ctx)
         });
