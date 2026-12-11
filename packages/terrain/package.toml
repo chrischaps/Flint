@@ -25,7 +25,7 @@
 
 [package]
 name = "terrain"
-version = "0.3.0"
+version = "0.4.0"
 tier = "standard"
 summary = "Heightmap ground: chunks, splat-map layers, grass, a heightfield and terrain_height"
 engine = ">=0.1, <0.3"

@@ -14,7 +14,7 @@ The terrain package gives a game outdoor ground: hills, mountains and valleys fr
 |---|---|
 | Put a terrain in a scene | [Adding Terrain to a Scene](#adding-terrain-to-a-scene), [Heightmap](#heightmap), [Splat Map](#splat-map), [Component Schema](#component-schema) |
 | Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
-| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
+| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks, [a stand where the recipe says](#a-stand-where-the-recipe-says)), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
 | Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
 | Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
 | See it all at once | [An Example: The Mountain](#an-example-the-mountain) |
@@ -426,6 +426,47 @@ spacing = 6.0
 **A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
 
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
+
+### A stand where the recipe says
+
+Height, slope, layer and noise put a forest where the ground suits it, and noise clumps it wherever the noise happens to. A tree stand on a route is designed: the gap through it is the line a skier takes, and its edge is where the route turns. A rule's `[[scatter.falloff]]` tables say where it grows (Flint#1989). Each is a falloff as a height layer's ([Saying where the land is](#saying-where-the-land-is)), with the same keys and map coordinates. They run in order on a factor of the rule's `density` that starts at 1:
+
+- `sink` (the default) and `multiply` multiply the factor by the shape: a stand whole within `radius` that fades to nothing over `width`, or, with `invert`, a gap through one.
+- `add` raises the factor by the shape times `amplitude`: a stand denser than the forest round it, which grows at the rule's own `density` everywhere else.
+
+```toml
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"
+density = 0.004                 # the forest round the stand
+spacing = 2.5
+
+# The stand: fifteen times as thick within 29 m of the middle, back to the
+# forest's own 19 m further out
+[[scatter.falloff]]
+shape = "radial"
+center = [0.5, 0.5]
+radius = 0.18
+width = 0.12
+blend = "add"
+amplitude = 14.0
+
+# The route's way through: no trunk within 4 m of the line
+[[scatter.falloff]]
+shape = "line"
+points = [[0.56, 0.95], [0.44, 0.68], [0.57, 0.42], [0.47, 0.05]]
+radius = 0.025                  # 4 m of a 160 m map
+width = 0.0125                  # the stand back 2 m past that
+invert = true
+```
+
+![A snow slope seen from above its foot: a round stand of pines in a sparse forest, and a route winding down through the stand with no trunk in it](../images/terrain-scatter-stand.jpg)
+
+*[`tests/fixtures/scenes/terrain/stand.scene.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/stand.scene.toml): one rule and its two falloffs, 221 pines.*
+
+An inverted `line` is a route's way through: its shape is whole within `radius` of the line, so inverted it is 0 there, and no trunk stands within that distance of it. Where the line runs inside the stand, the gap is the stand's; where it runs past, it is the forest's. A falloff's distances are in map coordinates (0 to 1 across the terrain), so a 4 m gap on a 160 m map is `radius = 0.025`. On a range in tiles they span the whole range, as the heights' falloffs do.
+
+**`spacing` still holds.** A dart is kept with the chance `density × factor × cell area`, and a cell holds one dart, so past one dart a cell (`2 / spacing²` a square metre) a stand is no thicker. `flint check` says when an `add` asks for more than that, and when a `line` has no `points` (its shape is 0 everywhere, so a stand of it places nothing). A rule with no falloff places what it did before, tree for tree. A stand that needs its own count gets its own rule: the scene's load line counts each rule (`scatter: pines 221 in 8 ms`). The terrain editor lists each rule's falloffs under **Scatter** in its generate mode. A **+ Falloff** there adds a stand in the middle, and an edit is written to the recipe when it is saved.
 
 ### Trees past a distance
 

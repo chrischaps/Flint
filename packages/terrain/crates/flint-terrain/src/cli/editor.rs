@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use crate::render::TerrainFeature;
 use crate::spec::{
     BlendMode, ErosionKind, ErosionLayer, FalloffBlend, FalloffLayer, FalloffShape, FlattenLayer,
-    FlattenMode, HeightLayer, NoiseLayer, NoiseType, SeedMode, SplatFallback, SplatRule,
-    TerrainSpec,
+    FlattenMode, HeightLayer, NoiseLayer, NoiseType, ScatterRule, SeedMode, SplatFallback,
+    SplatRule, TerrainSpec,
 };
 use crate::{
     apply_height_brush, apply_splat_brush, ray_heightmap_intersect, BrushParams, HeightBrushMode,
@@ -944,6 +944,30 @@ impl TerrainEditApp {
                                             dirty = true;
                                         }
                                     });
+
+                                    // Where each scatter rule grows (#1989):
+                                    // its falloffs; the rest is the recipe's
+                                    if !spec.scatter.is_empty() {
+                                        egui::CollapsingHeader::new(format!(
+                                            "Scatter ({})",
+                                            spec.scatter.len()
+                                        ))
+                                        .default_open(false)
+                                        .show(ui, |ui| {
+                                            for (i, rule) in spec.scatter.iter_mut().enumerate() {
+                                                egui::CollapsingHeader::new(format!(
+                                                    "[{i}] {} ({} falloffs)",
+                                                    rule.name,
+                                                    rule.falloff.len()
+                                                ))
+                                                .id_salt(format!("scatter_{i}"))
+                                                .show(ui, |ui| {
+                                                    dirty |=
+                                                        render_scatter_falloffs_ui(ui, rule, i);
+                                                });
+                                            }
+                                        });
+                                    }
                                 }
 
                                 EditMode::Sculpt => {
@@ -1258,6 +1282,10 @@ impl Change {
         };
         // `[textures]` is the material's alone: no bake or chunk reads it
         let (ot, nt) = (o.remove("textures"), n.remove("textures"));
+        // Nor `[[scatter]]` (#1989): the editor draws no trees, and the
+        // save writes the edit
+        o.remove("scatter");
+        n.remove("scatter");
         if o != n {
             Change::Bake
         } else if old.layer_paths() != new.layer_paths()
@@ -1716,6 +1744,43 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
     dirty
 }
 
+/// A scatter rule's `[[scatter.falloff]]` (#1989): each a falloff as a
+/// height layer's, where `add`'s amplitude raises the density instead.
+fn render_scatter_falloffs_ui(ui: &mut egui::Ui, rule: &mut ScatterRule, idx: usize) -> bool {
+    let mut dirty = false;
+    ui.label(format!(
+        "density {} a m², spacing {} m: the falloffs shape where it grows",
+        rule.density, rule.spacing
+    ));
+    let mut remove = None;
+    for (j, f) in rule.falloff.iter_mut().enumerate() {
+        egui::CollapsingHeader::new(format!("Falloff [{j}] ({:?})", f.shape))
+            .id_salt(format!("scatter_{idx}_falloff_{j}"))
+            .default_open(true)
+            .show(ui, |ui| {
+                dirty |= render_falloff_ui(ui, f);
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(j);
+                }
+            });
+    }
+    if let Some(j) = remove {
+        rule.falloff.remove(j);
+        dirty = true;
+    }
+    if ui.button("+ Falloff").clicked() {
+        // A stand in the middle, whole to 0.1 and gone by 0.2
+        rule.falloff.push(FalloffLayer {
+            shape: FalloffShape::Radial,
+            radius: 0.1,
+            width: 0.1,
+            ..FalloffLayer::default()
+        });
+        dirty = true;
+    }
+    dirty
+}
+
 fn render_splat_rule_ui(ui: &mut egui::Ui, rule: &mut SplatRule, _idx: usize) -> bool {
     let mut dirty = false;
     let mut layer = rule.layer as i64;
@@ -1988,6 +2053,12 @@ mod tests {
         assert_eq!(edit(&|s| layer0(s).path = "ice.png".into()), Change::Files);
         assert_eq!(edit(&|s| s.textures.layers.layer0 = None), Change::Files);
         assert_eq!(edit(&|s| s.geometry.height_scale = 3.0), Change::Bake);
+        // A scatter rule's falloff (#1989): no tree is drawn, nothing baked
+        let mut with_rule = old.clone();
+        with_rule.scatter = vec![toml::from_str("name = \"pines\"\nmodel = \"pine\"").unwrap()];
+        let mut stand = with_rule.clone();
+        stand.scatter[0].falloff.push(FalloffLayer::default());
+        assert_eq!(Change::between(&with_rule, &stand), Change::Nothing);
         assert_eq!(
             edit(&|s| {
                 s.geometry.height_scale = 3.0;

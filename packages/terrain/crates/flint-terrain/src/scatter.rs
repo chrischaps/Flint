@@ -6,7 +6,9 @@
 //! holds at most one placement), jittered in its cell, in row order. A dart
 //! is kept with the chance `density * cell area * weight`, where the weight
 //! is the splat rules' own height and slope bands ([`Bands`], with the
-//! rule's `height_fade`), its noise, and its layer's share of the splat
+//! rule's `height_fade`), its noise, its `[[scatter.falloff]]` (#1989,
+//! [`falloff_factor`]: a stand where the recipe says, a gap through it),
+//! and its layer's share of the splat
 //! texel, and only when no placement of the rule already lies within
 //! `spacing`. Every draw comes from a generator seeded by the terrain's
 //! seed, the rule's name and the cell, so a rule places the same trees
@@ -32,7 +34,7 @@
 //! scene.
 
 use crate::bake::TerrainMaps;
-use crate::spec::{ScatterRule, TerrainSpec};
+use crate::spec::{FalloffBlend, FalloffLayer, ScatterRule, TerrainSpec};
 use crate::splatgen::{compute_slope, noise_factor, sample_bilinear, Bands};
 use crate::{Heightmap, TerrainConfig};
 use flint_core::components as comp;
@@ -386,6 +388,9 @@ impl<'a> FarForest<'a> {
                 }
             }
             weight *= noise_factor(r.rule.noise_amount, r.rule.noise_scale, u, v, &r.noise);
+            if !r.rule.falloff.is_empty() {
+                weight *= falloff_factor(&r.rule.falloff, u, v);
+            }
             let p = (r.chance * weight).min(1.0);
             if p <= 0.0 {
                 continue;
@@ -398,6 +403,35 @@ impl<'a> FarForest<'a> {
         }
         Some(grown)
     }
+}
+
+/// What a rule's `[[scatter.falloff]]` make of its density at map point
+/// `(u, v)` (#1989): a factor that starts at 1, each falloff in order
+/// multiplying it by its shape (`sink`, `multiply`) or raising it by the
+/// shape times `amplitude` (`add`), never under 0. 1 with none.
+pub fn falloff_factor(falloffs: &[FalloffLayer], u: f32, v: f32) -> f32 {
+    let (u, v) = (u as f64, v as f64);
+    falloffs
+        .iter()
+        .fold(1.0f64, |factor, layer| {
+            let m = crate::procgen::falloff_mask(layer, u, v);
+            match layer.blend {
+                FalloffBlend::Sink | FalloffBlend::Multiply => factor * m,
+                FalloffBlend::Add => factor + m * layer.amplitude,
+            }
+        })
+        .max(0.0) as f32
+}
+
+/// The most [`falloff_factor`] reaches anywhere: what each `add` raises
+/// it by at its shape's whole, multiplied by nothing past 1.
+pub fn falloff_peak(falloffs: &[FalloffLayer]) -> f32 {
+    falloffs
+        .iter()
+        .fold(1.0f64, |peak, layer| match layer.blend {
+            FalloffBlend::Sink | FalloffBlend::Multiply => peak,
+            FalloffBlend::Add => peak + layer.amplitude.max(0.0),
+        }) as f32
 }
 
 /// FNV-1a of a rule's name: its share of every seed.
@@ -695,6 +729,10 @@ fn place_rule(
                 }
             }
             weight *= noise_factor(rule.noise_amount, rule.noise_scale, u, v, &noise);
+            // Where the recipe grows it (#1989): no falloff, no change
+            if !rule.falloff.is_empty() {
+                weight *= falloff_factor(&rule.falloff, u, v);
+            }
             if keep >= (chance * weight).min(1.0) {
                 continue;
             }
@@ -1057,6 +1095,294 @@ mod tests {
             ..Default::default()
         };
         (spec, maps, heightmap, config)
+    }
+
+    /// FNV-1a over every placement's name, rule, position, yaw and scale,
+    /// to the bit.
+    fn fingerprint(placements: &[Placement]) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        };
+        for p in placements {
+            eat(p.name.as_bytes());
+            eat(&(p.rule as u32).to_le_bytes());
+            for f in [p.position[0], p.position[1], p.position[2], p.yaw, p.scale] {
+                eat(&f.to_bits().to_le_bytes());
+            }
+        }
+        h
+    }
+
+    /// #1989's third done-when: a rule with no falloff plants tree for
+    /// tree what it did before falloffs. The golden `terrain-forest`'s
+    /// recipe (height band, fade, slope, noise) and a ramp's rule with a
+    /// layer test, each pinned to the fingerprint main's code placed
+    /// before #1989.
+    #[test]
+    fn a_rule_with_no_falloff_plants_what_it_did_before() {
+        let text = include_str!("../../../goldens/scenes/forest.terrain.toml");
+        let spec: TerrainSpec = toml::from_str(text).unwrap();
+        let maps = crate::bake(&spec, 11);
+        let heightmap = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
+        let config = TerrainConfig {
+            width: 160.0,
+            depth: 160.0,
+            height_scale: 42.0,
+            ..Default::default()
+        };
+        let forest = place(&spec, &maps, &heightmap, &config, 11).placements;
+        assert_eq!(
+            (forest.len(), fingerprint(&forest)),
+            (FOREST_COUNT, FOREST_PRINT)
+        );
+
+        let (mut spec, maps, hm, config) = ramp(129);
+        let mut rule = pines(0.3);
+        rule.height_max = 0.9;
+        rule.height_fade = 0.5;
+        rule.slope_max = Some(0.6);
+        rule.layer = Some(0);
+        rule.noise_amount = 0.4;
+        rule.scale = [0.8, 1.2];
+        spec.scatter.push(rule);
+        let ramp = place(&spec, &maps, &hm, &config, 5).placements;
+        assert_eq!((ramp.len(), fingerprint(&ramp)), (RAMP_COUNT, RAMP_PRINT));
+    }
+    const FOREST_COUNT: usize = 391;
+    const FOREST_PRINT: u64 = 3857497719140969330;
+    const RAMP_COUNT: usize = 326;
+    const RAMP_PRINT: u64 = 1581487199334021099;
+
+    /// A flat 200 m square, `res` texels a side: every height and slope
+    /// test passes in full, so only the falloffs shape the forest.
+    fn flat(res: u32) -> (TerrainSpec, TerrainMaps, Heightmap, TerrainConfig) {
+        let mut spec = TerrainSpec::default_spec("flat");
+        spec.geometry.width = 200.0;
+        spec.geometry.depth = 200.0;
+        spec.geometry.resolution = res;
+        let n = res as usize;
+        let heights = vec![0.5; n * n];
+        let maps = TerrainMaps {
+            heights: heights.clone(),
+            splat: [255, 0, 0, 0].repeat(n * n),
+            resolution: res,
+            uncovered: 0,
+            seed: 7,
+        };
+        let config = TerrainConfig {
+            width: 200.0,
+            depth: 200.0,
+            height_scale: 10.0,
+            ..Default::default()
+        };
+        (spec, maps, Heightmap::from_raw(heights, res, res), config)
+    }
+
+    /// Trees a hectare in each ring `[r, r + step)` metres round the
+    /// square's middle.
+    fn by_ring(placements: &[Placement], step: f32, rings: usize) -> Vec<f32> {
+        let mut counts = vec![0usize; rings];
+        for p in placements {
+            let d = ((p.position[0] - 100.0).powi(2) + (p.position[2] - 100.0).powi(2)).sqrt();
+            if let Some(c) = counts.get_mut((d / step) as usize) {
+                *c += 1;
+            }
+        }
+        counts
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
+                c as f32 / (std::f32::consts::PI * (b * b - a * a)) * 10_000.0
+            })
+            .collect()
+    }
+
+    /// #1989's first done-when: a disc falloff plants a stand whole within
+    /// its radius (20 m), fading over its width (40 m) to nothing 60 m out,
+    /// counted ring by ring.
+    #[test]
+    fn a_disc_falloff_plants_a_stand_that_fades_over_its_width() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let mut rule = pines(0.08);
+        rule.falloff = vec![toml::from_str(
+            "shape = \"radial\"\ncenter = [0.5, 0.5]\nradius = 0.1\nwidth = 0.2",
+        )
+        .unwrap()];
+        let falloff = rule.falloff.clone();
+        spec.scatter.push(rule);
+        let p = place(&spec, &maps, &hm, &config, 3).placements;
+        // 10 m rings: two whole, four fading, then none
+        let ha = by_ring(&p, 10.0, 9);
+        for (i, &density) in ha.iter().enumerate() {
+            // The trees the falloff asks for in the ring: a dart kept at
+            // 0.08 a m² times its shape, over the 2 m² dart cell, then the
+            // spacing test (`kept_share`), summed over the ring a 10 cm
+            // step at a time
+            let expected: f32 = (0..100)
+                .map(|k| {
+                    let d = i as f32 * 10.0 + (k as f32 + 0.5) * 0.1;
+                    let m = falloff_factor(&falloff, 0.5 + d / 200.0, 0.5);
+                    kept_share(0.16 * m) / 2.0 * std::f32::consts::TAU * d * 0.1
+                })
+                .sum();
+            let area = std::f32::consts::PI * (((i + 1) * (i + 1) - i * i) as f32) * 100.0;
+            let counted = density * area / 10_000.0;
+            assert!(
+                (counted - expected).abs() <= 3.0 * expected.sqrt() + 1.0,
+                "ring {i} ({}-{} m): {counted} trees, {expected} expected",
+                i * 10,
+                i * 10 + 10
+            );
+        }
+        // Fading: the width's outer rings each thinner than the one inside
+        for i in 4..6 {
+            assert!(ha[i] < ha[i - 1], "ring {i}: {} after {}", ha[i], ha[i - 1]);
+        }
+        // Nothing past radius + width
+        assert!(
+            p.iter().all(|q| {
+                let d = ((q.position[0] - 100.0).powi(2) + (q.position[2] - 100.0).powi(2)).sqrt();
+                d < 60.0
+            }),
+            "a tree past 60 m"
+        );
+        assert_eq!(&ha[6..], &[0.0; 3]);
+    }
+
+    /// An `add` falloff raises the rule's density past its `density`: a
+    /// stand three times as thick as the forest round it, which stands as
+    /// the rule alone would there.
+    #[test]
+    fn an_add_falloff_makes_a_stand_denser_than_the_forest_round_it() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let mut rule = pines(0.04);
+        spec.scatter.push(rule.clone());
+        let plain = place(&spec, &maps, &hm, &config, 3).placements;
+        rule.falloff = vec![toml::from_str(
+            "shape = \"radial\"\nradius = 0.1\nwidth = 0.05\nblend = \"add\"\namplitude = 2.0",
+        )
+        .unwrap()];
+        spec.scatter[0] = rule;
+        let stand = place(&spec, &maps, &hm, &config, 3).placements;
+        let ha = by_ring(&stand, 20.0, 5);
+        let three = kept_share(0.24) / kept_share(0.08);
+        assert!(
+            ha[0] > 0.85 * three * ha[3] && ha[0] < 1.15 * three * ha[3],
+            "the stand {} a hectare, the forest round it {}",
+            ha[0],
+            ha[3]
+        );
+        // Past the falloff (30 m), the forest is the rule's own
+        let round = by_ring(&plain, 20.0, 5);
+        for i in 2..5 {
+            assert!(
+                (ha[i] - round[i]).abs() < 0.1 * round[i],
+                "ring {i}: {} beside the stand, {} without it",
+                ha[i],
+                round[i]
+            );
+        }
+    }
+
+    /// Distance from (u, v) to the polyline `points`.
+    fn to_line(points: &[[f32; 2]], u: f32, v: f32) -> f32 {
+        points
+            .windows(2)
+            .map(|s| {
+                let ([au, av], [bu, bv]) = (s[0], s[1]);
+                let (eu, ev) = (bu - au, bv - av);
+                let t = (((u - au) * eu + (v - av) * ev) / (eu * eu + ev * ev)).clamp(0.0, 1.0);
+                ((u - au - t * eu).powi(2) + (v - av - t * ev).powi(2)).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// #1989's second done-when: an inverted line falloff cuts a gap of
+    /// its radius (4 m) through a stand, with no trunk in it: the route's
+    /// way through. The stand round it stands again past radius + width.
+    #[test]
+    fn an_inverted_line_falloff_leaves_a_gap_of_its_radius() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let line = [[0.1, 0.2], [0.5, 0.55], [0.9, 0.5]];
+        let mut rule = pines(0.3);
+        rule.falloff = vec![
+            toml::from_str("shape = \"radial\"\nradius = 0.3\nwidth = 0.1").unwrap(),
+            toml::from_str(
+                "shape = \"line\"\npoints = [[0.1, 0.2], [0.5, 0.55], [0.9, 0.5]]\n\
+                 radius = 0.02\nwidth = 0.01\ninvert = true",
+            )
+            .unwrap(),
+        ];
+        spec.scatter.push(rule);
+        let p = place(&spec, &maps, &hm, &config, 9).placements;
+        assert!(p.len() > 1500, "{}", p.len());
+        let off: Vec<f32> = p
+            .iter()
+            .map(|q| to_line(&line, q.position[0] / 200.0, q.position[2] / 200.0))
+            .collect();
+        let nearest = off.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            nearest >= 0.02,
+            "a trunk {} m from the line",
+            nearest * 200.0
+        );
+        // Either side of the gap, past its fade (6 m), the stand stands as
+        // thick as it does further off: 4 m strips against the next 4 m
+        let strip = |lo: f32| {
+            off.iter()
+                .filter(|&&d| (lo..lo + 0.02).contains(&d))
+                .count()
+        };
+        let (beside, further) = (strip(0.03), strip(0.05));
+        assert!(
+            beside > 100 && beside as f32 > 0.8 * further as f32,
+            "{beside} trees beside the gap, {further} further off"
+        );
+    }
+
+    #[test]
+    fn a_recipes_scatter_falloffs_parse_and_read_back_clean() {
+        let text = "[meta]\nname = \"stand\"\n\n[[scatter]]\nname = \"pines\"\nmodel = \"pine\"\n\
+                    \n[[scatter.falloff]]\nshape = \"radial\"\nradius = 0.1\nblend = \"add\"\namplitude = 2.0\n\
+                    \n[[scatter.falloff]]\nshape = \"line\"\npoints = [[0.1, 0.5], [0.9, 0.5]]\nradius = 0.02\nwidth = 0.01\ninvert = true\n";
+        let (spec, issues) = TerrainSpec::parse_checked(text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        let f = &spec.scatter[0].falloff;
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].blend, FalloffBlend::Add);
+        assert!(f[1].invert);
+        // At the stand's middle, on the line: the gap wins
+        assert_eq!(falloff_factor(f, 0.5, 0.5), 0.0);
+        assert_eq!(falloff_factor(f, 0.5, 0.45), 3.0);
+        assert_eq!(falloff_peak(f), 3.0);
+        assert_eq!(falloff_factor(&[], 0.3, 0.7), 1.0);
+    }
+
+    /// `flint check` says a line with no points, a key no falloff reads,
+    /// and a stand asked thicker than its spacing fits.
+    #[test]
+    fn check_names_a_falloff_that_does_nothing_or_asks_past_the_spacing() {
+        let text = "[meta]\nname = \"stand\"\n\n[[scatter]]\nname = \"pines\"\nmodel = \"pine\"\n\
+                    density = 0.2\nspacing = 2.0\n\
+                    \n[[scatter.falloff]]\nshape = \"line\"\n\
+                    \n[[scatter.falloff]]\nshape = \"radial\"\nblend = \"add\"\namplitude = 3.0\nraduis = 0.1\n";
+        let (_, issues) = TerrainSpec::parse_checked(text).unwrap();
+        let said = |path: &str| {
+            issues
+                .iter()
+                .find(|i| i.path == path)
+                .map(|i| i.message.clone())
+                .unwrap_or_else(|| panic!("nothing at {path}: {issues:?}"))
+        };
+        assert!(said("scatter[0].falloff[0].points").contains("places nothing"));
+        assert!(said("scatter[0].falloff[1].raduis").contains("radius"));
+        // 0.2 raised to 0.8 a m², where one dart a 2 m² cell is 0.5
+        assert!(said("scatter[0].falloff").contains("0.8"));
+        assert_eq!(issues.len(), 3, "{issues:?}");
     }
 
     fn pines(density: f32) -> ScatterRule {
