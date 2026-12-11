@@ -4,7 +4,8 @@
 //! it was flint-script's, reading a sampler the player installed.
 
 use flint_package::bind::SceneGround;
-use flint_script::api::builder::kind::{Array, Map, Num};
+use flint_package::bind::{GroundTracks, Stamp};
+use flint_script::api::builder::kind::{Array, Bool, Map, Num};
 use flint_script::api::Module;
 use flint_script::ScriptModule;
 use rhai::Dynamic;
@@ -107,6 +108,80 @@ impl ScriptModule for TerrainModule {
             map.insert("weights".into(), Dynamic::from(weights));
             map.insert("layer".into(), Dynamic::from(layer));
             map
+        });
+
+        m.func(
+            "terrain_stamp",
+            "Press a track into the snow (#1987): a groove `width` metres wide and `depth` deep along the `length` metres through world (x, z) that `heading` points along (degrees about +y, 0 facing -z, as forward_from_yaw), its ends rounded, deepest down its middle and churning the snow a little past its edges. Stamps keep the deepest any gave, so a ski stamping each step from where it was leaves one groove. Drawn from the next frame on every terrain under it; the field is the whole world's, so it reaches every tile of a range, and one streamed out and back in shows its tracks again.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .arg("heading", Num)
+        .arg("width", Num)
+        .arg("length", Num)
+        .arg("depth", Num)
+        .returns(Bool, "false, and nothing marked, when a number isn't finite or the width or depth isn't over 0")
+        .run(|call, (x, z, heading, width, length, depth)| {
+            let stamp = Stamp {
+                x: x as f32,
+                z: z as f32,
+                heading: heading as f32,
+                width: width as f32,
+                length: length as f32,
+                depth: depth as f32,
+            };
+            call.ctx().module_state.get_mut::<GroundTracks>().stamp(&stamp)
+        });
+
+        m.func(
+            "terrain_stamp_between",
+            "terrain_stamp from world (x0, z0) to (x1, z1) (#1987): the groove a ski leaves from where it was last step to where it is now, `width` wide and `depth` deep.",
+        )
+        .arg("x0", Num)
+        .arg("z0", Num)
+        .arg("x1", Num)
+        .arg("z1", Num)
+        .arg("width", Num)
+        .arg("depth", Num)
+        .returns(Bool, "as terrain_stamp")
+        .run(|call, (x0, z0, x1, z1, width, depth)| {
+            let stamp = Stamp::between(
+                [x0 as f32, z0 as f32],
+                [x1 as f32, z1 as f32],
+                width as f32,
+                depth as f32,
+            );
+            call.ctx().module_state.get_mut::<GroundTracks>().stamp(&stamp)
+        });
+
+        m.func(
+            "terrain_track",
+            "The tracks at world (x, z) (#1987): how deep the snow is pressed there and how churned it is, bilinear between the track field's texels as the terrain draws them.",
+        )
+        .arg("x", Num)
+        .arg("z", Num)
+        .returns(
+            Map,
+            "#{depth, disturbance}: metres down, and 0 to 1; both 0.0 where no track is",
+        )
+        .run(|call, (x, z)| {
+            let p = call
+                .ctx()
+                .module_state
+                .get_mut::<GroundTracks>()
+                .at(x as f32, z as f32);
+            let mut map = rhai::Map::new();
+            map.insert("depth".into(), Dynamic::from(p.depth as f64));
+            map.insert("disturbance".into(), Dynamic::from(p.disturbance as f64));
+            map
+        });
+
+        m.func(
+            "terrain_clear_tracks",
+            "Every track in the snow gone (#1987): what a restart calls. Drawn from the next frame.",
+        )
+        .run(|call, ()| {
+            call.ctx().module_state.get_mut::<GroundTracks>().clear();
         });
 
         m.func(
