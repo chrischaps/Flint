@@ -364,15 +364,23 @@ impl TileWork {
             position,
             splat,
         ));
-        let scatter = crate::scatter::placed(&made).map(|scattered| {
-            let recipe = made.recipe.as_ref().expect("placed only from a recipe");
-            let models = ModelAssets::of(
-                &recipe.source.spec,
-                &recipe.source.path,
-                &self.order.scene_dir,
-            );
-            (scattered, models)
-        });
+        // Its rules test the splat map it is drawn with (SkiMountain#10)
+        let drawn = crate::scatter::drawn_splat(
+            &made,
+            &self.order.project,
+            &self.order.scene_dir,
+            &self.order.name,
+        );
+        let scatter =
+            crate::scatter::placed(&made, drawn.as_ref().map(Option::as_ref)).map(|scattered| {
+                let recipe = made.recipe.as_ref().expect("placed only from a recipe");
+                let models = ModelAssets::of(
+                    &recipe.source.spec,
+                    &recipe.source.path,
+                    &self.order.scene_dir,
+                );
+                (scattered, models)
+            });
         let levels = (made.config.lod_distance > 0.0).then(|| std::mem::take(&mut self.levels));
         TileBake {
             entity: self.order.entity,

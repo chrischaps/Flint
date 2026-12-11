@@ -132,6 +132,13 @@ mod tests {
                 "far" => Some(toml::Value::Boolean(false)),
                 "far_blend" => float(far::DEFAULT_BLEND),
                 "far_reach" => float(far::DEFAULT_REACH),
+                // The track field's (#1987), read by `player::track_settings`
+                "track_texel" => float(flint_geometry::tracks::DEFAULT_TEXEL),
+                "track_depth" => float(flint_geometry::tracks::DEFAULT_DEPTH),
+                "track_pages" => Some(toml::Value::Integer(
+                    flint_geometry::tracks::DEFAULT_PAGES as i64,
+                )),
+                "track_keep" => Some(toml::Value::Boolean(true)),
                 _ => None,
             }
         };

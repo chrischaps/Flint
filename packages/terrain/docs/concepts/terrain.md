@@ -14,8 +14,9 @@ The terrain package gives a game outdoor ground: hills, mountains and valleys fr
 |---|---|
 | Put a terrain in a scene | [Adding Terrain to a Scene](#adding-terrain-to-a-scene), [Heightmap](#heightmap), [Splat Map](#splat-map), [Component Schema](#component-schema) |
 | Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
-| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Rock Set Into It](#rock-set-into-it) (cliffs, ledges, slots), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
+| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks, [a stand where the recipe says](#a-stand-where-the-recipe-says)), [Rock Set Into It](#rock-set-into-it) (cliffs, ledges, slots), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
 | Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
+| Leave tracks in it | [Tracks in the Snow](#tracks-in-the-snow) |
 | Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
 | See it all at once | [An Example: The Mountain](#an-example-the-mountain), and the Cliffs (`packages/terrain/examples/cliffs/`) |
 | Know how it is built | [How It Works](#how-it-works), [Architecture](#architecture), [Limitations](#limitations) |
@@ -419,6 +420,8 @@ spacing = 6.0
 
 **A rule's tests are a splat rule's.** `height_min` / `height_max` are normalized heights (0 the lowest point, 1 the summit), `slope_min` / `slope_max` rise over run, and each fades its density toward its edges as a splat rule fades its weight; `height_fade` is how much of the band each inner end fades over (0.1, a splat rule's edge, is a sharp treeline). `layer` keeps a rule to ground the splat map paints that layer, and `noise_amount` and `noise_scale` break the density into clumps. `yaw` turns each placement about Y by up to that many degrees (360 unless said), and `max` caps a rule's count (a terrain places at most 100,000, with a warning past it).
 
+**The tests read the maps the terrain is drawn with** (Flint#1985). A terrain whose component names its own `heightmap` or `splat_map` in place of the recipe's bake is planted on those: the height and slope bands read the drawn heights, and `layer` reads the painted splat map as the ground reads it. A hand-painted ski slope whose splat map paints forest strips between its lanes gets its trees in the strips and none on the lanes, though the recipe's own bake is flat. A splat map that can't be read is warned, and no rule with a `layer` plants on it. A terrain made from its recipe alone tests the bake, as it always has, tree for tree.
+
 **The same trees every load.** Each rule throws one dart into each cell of a grid `spacing / √2` on a side, jittered in the cell, keeping it with the rule's chance where no tree of the rule already stands within `spacing`. Every draw comes from the terrain's seed, the rule's name and the cell, so a scene places the same trees at the same positions every load, and an edit to one rule moves no other rule's. A tree is named for its cell (`<terrain>__pines_12_40`) and its entity id comes after the scene's own, so adding a forest moves no id another entity relies on.
 
 **Trunks a skier hits.** `collider = { radius, height }` gives each placement a static body and a `capsule` standing on the ground, in the model's metres and scaled with it; `collider = false` (the default) gives none, for distant or decorative rules. A playtest stands on them as the window does: `crates/flint-cli/tests/terrain_scatter_cli.rs` throws a ball at a trunk and it stops short of the trunk's axis by the two radii. **Colliders cost a step.** Measured in a release build of `flint playtest` on a 160 m slope with 20 falling balls (RTX 5070 laptop, a busy machine): the scene loads in 2 ms bare, 23 ms with 5,000 placements and no colliders, 45 ms with them; a frame of one physics step is 0.2 ms bare, 0.3 ms with 5,000 placements and no colliders, and was 1.7 to 2.9 ms with 5,000 trunk colliders, about the same with nothing moving. Since #1839 a physics step with 5,000 still trunks costs about 10 us, and about 0.2 ms with a few balls rolling among them, most of it Rapier's broad phase (#1962). Give colliders to the trees a player can reach, and `collider = false` to a second rule for the rest.
@@ -426,6 +429,47 @@ spacing = 6.0
 **A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
 
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
+
+### A stand where the recipe says
+
+Height, slope, layer and noise put a forest where the ground suits it, and noise clumps it wherever the noise happens to. A tree stand on a route is designed: the gap through it is the line a skier takes, and its edge is where the route turns. A rule's `[[scatter.falloff]]` tables say where it grows (Flint#1989). Each is a falloff as a height layer's ([Saying where the land is](#saying-where-the-land-is)), with the same keys and map coordinates. They run in order on a factor of the rule's `density` that starts at 1:
+
+- `sink` (the default) and `multiply` multiply the factor by the shape: a stand whole within `radius` that fades to nothing over `width`, or, with `invert`, a gap through one.
+- `add` raises the factor by the shape times `amplitude`: a stand denser than the forest round it, which grows at the rule's own `density` everywhere else.
+
+```toml
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"
+density = 0.004                 # the forest round the stand
+spacing = 2.5
+
+# The stand: fifteen times as thick within 29 m of the middle, back to the
+# forest's own 19 m further out
+[[scatter.falloff]]
+shape = "radial"
+center = [0.5, 0.5]
+radius = 0.18
+width = 0.12
+blend = "add"
+amplitude = 14.0
+
+# The route's way through: no trunk within 4 m of the line
+[[scatter.falloff]]
+shape = "line"
+points = [[0.56, 0.95], [0.44, 0.68], [0.57, 0.42], [0.47, 0.05]]
+radius = 0.025                  # 4 m of a 160 m map
+width = 0.0125                  # the stand back 2 m past that
+invert = true
+```
+
+![A snow slope seen from above its foot: a round stand of pines in a sparse forest, and a route winding down through the stand with no trunk in it](../images/terrain-scatter-stand.jpg)
+
+*[`tests/fixtures/scenes/terrain/stand.scene.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/stand.scene.toml): one rule and its two falloffs, 221 pines.*
+
+An inverted `line` is a route's way through: its shape is whole within `radius` of the line, so inverted it is 0 there, and no trunk stands within that distance of it. Where the line runs inside the stand, the gap is the stand's; where it runs past, it is the forest's. A falloff's distances are in map coordinates (0 to 1 across the terrain), so a 4 m gap on a 160 m map is `radius = 0.025`. On a range in tiles they span the whole range, as the heights' falloffs do.
+
+**`spacing` still holds.** A dart is kept with the chance `density × factor × cell area`, and a cell holds one dart, so past one dart a cell (`2 / spacing²` a square metre) a stand is no thicker. `flint check` says when an `add` asks for more than that, and when a `line` has no `points` (its shape is 0 everywhere, so a stand of it places nothing). A rule with no falloff places what it did before, tree for tree. A stand that needs its own count gets its own rule: the scene's load line counts each rule (`scatter: pines 221 in 8 ms`). The terrain editor lists each rule's falloffs under **Scatter** in its generate mode. A **+ Falloff** there adds a stand in the middle, and an edit is written to the recipe when it is saved.
 
 ### Trees past a distance
 
@@ -830,6 +874,66 @@ fn fixed_update(&mut self, ctx: &mut FixedCtx) {
 
 `SceneGround::height`, `normal` and `weights` answer one part each. The script functions are these same calls, so a script and a package read one surface.
 
+## Tracks in the Snow
+
+A skier carves a line and it stays there. A script or a package presses tracks into the ground while the game runs, and every terrain under them draws them from the next frame: a groove whose walls catch the light, a floor a little bluer where the snow is packed, and the snow's sparkle and ripples pressed flat where it was churned.
+
+![Two skis' grooves carved down powder in S-turns, ending in a skid](../images/terrain-tracks.jpg)
+
+*The snow golden's slope with a carve and a skid stamped by its script (`packages/terrain/goldens/scenes/tracks.scene.toml`, golden `terrain-tracks`).*
+
+```rust
+// A skier carving S-turns down the slope at 15 m/s: where a ski is at time t
+fn ski(t, side) {
+    let z = 45.0 - 15.0 * t;
+    [16.0 + 6.5 * sin((45.0 - z) * 0.13) + side, z]
+}
+
+fn on_update() {
+    let now = total_time();
+    let was = now - delta_time();
+    // Each ski a groove 9 cm wide and 5 cm deep, from where it was last frame
+    for side in [-0.12, 0.12] {
+        let a = ski(was, side);
+        let b = ski(now, side);
+        terrain_stamp_between(a[0], a[1], b[0], b[1], 0.09, 0.05);
+    }
+}
+```
+
+- **`terrain_stamp(x, z, heading, width, length, depth)`** presses one groove: `width` metres across and `depth` deep along the `length` metres through (x, z) that `heading` points along (degrees about +y, 0 facing -z, as `forward_from_yaw`). Its ends are rounded and it is deepest down its middle. It returns false, marking nothing, for a width or depth that isn't over 0 or a number that isn't finite.
+- **`terrain_stamp_between(x0, z0, x1, z1, width, depth)`** is the same groove from one point to another: what a ski stamps each step, from where it was to where it is.
+- **`terrain_track(x, z)`** reads it back: `#{depth, disturbance}`, metres down and how churned the snow is (0 to 1), as the terrain draws it. A playtest asks it to hold that a line was carved.
+- **`terrain_clear_tracks()`** smooths the snow again, for a restart.
+
+Stamps keep the deepest any gave, so a ski stamping every frame leaves one groove with no beads along it, and two lines crossing leave the deeper where they meet. A stamp also churns the snow a little past its edges, so a wide shallow stamp (a skid, a fall) reads as a smear.
+
+A package stamps from its fixed step through the scene's `GroundTracks` in the run's resources, the same field the script functions write:
+
+```rust
+use flint_package::bind::{GroundTracks, Stamp};
+
+fn fixed_update(&mut self, ctx: &mut FixedCtx) {
+    let Some(tracks) = ctx.resources.get::<GroundTracks>() else { return };
+    for (was, now) in self.skis_last_step() {
+        tracks.stamp(&Stamp::between(was, now, 0.09, 0.05));
+    }
+}
+```
+
+**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks to draw again when it streams back in. Four keys on the first terrain that writes any set it up:
+
+| Key | Default | What it is |
+|---|---|---|
+| `track_texel` | 0.05 | Metres a texel. A groove is drawn at least three texels across (a 9 cm ski's at 15 cm, as shallow as keeps its volume), or sampled at texel centres it would bead along its length; a finer texel draws it sharper and costs memory only where the snow is skied |
+| `track_depth` | 0.5 | The deepest groove the field holds, in metres; depths are kept in 1/255ths of it |
+| `track_pages` | 2048 | The most pages kept (each about 22 KB, on the CPU and again on the GPU); past it the page stamped longest ago is let go |
+| `track_keep` | true | Whether a streamed tile keeps its tracks while it is out; false lets them go with the tile |
+
+**What it costs.** Two skis stamping every frame at 60 Hz, a skier carving S-turns at 15 m/s (`tests/fixtures/scenes/terrain/tracks_bench.scene.toml`, release, played a step of 1/60 s a frame): the stamps take about 0.02 ms of the script's frame and the upload (`terrain::tracks` in a trace) 0.036 ms on an RTX 5070 Laptop GPU and 0.07 ms on Intel's integrated GPU, about 1.5 KB a frame. A minute of carving keeps 544 pages, 11.9 MB. The tracked terrain's scene pass at 1080p, looking down the carve with tracks across much of the view, is 0.05 ms dearer than the same slope untracked on the RTX and 0.42 ms on the integrated GPU (1.91 to 2.33 ms); a terrain with no track over it draws through the shader it always did and costs nothing more.
+
+`flint render --scripts` draws what a scene's scripts stamp, so a capture or a golden can hold a line: `tests/fixtures/scenes/terrain/stream_tracks.scene.toml` presses a zig-zag into a tile, flies the camera until the tile streams out and back, and draws the same frame it started with, to the byte.
+
 ## Rendering
 
 Terrain uses its own `TerrainPipeline` with full PBR lighting --- the same Cook-Torrance BRDF, cascaded shadow maps, point lights, and spot lights as regular scene geometry. Terrain both **casts** and **receives** shadows.
@@ -998,6 +1102,30 @@ flint playtest tests/fixtures/scenes/terrain/stream_flight.scene.toml   # nine t
 flint playtest tests/fixtures/scenes/terrain/stream_return.scene.toml   # a ball rests, its tile goes and comes back
 ```
 
+**Ground held in round a point (Flint#1990).** A game that puts something far from the camera (a skier sent back to the last checkpoint, a car reset onto the road a valley over) would put it on a tile that isn't in, where physics holds it in the air until the camera brings the tile. A script can ask for the ground first:
+
+```rust
+let checkpoint = terrain_hold(cp.x, cp.z, 0.0);   // the tile under it comes in, and stays
+
+fn on_event(name, data) {
+    if name == "terrain_ready" && data.handle == checkpoint {
+        // its ground is in: a body put there now lands on it
+    }
+}
+
+if terrain_ready_at(cp.x, cp.z) {
+    set_position(skier, cp.x, terrain_height(cp.x, cp.z) + 1.0, cp.z);
+}
+```
+
+`terrain_hold(x, z, radius)` keeps every tile within `radius` metres of the point in, whatever the camera does, beside the camera's own load radius; 0 holds the tile under the point. A held tile goes to the worker before any the camera wants, nearest its point first. `terrain_ready_at(x, z)` is true once no tile under the point is out or still on its way, which is the frame its collider stands, before that frame's physics steps (`terrain_height` reads the ground at once; a `raycast` meets the collider once physics has stepped, which in a free-running frame may be the next); off every streamed tile, and in a scene that doesn't stream, it is always true. The event `terrain_ready` (`data`: `handle`, `x`, `z`) comes the frame after a held point's ground is in, once for each time it comes in, so a script can wait for it rather than ask each frame. A hold ends with `terrain_release(handle)`, with the entity whose script made it, or with the scene. A checkpoint game can hold its next and last checkpoints all the time: a respawn then waits on nothing, the body put there stands on ground in the frame it is put there. The F3 Terrain streaming panel counts the tiles held and the holds, so one never let go shows.
+
+```bash
+flint playtest tests/fixtures/scenes/terrain/hold.scene.toml   # a crate put down 1,100 m from the camera, and on a held checkpoint
+```
+
+A hold brings the ground, not the trunks: a rule with an `impostor` spawns its trees by patch near the camera, so a body put at a held point far from it meets no trunk until the camera follows. And it keeps in only what it names: a body left anywhere else is held still where its ground goes, as above, until the camera brings it back.
+
 **Not yet:** a tile's stand-in, and the cards of its far trees while it is out, keep the recipe they were loaded with.
 
 ## A Far Ring
@@ -1089,10 +1217,10 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 ## Limitations
 
 - **A far ring stands round the ground the scene starts with** --- its steps, hole and stitch are made for every tile of the range, in or not, and kept: saving the range's own recipe while the game runs doesn't move the ring's border to the new heights (Flint#1950)
-- **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975)
+- **Nothing moves where the ground isn't in** --- a body over a tile that is out waits for it, in the air if it was thrown off the edge (Flint#1975), unless a script holds that ground in ([`terrain_hold`](#tiles-that-stream), Flint#1990)
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
-- **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
+- **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play; [tracks](#tracks-in-the-snow) are drawn, not dug, so a body slides over a groove as over the snow round it
 - **No rock on a terrain that streams** --- a `[[rock]]` stands on a terrain drawn whole or a range's tiles that don't stream; a streamed one says so and stands none
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's

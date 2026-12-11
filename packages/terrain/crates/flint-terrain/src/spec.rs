@@ -90,6 +90,18 @@ pub struct ScatterRule {
     pub noise_amount: f32,
     #[serde(default = "default_4f32")]
     pub noise_scale: f32,
+    /// Where the rule grows by design (#1989): `[[scatter.falloff]]` tables,
+    /// each a falloff as the heights' (`shape`, `center`, `radius`, `width`,
+    /// `curve`, `invert`, a line's `points`), in map coordinates, run in
+    /// order on a factor of the rule's `density` that starts at 1. `sink`
+    /// (the default) and `multiply` multiply it by the shape: a stand that
+    /// fades to nothing over its `width`, or, inverted, a gap through one
+    /// (an inverted `line` is a route's way through, no trunk within its
+    /// `radius`). `add` raises it by the shape times `amplitude`: a stand
+    /// denser than the forest round it. `spacing` still caps what fits.
+    /// None: the rule's density everywhere its tests pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub falloff: Vec<FalloffLayer>,
     /// The uniform scale, picked between the two.
     #[serde(default = "default_scale")]
     pub scale: [f32; 2],
@@ -1236,6 +1248,37 @@ fn scatter_issues(rules: &[ScatterRule], issues: &mut Vec<SpecIssue>) {
                 )
             }
             _ => {}
+        }
+        // Where the rule grows by design (#1989)
+        for (j, f) in rule.falloff.iter().enumerate() {
+            if f.shape == FalloffShape::Line && f.points.is_empty() {
+                let does = match (f.invert, f.blend) {
+                    (true, _) => "cuts no gap",
+                    (false, FalloffBlend::Add) => "adds nothing",
+                    (false, _) => "is 0 everywhere: the rule places nothing",
+                };
+                push(
+                    i,
+                    &format!("falloff[{j}].points"),
+                    format!("a line falloff with no `points` {does}"),
+                );
+            }
+        }
+        let peak = crate::scatter::falloff_peak(&rule.falloff);
+        let cell2 = rule.spacing * rule.spacing / 2.0;
+        if peak > 1.0 && over_zero(rule.spacing) && rule.density * peak * cell2 > 1.0 {
+            push(
+                i,
+                "falloff",
+                format!(
+                    "the falloffs raise density {} to {} a square metre, past the most spacing {} fits (one dart a {} m² cell, {:.3} a square metre): the stand is no thicker than that",
+                    rule.density,
+                    rule.density * peak,
+                    rule.spacing,
+                    cell2,
+                    1.0 / cell2
+                ),
+            );
         }
     }
 }

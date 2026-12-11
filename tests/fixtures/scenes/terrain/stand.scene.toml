@@ -1,0 +1,41 @@
+# A stand with a gap (#1989): `stand.terrain.toml` as a scene, the picture
+# on the book's Terrain page, "A stand where the recipe says". The camera
+# stands high over the slope's foot, looking up the route through the stand.
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/terrain/stand.scene.toml --output stand.png --no-grid
+
+[scene]
+name = "A Stand With A Gap"
+version = "1.0"
+description = "A stand of pines a recipe places, and a route's gap through it (#1989)"
+
+[camera]
+position = [-18.0, 112.0, -104.0]
+target = [2.0, 12.0, 8.0]
+fov = 48.0
+
+[post_process]
+fog_enabled = true
+fog_color = [0.74, 0.80, 0.90]
+fog_density = 0.0006
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.18, 0.36, 0.66, 1.0]
+horizon_color = [0.70, 0.78, 0.88, 1.0]
+haze_color = [0.84, 0.88, 0.94, 0.4]
+cloud_coverage = 0.25
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [-0.75, 0.32, -0.45]
+color = [1.0, 0.84, 0.66]
+intensity = 3.0
+
+[entities.slope]
+archetype = "terrain"
+[entities.slope.transform]
+position = [-80, 0, -80]
+[entities.slope.terrain]
+spec = "stand.terrain.toml"

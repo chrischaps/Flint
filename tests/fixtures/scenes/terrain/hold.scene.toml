@@ -1,0 +1,72 @@
+# Ground held in round a point far from the camera (#1990): the middle row
+# of `hold.terrain.toml`'s 512 m tiles, each in within 100 m of the camera
+# and out past 125 m. The camera stays on the west tile. The script
+# (`scripts/hold.rhai`) holds two points: the last checkpoint on the
+# middle tile and a point on the east tile a kilometre from the camera.
+# When the far point's ground is in it moves the crate there, where it
+# lands and stands; then it puts it on the checkpoint, whose ground has
+# been held in all along, in the frame it asks. Let go, the far tile goes.
+#
+#   flint playtest tests/fixtures/scenes/terrain/hold.scene.toml
+
+[scene]
+name = "Hold"
+version = "1.0"
+description = "A script holds a streamed range's ground in round two points and puts a crate on each (#1990)"
+
+[camera]
+position = [200.0, 60.0, 768.0]
+target = [400.0, 20.0, 768.0]
+fov = 60.0
+far = 3000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.hold_0_1]
+archetype = "terrain"
+[entities.hold_0_1.transform]
+position = [0, 0, 0]
+[entities.hold_0_1.terrain]
+spec = "hold.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.hold_1_1]
+archetype = "terrain"
+[entities.hold_1_1.transform]
+position = [0, 0, 0]
+[entities.hold_1_1.terrain]
+spec = "hold.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+[entities.hold_2_1]
+archetype = "terrain"
+[entities.hold_2_1.transform]
+position = [0, 0, 0]
+[entities.hold_2_1.terrain]
+spec = "hold.terrain.toml"
+tile = [2, 1]
+load_radius = 100.0
+
+# Over the west tile, above its highest ground (the recipe's 40 m)
+[entities.crate]
+[entities.crate.transform]
+position = [240.0, 50.0, 768.0]
+[entities.crate.rigidbody]
+body_type = "dynamic"
+mass = 40.0
+angular_damping = 0.5
+[entities.crate.collider]
+shape = "box"
+size = [2.0, 2.0, 2.0]
+friction = 1.0
+
+[entities.keeper]
+[entities.keeper.script]
+source = "hold.rhai"

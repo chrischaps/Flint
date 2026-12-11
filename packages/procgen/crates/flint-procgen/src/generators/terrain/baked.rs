@@ -293,6 +293,25 @@ fn height_op(op: &str, description: &str, mut properties: Json) -> Json {
     })
 }
 
+/// A falloff's keys (#1694), a `falloff` height layer's and a scatter
+/// rule's `[[scatter.falloff]]` (#1989) alike.
+fn falloff_keys() -> Json {
+    json!({
+        "shape": { "type": "string", "enum": ["island", "edge", "radial", "gradient", "line"], "default": "island", "description": "island: a disc that also fades out at the border, so the land never reaches the edge for any seed; edge: only the border fades; radial: a disc that may cross the border; gradient: land rises toward `direction`; line: a band along `points` (with a negative add, a gully or a couloir; with a positive one, a ridge)" },
+        "center": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.5, 0.5], "description": "[u, v]: the disc's middle (island, radial) or the line the gradient rises from" },
+        "radius": { "type": "number", "minimum": 0.0, "default": 0.25, "description": "How far from center the land is kept whole (island, radial)" },
+        "width": { "type": "number", "minimum": 0.0, "default": 0.2, "description": "How far the shape fades out: past radius, in from the border (island, edge) or past the line (gradient)" },
+        "curve": { "type": "number", "minimum": 0.0, "default": 1.0, "description": "The fade's exponent: above 1 shrinks the land toward where it is whole (steeper shores), below 1 widens it" },
+        "direction": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.0, -1.0], "description": "[u, v] the gradient rises toward; [0, -1] is toward -Z" },
+        "invert": { "type": "boolean", "default": false, "description": "Keep the land outside the shape instead: a crater, a lake, a bay" },
+        "blend": { "type": "string", "enum": ["sink", "multiply", "add"], "default": "sink", "description": "sink pulls the heights toward the lowest of them where the shape is 0, whatever the noise's sign; multiply scales them by the shape; add raises them by the shape times amplitude (a plateau)" },
+        "amplitude": { "type": "number", "default": 1.0, "description": "What add raises the shape by, in the heights' units so far; only add reads it" },
+        "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "[[u, v], ...]: the line a line shape follows, in order; whole within radius of it, fading over width past that" },
+        "radii": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's own radius (line), eased between points; unset: radius at every point" },
+        "weights": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's share of the shape (line), eased between points, so a gully fades out where it opens; unset: 1 at every point" }
+    })
+}
+
 /// One `[[splat_rules]]` entry: closed, and its `layer` required.
 fn splat_rule(properties: Json) -> Json {
     let mut rule = table(
@@ -376,20 +395,7 @@ pub fn param_schema() -> Json {
                             "radius": { "x-when": { "kind": ["hydraulic"] }, "type": "number", "minimum": 0.5, "default": 3.0, "description": "The radius in texels a droplet erodes over; wider is broader, softer gullies" },
                             "rain_min_height": { "x-when": { "kind": ["hydraulic"] }, "type": "number", "description": "Droplets start only where the height is at least this, in the heights' units so far (as flatten's height), so the rain falls on land and not the sea floor. Unset: anywhere" }
                         })),
-                        height_op("falloff", "Say where the land is: a shape over the map keeps the heights so far where it is 1 and sinks them where it is 0. Map coordinates run 0..1, u along +X and v along +Z. Put it after the noise and before erosion; a noise layer after it brings land back to the border", json!({
-                            "shape": { "type": "string", "enum": ["island", "edge", "radial", "gradient", "line"], "default": "island", "description": "island: a disc that also fades out at the border, so the land never reaches the edge for any seed; edge: only the border fades; radial: a disc that may cross the border; gradient: land rises toward `direction`; line: a band along `points` (with a negative add, a gully or a couloir; with a positive one, a ridge)" },
-                            "center": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.5, 0.5], "description": "[u, v]: the disc's middle (island, radial) or the line the gradient rises from" },
-                            "radius": { "type": "number", "minimum": 0.0, "default": 0.25, "description": "How far from center the land is kept whole (island, radial)" },
-                            "width": { "type": "number", "minimum": 0.0, "default": 0.2, "description": "How far the shape fades out: past radius, in from the border (island, edge) or past the line (gradient)" },
-                            "curve": { "type": "number", "minimum": 0.0, "default": 1.0, "description": "The fade's exponent: above 1 shrinks the land toward where it is whole (steeper shores), below 1 widens it" },
-                            "direction": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [0.0, -1.0], "description": "[u, v] the gradient rises toward; [0, -1] is toward -Z" },
-                            "invert": { "type": "boolean", "default": false, "description": "Keep the land outside the shape instead: a crater, a lake, a bay" },
-                            "blend": { "type": "string", "enum": ["sink", "multiply", "add"], "default": "sink", "description": "sink pulls the heights toward the lowest of them where the shape is 0, whatever the noise's sign; multiply scales them by the shape; add raises them by the shape times amplitude (a plateau)" },
-                            "amplitude": { "type": "number", "default": 1.0, "description": "What add raises the shape by, in the heights' units so far; only add reads it" },
-                            "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "[[u, v], ...]: the line a line shape follows, in order; whole within radius of it, fading over width past that" },
-                            "radii": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's own radius (line), eased between points; unset: radius at every point" },
-                            "weights": { "type": "array", "items": { "type": "number", "minimum": 0.0 }, "description": "Each point's share of the shape (line), eased between points, so a gully fades out where it opens; unset: 1 at every point" }
-                        }))
+                        height_op("falloff", "Say where the land is: a shape over the map keeps the heights so far where it is 1 and sinks them where it is 0. Map coordinates run 0..1, u along +X and v along +Z. Put it after the noise and before erosion; a noise layer after it brings land back to the border", falloff_keys())
                     ]
                 }
             },
@@ -464,6 +470,7 @@ fn scatter_rule() -> Json {
             "layer_min": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.5, "description": "The least share of the texel `layer` must have" },
             "noise_amount": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "How much seeded noise breaks the density into clumps and glades" },
             "noise_scale": { "type": "number", "exclusiveMinimum": 0.0, "default": 4.0, "description": "Noise features across the terrain" },
+            "falloff": { "type": "array", "items": table("scatter falloff", "A shape over the map, as a falloff height layer's, shaping the rule's density", falloff_keys()), "description": "Where the rule grows by design (#1989): falloffs run in order on a factor of `density` that starts at 1. sink and multiply multiply it by the shape (a stand fading out over its width; inverted, a gap through one: an inverted line is a route's way through, no trunk within its radius); add raises it by the shape times amplitude (a stand denser than the forest round it). Map coordinates run 0..1, u along +X and v along +Z; spacing still caps what fits" },
             "scale": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0.0 }, "minItems": 2, "maxItems": 2, "default": [1.0, 1.0], "description": "The uniform scale, picked between the two" },
             "yaw": { "type": "number", "minimum": 0.0, "default": 360.0, "description": "Turned about Y by up to this many degrees" },
             "sink": { "type": "number", "default": 0.0, "description": "Sunk into the ground this many metres (times the scale)" },
@@ -678,7 +685,10 @@ height_min = 0.4
             "name = \"pines\"\nmodel = \"pine\"\n\
              models = [\"fir\", { asset = \"spruce\", weight = 2.0 }]\n\
              slope_min = 0.1\nslope_max = 0.9\nlayer = 0\nmax = 100\n\
-             collider = { radius = 0.3, height = 5.0 }",
+             collider = { radius = 0.3, height = 5.0 }\n\
+             falloff = [{ shape = \"line\", points = [[0.1, 0.5], [0.9, 0.5]], \
+             radii = [0.02, 0.03], weights = [1.0, 0.5], invert = true }, \
+             { shape = \"radial\", blend = \"add\", amplitude = 2.0 }]",
         )
         .unwrap()];
         // Every rock key written (#1988)

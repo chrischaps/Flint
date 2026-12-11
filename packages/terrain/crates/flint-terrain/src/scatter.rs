@@ -6,9 +6,13 @@
 //! holds at most one placement), jittered in its cell, in row order. A dart
 //! is kept with the chance `density * cell area * weight`, where the weight
 //! is the splat rules' own height and slope bands ([`Bands`], with the
-//! rule's `height_fade`), its noise, and its layer's share of the splat
+//! rule's `height_fade`), its noise, its `[[scatter.falloff]]` (#1989,
+//! [`falloff_factor`]: a stand where the recipe says, a gap through it),
+//! and its layer's share of the splat
 //! texel, and only when no placement of the rule already lies within
-//! `spacing`. Every draw comes from a generator seeded by the terrain's
+//! `spacing`. The bands and the layer read the maps the terrain is drawn
+//! with ([`Tested`]): the bake's, or the `heightmap` and `splat_map` a
+//! scene's `terrain` names in their place. Every draw comes from a generator seeded by the terrain's
 //! seed, the rule's name and the cell, so a rule places the same trees
 //! every load, on every machine, and an edit to one rule moves no other
 //! rule's.
@@ -32,7 +36,7 @@
 //! scene.
 
 use crate::bake::TerrainMaps;
-use crate::spec::{ScatterRule, TerrainSpec};
+use crate::spec::{FalloffBlend, FalloffLayer, ScatterRule, TerrainSpec};
 use crate::splatgen::{compute_slope, noise_factor, sample_bilinear, Bands};
 use crate::{Heightmap, TerrainConfig};
 use flint_core::components as comp;
@@ -44,6 +48,7 @@ use flint_core::EntityId;
 const RIGIDBODY: &str = "rigidbody";
 const COLLIDER: &str = "collider";
 use flint_ecs::FlintWorld;
+use flint_geometry::ground::SplatWeights;
 use noise::Perlin;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -386,6 +391,9 @@ impl<'a> FarForest<'a> {
                 }
             }
             weight *= noise_factor(r.rule.noise_amount, r.rule.noise_scale, u, v, &r.noise);
+            if !r.rule.falloff.is_empty() {
+                weight *= falloff_factor(&r.rule.falloff, u, v);
+            }
             let p = (r.chance * weight).min(1.0);
             if p <= 0.0 {
                 continue;
@@ -400,6 +408,35 @@ impl<'a> FarForest<'a> {
     }
 }
 
+/// What a rule's `[[scatter.falloff]]` make of its density at map point
+/// `(u, v)` (#1989): a factor that starts at 1, each falloff in order
+/// multiplying it by its shape (`sink`, `multiply`) or raising it by the
+/// shape times `amplitude` (`add`), never under 0. 1 with none.
+pub fn falloff_factor(falloffs: &[FalloffLayer], u: f32, v: f32) -> f32 {
+    let (u, v) = (u as f64, v as f64);
+    falloffs
+        .iter()
+        .fold(1.0f64, |factor, layer| {
+            let m = crate::procgen::falloff_mask(layer, u, v);
+            match layer.blend {
+                FalloffBlend::Sink | FalloffBlend::Multiply => factor * m,
+                FalloffBlend::Add => factor + m * layer.amplitude,
+            }
+        })
+        .max(0.0) as f32
+}
+
+/// The most [`falloff_factor`] reaches anywhere: what each `add` raises
+/// it by at its shape's whole, multiplied by nothing past 1.
+pub fn falloff_peak(falloffs: &[FalloffLayer]) -> f32 {
+    falloffs
+        .iter()
+        .fold(1.0f64, |peak, layer| match layer.blend {
+            FalloffBlend::Sink | FalloffBlend::Multiply => peak,
+            FalloffBlend::Add => peak + layer.amplitude.max(0.0),
+        }) as f32
+}
+
 /// FNV-1a of a rule's name: its share of every seed.
 fn name_hash(name: &str) -> u64 {
     name.bytes().fold(0xCBF2_9CE4_8422_2325, |h, b| {
@@ -411,6 +448,130 @@ fn name_hash(name: &str) -> u64 {
 fn cell_draws(rule_seed: u64, column: u32, row: u32) -> Draws {
     let mut mix = Draws(rule_seed ^ ((column as u64) << 32 | row as u64));
     Draws(mix.next_u64())
+}
+
+/// The heights a rule's bands test.
+#[derive(Debug, Clone, Copy)]
+pub enum TestedHeights<'a> {
+    /// The recipe's bake, as the splat rules read it (f32, unquantized).
+    Bake(&'a TerrainMaps),
+    /// A heightmap the scene names in the bake's place: the drawn one.
+    Drawn(&'a Heightmap),
+}
+
+/// The splat a rule's `layer` tests.
+#[derive(Debug, Clone, Copy)]
+pub enum TestedSplat<'a> {
+    /// The recipe's bake: the nearest texel.
+    Bake(&'a TerrainMaps),
+    /// A splat map the scene names in the bake's place, read as the
+    /// renderer and the ground read it (bilinear between texel centres).
+    Drawn(&'a SplatWeights),
+    /// A splat map that didn't read: no layer has any share.
+    None,
+}
+
+/// What a recipe's rules test (SkiMountain#10): the maps the terrain is
+/// drawn with. A terrain made from its recipe alone tests the bake, as
+/// every recipe always has, tree for tree; one whose component names a
+/// `heightmap` or a `splat_map` tests that instead, so a hand-drawn slope
+/// plants on its own slopes and lanes.
+#[derive(Debug, Clone, Copy)]
+pub struct Tested<'a> {
+    pub heights: TestedHeights<'a>,
+    pub splat: TestedSplat<'a>,
+}
+
+impl<'a> Tested<'a> {
+    /// The bake's heights and splat.
+    pub fn bake(maps: &'a TerrainMaps) -> Self {
+        Self {
+            heights: TestedHeights::Bake(maps),
+            splat: TestedSplat::Bake(maps),
+        }
+    }
+
+    /// A terrain's own: the drawn `heightmap` when its component names one
+    /// (`config.heightmap_path`), else the bake's heights; `splat` when the
+    /// component names a splat map (`Some(None)`: it didn't read), else
+    /// the bake's.
+    pub fn of(
+        maps: &'a TerrainMaps,
+        heightmap: &'a Heightmap,
+        config: &TerrainConfig,
+        splat: Option<Option<&'a SplatWeights>>,
+    ) -> Self {
+        Self {
+            heights: if config.heightmap_path.is_empty() {
+                TestedHeights::Bake(maps)
+            } else {
+                TestedHeights::Drawn(heightmap)
+            },
+            splat: match splat {
+                None => TestedSplat::Bake(maps),
+                Some(Some(weights)) => TestedSplat::Drawn(weights),
+                Some(None) => TestedSplat::None,
+            },
+        }
+    }
+
+    /// Whether there are heights enough to test (two samples a side).
+    fn usable(&self) -> bool {
+        match self.heights {
+            TestedHeights::Bake(maps) => {
+                let res = maps.resolution as usize;
+                res >= 2 && maps.heights.len() >= res * res
+            }
+            TestedHeights::Drawn(hm) => hm.width >= 2 && hm.depth >= 2,
+        }
+    }
+
+    /// The normalized height at (u, v).
+    fn height(&self, u: f32, v: f32) -> f32 {
+        match self.heights {
+            TestedHeights::Bake(maps) => {
+                sample_bilinear(&maps.heights, maps.resolution as usize, u, v)
+            }
+            TestedHeights::Drawn(hm) => hm.sample(u, v),
+        }
+    }
+
+    /// The slope at (u, v), rise over run, on the terrain `config` sizes.
+    fn slope(&self, u: f32, v: f32, config: &TerrainConfig) -> f32 {
+        let (width, depth, scale) = (config.width, config.depth, config.height_scale);
+        match self.heights {
+            TestedHeights::Bake(maps) => compute_slope(
+                &maps.heights,
+                maps.resolution as usize,
+                u,
+                v,
+                width,
+                depth,
+                scale,
+            ),
+            // `compute_slope`'s differences, a sample apart on each axis
+            // of a map that needn't be square
+            TestedHeights::Drawn(hm) => {
+                let (eu, ev) = (1.0 / hm.width as f32, 1.0 / hm.depth as f32);
+                let (u0, u1) = ((u - eu).max(0.0), (u + eu).min(1.0));
+                let (v0, v1) = ((v - ev).max(0.0), (v + ev).min(1.0));
+                let dx = (hm.sample(u1, v) - hm.sample(u0, v)) * scale
+                    / ((u1 - u0) * width).max(f32::EPSILON);
+                let dz = (hm.sample(u, v1) - hm.sample(u, v0)) * scale
+                    / ((v1 - v0) * depth).max(f32::EPSILON);
+                (dx * dx + dz * dz).sqrt()
+            }
+        }
+    }
+
+    /// Layer `layer`'s share (0 to 1) of the ground at (u, v).
+    fn share(&self, u: f32, v: f32, layer: u8) -> f32 {
+        match self.splat {
+            TestedSplat::Bake(maps) => splat_share(maps, u, v, layer),
+            TestedSplat::Drawn(weights) => weights.sample(u, v)[layer as usize],
+            TestedSplat::None => 0.0,
+        }
+    }
 }
 
 /// What a range's rules place on one tile of it (#1888): every placement
@@ -447,7 +608,15 @@ fn range_placements(
     range.width *= tiles as f32;
     range.depth *= tiles as f32;
     let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
-    place_up_to(spec, maps, &heights, &range, recipe.seed, limit, None)
+    place_up_to(
+        spec,
+        &Tested::bake(maps),
+        &heights,
+        &range,
+        recipe.seed,
+        limit,
+        None,
+    )
 }
 
 /// `all`'s placements that stand on `tile`, kept.
@@ -493,18 +662,18 @@ pub fn share_of(all: &Scattered, made: &crate::source::MadeTerrain) -> Scattered
     share
 }
 
-/// Every placement `spec`'s scatter rules make over `maps` (the recipe's
-/// bake, whose heights and splat the rules test) at `seed` (the bake's),
-/// on the surface `heightmap` draws at `config`'s size (the terrain's, a
-/// component's keys over the recipe's).
+/// Every placement `spec`'s scatter rules make over `tested` (the maps
+/// the terrain is drawn with, whose heights and splat the rules test) at
+/// `seed` (the bake's), on the surface `heightmap` draws at `config`'s size
+/// (the terrain's, a component's keys over the recipe's).
 pub fn place(
     spec: &TerrainSpec,
-    maps: &TerrainMaps,
+    tested: &Tested<'_>,
     heightmap: &Heightmap,
     config: &TerrainConfig,
     seed: u64,
 ) -> Scattered {
-    place_up_to(spec, maps, heightmap, config, seed, SCATTER_LIMIT, None)
+    place_up_to(spec, tested, heightmap, config, seed, SCATTER_LIMIT, None)
 }
 
 /// What a far ring's `[[scatter]]` places (#1944): every rule's trees as
@@ -527,7 +696,15 @@ pub fn far_placed(
 ) -> Scattered {
     flint_core::scope!("terrain::scatter::far");
     let unused = Heightmap::from_raw(Vec::new(), 0, 0);
-    place_up_to(spec, maps, &unused, config, seed, SCATTER_LIMIT, Some(far))
+    place_up_to(
+        spec,
+        &Tested::bake(maps),
+        &unused,
+        config,
+        seed,
+        SCATTER_LIMIT,
+        Some(far),
+    )
 }
 
 /// [`place`] with `limit` in place of [`SCATTER_LIMIT`]: a range's, which
@@ -535,7 +712,7 @@ pub fn far_placed(
 /// ([`far_placed`]): every rule cards alone.
 fn place_up_to(
     spec: &TerrainSpec,
-    maps: &TerrainMaps,
+    tested: &Tested<'_>,
     heightmap: &Heightmap,
     config: &TerrainConfig,
     seed: u64,
@@ -559,7 +736,7 @@ fn place_up_to(
         let kept = place_rule(
             index,
             rule,
-            maps,
+            tested,
             heightmap,
             config,
             seed,
@@ -590,7 +767,7 @@ fn place_up_to(
 fn place_rule(
     index: usize,
     rule: &ScatterRule,
-    maps: &TerrainMaps,
+    tested: &Tested<'_>,
     heightmap: &Heightmap,
     config: &TerrainConfig,
     seed: u64,
@@ -601,12 +778,10 @@ fn place_rule(
     let choices = rule.choices();
     let total_weight: f32 = choices.iter().map(|(_, w)| w).sum();
     let (width, depth) = (config.width, config.depth);
-    let res = maps.resolution as usize;
     if choices.is_empty()
         || cap == 0
         || !(rule.spacing > 0.0 && rule.density > 0.0 && width > 0.0 && depth > 0.0)
-        || res < 2
-        || maps.heights.len() < res * res
+        || !tested.usable()
     {
         return None;
     }
@@ -667,11 +842,7 @@ fn place_rule(
             // The ground the rule's tests read: the recipe's, or a far
             // ring's drawn surface off the playable ground (#1944)
             let (h, slope, off) = match far {
-                None => (
-                    sample_bilinear(&maps.heights, res, u, v),
-                    compute_slope(&maps.heights, res, u, v, width, depth, config.height_scale),
-                    0.0,
-                ),
+                None => (tested.height(u, v), tested.slope(u, v, config), 0.0),
                 Some(far) => {
                     let off = far.footprint.distance(x, z);
                     if off <= 0.0 || off > far.reach_of(rule) {
@@ -689,12 +860,16 @@ fn place_rule(
                 continue;
             };
             if let Some(layer) = layer {
-                let share = splat_share(maps, u, v, layer);
+                let share = tested.share(u, v, layer);
                 if share < rule.layer_min {
                     continue;
                 }
             }
             weight *= noise_factor(rule.noise_amount, rule.noise_scale, u, v, &noise);
+            // Where the recipe grows it (#1989): no falloff, no change
+            if !rule.falloff.is_empty() {
+                weight *= falloff_factor(&rule.falloff, u, v);
+            }
             if keep >= (chance * weight).min(1.0) {
                 continue;
             }
@@ -961,11 +1136,54 @@ impl ScatterReport {
     }
 }
 
+/// Whether any of `spec`'s rules keeps to a layer, so reads the splat.
+pub fn reads_layers(spec: &TerrainSpec) -> bool {
+    spec.scatter.iter().any(|rule| rule.layer.is_some())
+}
+
+/// The splat map `made`'s component names, decoded for its rules to test
+/// (SkiMountain#10), found from `scene_dir` as the renderer finds it:
+/// `None` when it names none, isn't made from a recipe, or no rule keeps to
+/// a layer ([`reads_layers`]); `Some(None)`, warned, when it didn't read,
+/// so no rule with a layer plants on it. A tile's splat is its range's
+/// bake, which its rules test already.
+pub fn drawn_splat(
+    made: &crate::source::MadeTerrain,
+    project: &flint_core::project::Project,
+    scene_dir: &Path,
+    name: &str,
+) -> Option<Option<SplatWeights>> {
+    let reads_file = matches!(made.splat, crate::source::SplatMap::File(_))
+        && made
+            .recipe
+            .as_ref()
+            .is_some_and(|r| reads_layers(&r.source.spec));
+    reads_file.then(|| {
+        made.splat.weights(project, scene_dir).unwrap_or_else(|e| {
+            // Said where a player runs (`render` brings `tracing`)
+            #[cfg(feature = "render")]
+            tracing::warn!(
+                "Terrain '{name}': its splat map didn't read ({e}): no scatter rule with a layer plants on it"
+            );
+            #[cfg(not(feature = "render"))]
+            let _ = (e, name);
+            None
+        })
+    })
+}
+
 /// What a terrain made from its recipe places, with no world (#1889: a
 /// streamed tile's are placed on its worker, then spawned a share a frame):
 /// [`place`]'s, or a tile's share of its range's. `None` when the terrain
-/// has no recipe or its recipe no rule.
-pub fn placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
+/// has no recipe or its recipe no rule. The rules test the maps the
+/// terrain is drawn with (SkiMountain#10): `drawn_splat` is the splat map
+/// its component names, decoded ([`drawn_splat`]: `None` when it names
+/// none or no rule keeps to a layer; `Some(None)` when it didn't read). A
+/// tile tests its range's bake.
+pub fn placed(
+    made: &crate::source::MadeTerrain,
+    drawn_splat: Option<Option<&SplatWeights>>,
+) -> Option<Scattered> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
     if spec.scatter.is_empty() {
@@ -975,7 +1193,7 @@ pub fn placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
     Some(match &made.tile {
         None => place(
             spec,
-            &recipe.maps,
+            &Tested::of(&recipe.maps, &made.heightmap, &made.config, drawn_splat),
             &made.heightmap,
             &made.config,
             recipe.seed,
@@ -985,16 +1203,18 @@ pub fn placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
 }
 
 /// [`place`] and [`spawn`] for a terrain made from its recipe, named from
-/// a scene in `scene_dir` (its models are looked for from both).
+/// a scene in `scene_dir` (its models are looked for from both), its rules
+/// testing `drawn_splat` ([`placed`]).
 pub fn scatter_made(
     world: &mut FlintWorld,
     terrain: EntityId,
     terrain_name: &str,
     made: &crate::source::MadeTerrain,
     scene_dir: &Path,
+    drawn_splat: Option<Option<&SplatWeights>>,
 ) -> Option<ScatterReport> {
     let start = web_time::Instant::now();
-    let scattered = placed(made)?;
+    let scattered = placed(made, drawn_splat)?;
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
     let models = ModelAssets::of(spec, &recipe.source.path, scene_dir);
@@ -1059,6 +1279,294 @@ mod tests {
         (spec, maps, heightmap, config)
     }
 
+    /// FNV-1a over every placement's name, rule, position, yaw and scale,
+    /// to the bit.
+    fn fingerprint(placements: &[Placement]) -> u64 {
+        let mut h: u64 = 0xCBF2_9CE4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for b in bytes {
+                h = (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01B3);
+            }
+        };
+        for p in placements {
+            eat(p.name.as_bytes());
+            eat(&(p.rule as u32).to_le_bytes());
+            for f in [p.position[0], p.position[1], p.position[2], p.yaw, p.scale] {
+                eat(&f.to_bits().to_le_bytes());
+            }
+        }
+        h
+    }
+
+    /// #1989's third done-when: a rule with no falloff plants tree for
+    /// tree what it did before falloffs. The golden `terrain-forest`'s
+    /// recipe (height band, fade, slope, noise) and a ramp's rule with a
+    /// layer test, each pinned to the fingerprint main's code placed
+    /// before #1989.
+    #[test]
+    fn a_rule_with_no_falloff_plants_what_it_did_before() {
+        let text = include_str!("../../../goldens/scenes/forest.terrain.toml");
+        let spec: TerrainSpec = toml::from_str(text).unwrap();
+        let maps = crate::bake(&spec, 11);
+        let heightmap = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
+        let config = TerrainConfig {
+            width: 160.0,
+            depth: 160.0,
+            height_scale: 42.0,
+            ..Default::default()
+        };
+        let forest = place(&spec, &Tested::bake(&maps), &heightmap, &config, 11).placements;
+        assert_eq!(
+            (forest.len(), fingerprint(&forest)),
+            (FOREST_COUNT, FOREST_PRINT)
+        );
+
+        let (mut spec, maps, hm, config) = ramp(129);
+        let mut rule = pines(0.3);
+        rule.height_max = 0.9;
+        rule.height_fade = 0.5;
+        rule.slope_max = Some(0.6);
+        rule.layer = Some(0);
+        rule.noise_amount = 0.4;
+        rule.scale = [0.8, 1.2];
+        spec.scatter.push(rule);
+        let ramp = place(&spec, &Tested::bake(&maps), &hm, &config, 5).placements;
+        assert_eq!((ramp.len(), fingerprint(&ramp)), (RAMP_COUNT, RAMP_PRINT));
+    }
+    const FOREST_COUNT: usize = 391;
+    const FOREST_PRINT: u64 = 3857497719140969330;
+    const RAMP_COUNT: usize = 326;
+    const RAMP_PRINT: u64 = 1581487199334021099;
+
+    /// A flat 200 m square, `res` texels a side: every height and slope
+    /// test passes in full, so only the falloffs shape the forest.
+    fn flat(res: u32) -> (TerrainSpec, TerrainMaps, Heightmap, TerrainConfig) {
+        let mut spec = TerrainSpec::default_spec("flat");
+        spec.geometry.width = 200.0;
+        spec.geometry.depth = 200.0;
+        spec.geometry.resolution = res;
+        let n = res as usize;
+        let heights = vec![0.5; n * n];
+        let maps = TerrainMaps {
+            heights: heights.clone(),
+            splat: [255, 0, 0, 0].repeat(n * n),
+            resolution: res,
+            uncovered: 0,
+            seed: 7,
+        };
+        let config = TerrainConfig {
+            width: 200.0,
+            depth: 200.0,
+            height_scale: 10.0,
+            ..Default::default()
+        };
+        (spec, maps, Heightmap::from_raw(heights, res, res), config)
+    }
+
+    /// Trees a hectare in each ring `[r, r + step)` metres round the
+    /// square's middle.
+    fn by_ring(placements: &[Placement], step: f32, rings: usize) -> Vec<f32> {
+        let mut counts = vec![0usize; rings];
+        for p in placements {
+            let d = ((p.position[0] - 100.0).powi(2) + (p.position[2] - 100.0).powi(2)).sqrt();
+            if let Some(c) = counts.get_mut((d / step) as usize) {
+                *c += 1;
+            }
+        }
+        counts
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                let (a, b) = (i as f32 * step, (i + 1) as f32 * step);
+                c as f32 / (std::f32::consts::PI * (b * b - a * a)) * 10_000.0
+            })
+            .collect()
+    }
+
+    /// #1989's first done-when: a disc falloff plants a stand whole within
+    /// its radius (20 m), fading over its width (40 m) to nothing 60 m out,
+    /// counted ring by ring.
+    #[test]
+    fn a_disc_falloff_plants_a_stand_that_fades_over_its_width() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let mut rule = pines(0.08);
+        rule.falloff = vec![toml::from_str(
+            "shape = \"radial\"\ncenter = [0.5, 0.5]\nradius = 0.1\nwidth = 0.2",
+        )
+        .unwrap()];
+        let falloff = rule.falloff.clone();
+        spec.scatter.push(rule);
+        let p = place(&spec, &Tested::bake(&maps), &hm, &config, 3).placements;
+        // 10 m rings: two whole, four fading, then none
+        let ha = by_ring(&p, 10.0, 9);
+        for (i, &density) in ha.iter().enumerate() {
+            // The trees the falloff asks for in the ring: a dart kept at
+            // 0.08 a m² times its shape, over the 2 m² dart cell, then the
+            // spacing test (`kept_share`), summed over the ring a 10 cm
+            // step at a time
+            let expected: f32 = (0..100)
+                .map(|k| {
+                    let d = i as f32 * 10.0 + (k as f32 + 0.5) * 0.1;
+                    let m = falloff_factor(&falloff, 0.5 + d / 200.0, 0.5);
+                    kept_share(0.16 * m) / 2.0 * std::f32::consts::TAU * d * 0.1
+                })
+                .sum();
+            let area = std::f32::consts::PI * (((i + 1) * (i + 1) - i * i) as f32) * 100.0;
+            let counted = density * area / 10_000.0;
+            assert!(
+                (counted - expected).abs() <= 3.0 * expected.sqrt() + 1.0,
+                "ring {i} ({}-{} m): {counted} trees, {expected} expected",
+                i * 10,
+                i * 10 + 10
+            );
+        }
+        // Fading: the width's outer rings each thinner than the one inside
+        for i in 4..6 {
+            assert!(ha[i] < ha[i - 1], "ring {i}: {} after {}", ha[i], ha[i - 1]);
+        }
+        // Nothing past radius + width
+        assert!(
+            p.iter().all(|q| {
+                let d = ((q.position[0] - 100.0).powi(2) + (q.position[2] - 100.0).powi(2)).sqrt();
+                d < 60.0
+            }),
+            "a tree past 60 m"
+        );
+        assert_eq!(&ha[6..], &[0.0; 3]);
+    }
+
+    /// An `add` falloff raises the rule's density past its `density`: a
+    /// stand three times as thick as the forest round it, which stands as
+    /// the rule alone would there.
+    #[test]
+    fn an_add_falloff_makes_a_stand_denser_than_the_forest_round_it() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let mut rule = pines(0.04);
+        spec.scatter.push(rule.clone());
+        let plain = place(&spec, &Tested::bake(&maps), &hm, &config, 3).placements;
+        rule.falloff = vec![toml::from_str(
+            "shape = \"radial\"\nradius = 0.1\nwidth = 0.05\nblend = \"add\"\namplitude = 2.0",
+        )
+        .unwrap()];
+        spec.scatter[0] = rule;
+        let stand = place(&spec, &Tested::bake(&maps), &hm, &config, 3).placements;
+        let ha = by_ring(&stand, 20.0, 5);
+        let three = kept_share(0.24) / kept_share(0.08);
+        assert!(
+            ha[0] > 0.85 * three * ha[3] && ha[0] < 1.15 * three * ha[3],
+            "the stand {} a hectare, the forest round it {}",
+            ha[0],
+            ha[3]
+        );
+        // Past the falloff (30 m), the forest is the rule's own
+        let round = by_ring(&plain, 20.0, 5);
+        for i in 2..5 {
+            assert!(
+                (ha[i] - round[i]).abs() < 0.1 * round[i],
+                "ring {i}: {} beside the stand, {} without it",
+                ha[i],
+                round[i]
+            );
+        }
+    }
+
+    /// Distance from (u, v) to the polyline `points`.
+    fn to_line(points: &[[f32; 2]], u: f32, v: f32) -> f32 {
+        points
+            .windows(2)
+            .map(|s| {
+                let ([au, av], [bu, bv]) = (s[0], s[1]);
+                let (eu, ev) = (bu - au, bv - av);
+                let t = (((u - au) * eu + (v - av) * ev) / (eu * eu + ev * ev)).clamp(0.0, 1.0);
+                ((u - au - t * eu).powi(2) + (v - av - t * ev).powi(2)).sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// #1989's second done-when: an inverted line falloff cuts a gap of
+    /// its radius (4 m) through a stand, with no trunk in it: the route's
+    /// way through. The stand round it stands again past radius + width.
+    #[test]
+    fn an_inverted_line_falloff_leaves_a_gap_of_its_radius() {
+        let (mut spec, maps, hm, config) = flat(129);
+        let line = [[0.1, 0.2], [0.5, 0.55], [0.9, 0.5]];
+        let mut rule = pines(0.3);
+        rule.falloff = vec![
+            toml::from_str("shape = \"radial\"\nradius = 0.3\nwidth = 0.1").unwrap(),
+            toml::from_str(
+                "shape = \"line\"\npoints = [[0.1, 0.2], [0.5, 0.55], [0.9, 0.5]]\n\
+                 radius = 0.02\nwidth = 0.01\ninvert = true",
+            )
+            .unwrap(),
+        ];
+        spec.scatter.push(rule);
+        let p = place(&spec, &Tested::bake(&maps), &hm, &config, 9).placements;
+        assert!(p.len() > 1500, "{}", p.len());
+        let off: Vec<f32> = p
+            .iter()
+            .map(|q| to_line(&line, q.position[0] / 200.0, q.position[2] / 200.0))
+            .collect();
+        let nearest = off.iter().copied().fold(f32::INFINITY, f32::min);
+        assert!(
+            nearest >= 0.02,
+            "a trunk {} m from the line",
+            nearest * 200.0
+        );
+        // Either side of the gap, past its fade (6 m), the stand stands as
+        // thick as it does further off: 4 m strips against the next 4 m
+        let strip = |lo: f32| {
+            off.iter()
+                .filter(|&&d| (lo..lo + 0.02).contains(&d))
+                .count()
+        };
+        let (beside, further) = (strip(0.03), strip(0.05));
+        assert!(
+            beside > 100 && beside as f32 > 0.8 * further as f32,
+            "{beside} trees beside the gap, {further} further off"
+        );
+    }
+
+    #[test]
+    fn a_recipes_scatter_falloffs_parse_and_read_back_clean() {
+        let text = "[meta]\nname = \"stand\"\n\n[[scatter]]\nname = \"pines\"\nmodel = \"pine\"\n\
+                    \n[[scatter.falloff]]\nshape = \"radial\"\nradius = 0.1\nblend = \"add\"\namplitude = 2.0\n\
+                    \n[[scatter.falloff]]\nshape = \"line\"\npoints = [[0.1, 0.5], [0.9, 0.5]]\nradius = 0.02\nwidth = 0.01\ninvert = true\n";
+        let (spec, issues) = TerrainSpec::parse_checked(text).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        let f = &spec.scatter[0].falloff;
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].blend, FalloffBlend::Add);
+        assert!(f[1].invert);
+        // At the stand's middle, on the line: the gap wins
+        assert_eq!(falloff_factor(f, 0.5, 0.5), 0.0);
+        assert_eq!(falloff_factor(f, 0.5, 0.45), 3.0);
+        assert_eq!(falloff_peak(f), 3.0);
+        assert_eq!(falloff_factor(&[], 0.3, 0.7), 1.0);
+    }
+
+    /// `flint check` says a line with no points, a key no falloff reads,
+    /// and a stand asked thicker than its spacing fits.
+    #[test]
+    fn check_names_a_falloff_that_does_nothing_or_asks_past_the_spacing() {
+        let text = "[meta]\nname = \"stand\"\n\n[[scatter]]\nname = \"pines\"\nmodel = \"pine\"\n\
+                    density = 0.2\nspacing = 2.0\n\
+                    \n[[scatter.falloff]]\nshape = \"line\"\n\
+                    \n[[scatter.falloff]]\nshape = \"radial\"\nblend = \"add\"\namplitude = 3.0\nraduis = 0.1\n";
+        let (_, issues) = TerrainSpec::parse_checked(text).unwrap();
+        let said = |path: &str| {
+            issues
+                .iter()
+                .find(|i| i.path == path)
+                .map(|i| i.message.clone())
+                .unwrap_or_else(|| panic!("nothing at {path}: {issues:?}"))
+        };
+        assert!(said("scatter[0].falloff[0].points").contains("places nothing"));
+        assert!(said("scatter[0].falloff[1].raduis").contains("radius"));
+        // 0.2 raised to 0.8 a m², where one dart a 2 m² cell is 0.5
+        assert!(said("scatter[0].falloff").contains("0.8"));
+        assert_eq!(issues.len(), 3, "{issues:?}");
+    }
+
     fn pines(density: f32) -> ScatterRule {
         let mut rule: ScatterRule = toml::from_str(&format!(
             "name = \"pines\"\nmodel = \"pine\"\ndensity = {density}"
@@ -1072,9 +1580,9 @@ mod tests {
     fn the_same_recipe_places_the_same_trees_and_another_seed_others() {
         let (mut spec, maps, hm, config) = ramp(65);
         spec.scatter.push(pines(0.05));
-        let a = place(&spec, &maps, &hm, &config, 7);
-        let b = place(&spec, &maps, &hm, &config, 7);
-        let c = place(&spec, &maps, &hm, &config, 8);
+        let a = place(&spec, &Tested::bake(&maps), &hm, &config, 7);
+        let b = place(&spec, &Tested::bake(&maps), &hm, &config, 7);
+        let c = place(&spec, &Tested::bake(&maps), &hm, &config, 8);
         assert!(a.placements.len() > 50, "{}", a.placements.len());
         assert_eq!(a, b);
         assert_ne!(a.placements, c.placements);
@@ -1086,7 +1594,7 @@ mod tests {
         let mut rule = pines(10.0);
         rule.spacing = 3.0;
         spec.scatter.push(rule);
-        let p = place(&spec, &maps, &hm, &config, 1).placements;
+        let p = place(&spec, &Tested::bake(&maps), &hm, &config, 1).placements;
         assert!(p.len() > 150, "{}", p.len());
         for (i, a) in p.iter().enumerate() {
             for b in &p[i + 1..] {
@@ -1107,7 +1615,7 @@ mod tests {
         // The cliff's rise over run is 5 m over 4 m; the ramp's under 0.1
         rule.slope_max = Some(0.6);
         spec.scatter.push(rule);
-        let p = place(&spec, &maps, &hm, &config, 3).placements;
+        let p = place(&spec, &Tested::bake(&maps), &hm, &config, 3).placements;
         let count_in = |lo: f32, hi: f32| {
             p.iter()
                 .filter(|q| q.position[0] >= lo && q.position[0] < hi)
@@ -1138,9 +1646,111 @@ mod tests {
         let mut rule = pines(0.2);
         rule.layer = Some(1);
         spec.scatter.push(rule);
-        let p = place(&spec, &maps, &hm, &config, 3).placements;
+        let p = place(&spec, &Tested::bake(&maps), &hm, &config, 3).placements;
         assert!(!p.is_empty());
         assert!(p.iter().all(|q| q.position[2] > 32.0));
+    }
+
+    /// A scene's own maps over a flat, all-layer-0 bake (SkiMountain#10):
+    /// a heightmap 33 x 65 samples (not square, not the bake's size) that is
+    /// flat for z < 32 and pitched at rise over run 0.5 below, and a splat
+    /// map 16 x 32 texels that is layer 3 for x < 32 m.
+    fn drawn_over_flat_bake() -> (
+        TerrainSpec,
+        TerrainMaps,
+        Heightmap,
+        SplatWeights,
+        TerrainConfig,
+    ) {
+        let (spec, mut maps, _, mut config) = ramp(65);
+        maps.heights.iter_mut().for_each(|h| *h = 0.0);
+        let (w, d) = (33u32, 65u32);
+        let heights = (0..d)
+            .flat_map(|row| {
+                let z = row as f32 / (d - 1) as f32 * 64.0;
+                // 0.5 m a metre below z = 32, as a share of height_scale 16
+                (0..w).map(move |_| ((z - 32.0).max(0.0) * 0.5) / 16.0)
+            })
+            .collect();
+        let drawn = Heightmap::from_raw(heights, w, d);
+        config.height_scale = 16.0;
+        config.heightmap_path = "drawn.png".into();
+        let (sw, sh) = (16u32, 32u32);
+        let rgba = (0..sh)
+            .flat_map(|_| {
+                (0..sw).flat_map(move |col| {
+                    if col < sw / 2 {
+                        [0, 0, 0, 255]
+                    } else {
+                        [255, 0, 0, 0]
+                    }
+                })
+            })
+            .collect();
+        let splat = SplatWeights::new(sw, sh, rgba).unwrap();
+        (spec, maps, drawn, splat, config)
+    }
+
+    #[test]
+    fn a_rule_tests_the_heightmap_and_splat_map_a_scene_draws_in_the_bakes_place() {
+        let (mut spec, maps, drawn, splat, config) = drawn_over_flat_bake();
+        let mut rule = pines(0.3);
+        rule.layer = Some(3);
+        rule.slope_min = Some(0.3);
+        spec.scatter.push(rule);
+
+        // The bake is flat and all layer 0: nothing passes there
+        let on_bake = place(&spec, &Tested::bake(&maps), &drawn, &config, 4);
+        assert!(
+            on_bake.placements.is_empty(),
+            "{}",
+            on_bake.placements.len()
+        );
+
+        // The drawn maps: the forest stands on the pitch, on layer 3
+        let tested = Tested::of(&maps, &drawn, &config, Some(Some(&splat)));
+        let p = place(&spec, &tested, &drawn, &config, 4).placements;
+        assert!(p.len() > 40, "{}", p.len());
+        for q in &p {
+            let [x, y, z] = q.position;
+            assert!(x < 32.5, "{} off its layer at x {x}", q.name);
+            assert!(z > 31.0, "{} on the flat at z {z}", q.name);
+            let ground = drawn.sample(x / 64.0, z / 64.0) * 16.0;
+            assert!(
+                (y - ground).abs() < 1e-4,
+                "{} at y {y}, ground {ground}",
+                q.name
+            );
+        }
+        // Each side of the lane edge and the break of slope has trees
+        assert!(p.iter().any(|q| q.position[0] < 8.0));
+        assert!(p.iter().any(|q| q.position[0] > 24.0));
+        assert!(p.iter().any(|q| q.position[2] > 56.0));
+
+        // A splat map that didn't read plants no layer rule
+        let unread = Tested::of(&maps, &drawn, &config, Some(None));
+        assert!(place(&spec, &unread, &drawn, &config, 4)
+            .placements
+            .is_empty());
+    }
+
+    #[test]
+    fn a_terrain_that_names_no_maps_of_its_own_tests_its_bake_tree_for_tree() {
+        let (mut spec, maps, hm, config) = ramp(65);
+        let mut rule = pines(0.2);
+        rule.slope_max = Some(0.6);
+        rule.layer = Some(0);
+        spec.scatter.push(rule);
+        let bake = place(&spec, &Tested::bake(&maps), &hm, &config, 9);
+        let own = place(
+            &spec,
+            &Tested::of(&maps, &hm, &config, None),
+            &hm,
+            &config,
+            9,
+        );
+        assert!(!bake.placements.is_empty());
+        assert_eq!(bake, own);
     }
 
     #[test]
@@ -1158,9 +1768,9 @@ mod tests {
             },
         ];
         spec.scatter.push(rocks);
-        let before = place(&spec, &maps, &hm, &config, 5);
+        let before = place(&spec, &Tested::bake(&maps), &hm, &config, 5);
         spec.scatter[0].density = 0.2;
-        let after = place(&spec, &maps, &hm, &config, 5);
+        let after = place(&spec, &Tested::bake(&maps), &hm, &config, 5);
         let rocks_of = |s: &Scattered| -> Vec<Placement> {
             s.placements
                 .iter()
@@ -1174,7 +1784,7 @@ mod tests {
         assert!(b > r.len() / 2, "{b} of {}", r.len());
 
         spec.scatter[0].max = Some(10);
-        let capped = place(&spec, &maps, &hm, &config, 5);
+        let capped = place(&spec, &Tested::bake(&maps), &hm, &config, 5);
         assert_eq!(capped.count_of(0), 10);
         assert_eq!(
             capped.capped,
@@ -1209,7 +1819,7 @@ mod tests {
         });
         spec.scatter.push(near);
         spec.scatter.push(far);
-        let placed = place(&spec, &maps, &hm, &config, 2);
+        let placed = place(&spec, &Tested::bake(&maps), &hm, &config, 2);
         assert!(placed.count_of(0) > 0 && placed.count_of(1) > 0);
         let mut world = FlintWorld::new();
         let hill = world.spawn("hill").unwrap();
@@ -1245,7 +1855,7 @@ mod tests {
         });
         spec.scatter.push(spawned);
         spec.scatter.push(cards);
-        let placed = place(&spec, &maps, &hm, &config, 4);
+        let placed = place(&spec, &Tested::bake(&maps), &hm, &config, 4);
         // The cards rule isn't stopped by what the first spawned
         assert_eq!(placed.count_of(0), 30);
         assert!(placed.count_of(1) > 30, "{}", placed.count_of(1));
@@ -1261,7 +1871,7 @@ mod tests {
             height: 6.0,
         };
         spec.scatter.push(rule);
-        let placed = place(&spec, &maps, &hm, &config, 2);
+        let placed = place(&spec, &Tested::bake(&maps), &hm, &config, 2);
         let mut world = FlintWorld::new();
         let hill = world.spawn("hill").unwrap();
         let spawned = spawn(

@@ -283,7 +283,8 @@ impl SpecWatch {
             for id in crate::scatter::scattered_children(ctx.world, *entity, name) {
                 gone.extend(ctx.world.despawn(id).unwrap_or_default());
             }
-            let report = crate::scene::scatter(ctx.world, *entity, name, &made, scene_dir);
+            let report =
+                crate::scene::scatter(ctx.world, *entity, name, &made, ctx.project, scene_dir);
             // Its rock again (#1988), its meshes uploaded over the old
             crate::scene::rocks(
                 ctx.world,

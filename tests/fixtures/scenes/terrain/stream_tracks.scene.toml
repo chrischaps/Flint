@@ -1,0 +1,63 @@
+# Tracks on a tile that streams out and back in (#1987): the middle row of
+# `stream.terrain.toml`'s tiles, each in within 100 m of the camera and out
+# past 125 m. `scripts/stream_skier.rhai` presses a zig-zag of grooves into
+# the west tile at the start; `scripts/stream_tracks.rhai` flies the camera
+# east until that tile is out, and back. The tile comes in again with its
+# tracks: the frame at 26 s is the frame at 0 to the byte.
+#
+#   flint render tests/fixtures/scenes/terrain/stream_tracks.scene.toml --scripts --time 0,26 -o back.png --no-grid
+
+[scene]
+name = "Stream Tracks"
+version = "1.0"
+description = "A tile streamed out and back in still shows its tracks (#1987)"
+
+[camera]
+position = [60.0, 140.0, 364.0]
+target = [120.0, 100.0, 384.0]
+fov = 60.0
+far = 2000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.stream_0_1]
+archetype = "terrain"
+[entities.stream_0_1.transform]
+position = [0, 0, 0]
+[entities.stream_0_1.terrain]
+spec = "stream.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.stream_1_1]
+archetype = "terrain"
+[entities.stream_1_1.transform]
+position = [0, 0, 0]
+[entities.stream_1_1.terrain]
+spec = "stream.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+[entities.stream_2_1]
+archetype = "terrain"
+[entities.stream_2_1.transform]
+position = [0, 0, 0]
+[entities.stream_2_1.terrain]
+spec = "stream.terrain.toml"
+tile = [2, 1]
+load_radius = 100.0
+
+[entities.flyer]
+[entities.flyer.script]
+source = "stream_tracks.rhai"
+
+# What a test turns off (`--set skier.script.enabled=false`) for the same
+# flight over snow with no tracks
+[entities.skier]
+[entities.skier.script]
+source = "stream_skier.rhai"
