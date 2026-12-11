@@ -182,3 +182,82 @@ fn a_look_that_cant_be_found_leaves_get_look_where_it_was() {
         assert_eq!(app.current_look(), Some("watercolor"));
     });
 }
+
+/// Every scene's `on_init`: the names `list_looks()` gives, one a line.
+const LISTER: &str = r#"
+fn on_init() {
+    let names = "";
+    for name in list_looks() { names += name + "\n"; }
+    persist_set("looks", names);
+}
+"#;
+
+/// A look file that isn't there when scene A starts.
+const DAWN: &str = r#"
+[look]
+name = "dawn"
+
+[post_process]
+exposure = 1.4
+"#;
+
+/// [`game`] with both scenes listing their looks, and with `dawn` once
+/// it has been added.
+fn listing(with_dawn: bool) -> MemorySource {
+    let mut files = game();
+    files.insert("game/scripts/director.rhai", LISTER);
+    files.insert("game/scripts/keeper.rhai", LISTER);
+    if with_dawn {
+        files.insert("game/styles/dawn.look.toml", DAWN);
+    }
+    files
+}
+
+/// What the last scene's `on_init` read from `list_looks()`.
+fn listed(app: &PlayerApp) -> Vec<String> {
+    text(app, "looks").lines().map(str::to_string).collect()
+}
+
+/// F4's Look picker's names, `None` in a run without the debug HUD.
+fn picker(app: &PlayerApp) -> Option<Vec<String>> {
+    if crate::packages::lacks("debug-hud") {
+        return None;
+    }
+    let panel = app
+        .debug_panels()
+        .iter()
+        .find(|p| p.name() == flint_debug_ui::RENDER_DEBUG_PANEL)
+        .and_then(|p| {
+            p.as_any()
+                .downcast_ref::<flint_debug_ui::RenderDebugPanel>()
+        })
+        .expect("F4's panel, from the debug HUD");
+    Some(panel.look_names().map(str::to_string).collect())
+}
+
+/// #2032: one read of the looks at each entry feeds both lists, so they
+/// agree, and a look file added between two scenes is in both at the
+/// next scene, not in the first.
+#[test]
+fn list_looks_and_f4_list_the_same_looks_and_a_new_file_joins_both() {
+    let mut app = vfs::scoped(Arc::new(listing(false)), started);
+    let first = listed(&app);
+    assert!(first.iter().any(|n| n == "dusk"), "{first:?}");
+    assert!(!first.iter().any(|n| n == "dawn"), "{first:?}");
+    if let Some(offered) = picker(&app) {
+        assert_eq!(offered, first, "F4 offers what list_looks() lists");
+    }
+
+    // dawn.look.toml is written, then the game moves to scene B
+    vfs::scoped(Arc::new(listing(true)), || {
+        ScriptHost::load_scene(&mut app, "b.scene.toml".into());
+        app.advance_transition();
+    });
+    assert!(app.core.scene_path.ends_with("b.scene.toml"));
+    let second = listed(&app);
+    assert!(second.iter().any(|n| n == "dawn"), "{second:?}");
+    assert_eq!(second.len(), first.len() + 1, "{second:?}");
+    if let Some(offered) = picker(&app) {
+        assert_eq!(offered, second, "F4 offers the new look too");
+    }
+}

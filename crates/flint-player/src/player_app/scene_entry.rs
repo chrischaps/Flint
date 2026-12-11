@@ -76,11 +76,17 @@ impl PlayerApp {
         self.core.resources.insert(Surfaces::default());
 
         self.stage_scene_in_renderer();
+        // Every look the scene can see, read once (#2032): F4's picker
+        // takes the list and `list_looks()` its names, so the two agree and
+        // a load report's `looks` row counts one read. Read afresh at each
+        // entry, so a look file added since the last scene is in both.
+        let looks = self.scene_looks();
+        let look_names = looks.iter().map(|look| look.name.clone()).collect();
         // The run's debug HUD makes the scene's panels (#1559): the HUD's
         // time in a load report, like the fonts' (#1520: unnamed, they were
         // 3-13 ms of a transition's 30, and the report's test went red)
         load_report::timed(Stage::Hud, String::new, || {
-            self.create_scene_debug_panels();
+            self.create_scene_debug_panels(looks);
         });
         self.apply_camera_tuning();
 
@@ -96,7 +102,7 @@ impl PlayerApp {
             self.load_user_audio();
         }
 
-        self.start_scene_systems(entry)?;
+        self.start_scene_systems(entry, look_names)?;
         // The subsystems this scene uses, each told it is up
         self.subsystems_enter_scene();
         // A `[debug_keys]` name nothing has, or two actions on one key (#717)
@@ -414,7 +420,7 @@ impl PlayerApp {
     /// Physics, audio, animation, particles and scripts, in that order. The
     /// scene's music is a subsystem, started on this audio when the
     /// subsystems hear the scene loaded, before the scripts' first frame.
-    fn start_scene_systems(&mut self, entry: SceneEntry) -> Result<()> {
+    fn start_scene_systems(&mut self, entry: SceneEntry, looks: Vec<String>) -> Result<()> {
         // Who the scene is played as starts over: a controller's builder
         // says it below (the first-person package's, #1618), before the
         // cursor and the controls line at the end of the entry and
@@ -450,9 +456,9 @@ impl PlayerApp {
         self.core
             .script
             .set_current_scene(&self.core.scene_path, &self.core.project);
-        // The looks the scene can see and the one it draws with, for
-        // on_init's list_looks() and get_look() (#497)
-        self.publish_looks();
+        // The looks the scene can see (read once, above) and the one it
+        // draws with, for on_init's list_looks() and get_look() (#497)
+        self.publish_looks(looks);
         {
             let _init = frame_notes::begin(NoteKind::ScriptInit, String::new);
             let _state_scope = self.core.script.state_scope(

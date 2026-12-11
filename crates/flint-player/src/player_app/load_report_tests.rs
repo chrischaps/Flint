@@ -175,6 +175,10 @@ fn a_scripted_transition_and_a_chunk_each_print_their_own_table() {
                 stage.label()
             );
         }
+        // #2032: one read of the looks, which F4's picker and
+        // list_looks() share (it was two, one each)
+        let looks = transition.row(Stage::Looks).unwrap();
+        assert_eq!(looks.count, 1, "the looks are read once: {transition:#?}");
         let init = transition.row(Stage::ScriptInit).unwrap();
         assert!(init.ms >= 20.0, "on_init's busy wait is its own: {init:?}");
         assert!(
