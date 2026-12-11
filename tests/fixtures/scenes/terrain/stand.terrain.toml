@@ -1,0 +1,95 @@
+# A Stand With a Gap (#1989): a sparse forest on a snow slope, a stand fifteen
+# times as thick where the recipe says, and a route's way down through it.
+# One `[[scatter]]` rule, shaped by two `[[scatter.falloff]]`: a disc that
+# adds to its density, and an inverted line that takes the trees off a
+# band 4 m either side of the route. The terrain concept page's "A stand
+# where the recipe says" draws it (`stand.scene.toml` beside it).
+
+[meta]
+name = "stand"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 23
+
+[geometry]
+width = 160.0
+depth = 160.0
+height_scale = 30.0
+resolution = 129
+chunk_resolution = 32
+
+[textures]
+texture_tile = 12.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "snow/powder.png"
+normal = "snow/ripples_normal.png"
+roughness = 0.95
+[textures.layers.layer1]
+path = "snow/ice.png"
+roughness = 0.18
+
+# A slope rising along +Z, rolled by a little noise
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 4
+frequency = 1.5
+lacunarity = 2.0
+persistence = 0.5
+amplitude = 0.12
+blend = "add"
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 1.0
+blend = "add"
+
+# Powder, glazed to ice where the slope steepens
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.8
+noise_amount = 0.25
+noise_scale = 5.0
+
+[[splat_rules]]
+layer = 1
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.5
+
+[[scatter]]
+name = "pines"
+model = "../models/pine.glb"
+density = 0.004                 # the forest round the stand
+spacing = 2.5
+scale = [0.9, 1.5]
+sink = 0.15
+
+# The stand: fifteen times as thick within 29 m of the middle, back to the
+# forest's own 19 m further out
+[[scatter.falloff]]
+shape = "radial"
+center = [0.5, 0.5]
+radius = 0.18
+width = 0.12
+blend = "add"
+amplitude = 14.0
+
+# The route's way through: no trunk within 4 m of the line, the stand back
+# 2 m past that
+[[scatter.falloff]]
+shape = "line"
+points = [[0.56, 0.95], [0.44, 0.68], [0.57, 0.42], [0.47, 0.05]]
+radius = 0.025
+width = 0.0125
+invert = true

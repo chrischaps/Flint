@@ -1,7 +1,7 @@
-# The public surface of `terrain` at its release 0.3.0 (ADR 0145 section 3, #2118).
+# The public surface of `terrain` at its release 0.4.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record terrain`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.3.0
+version	0.4.0
 archetype	terrain	{"components":["terrain","transform"]}
 command	terrain-edit
 component	terrain	{"open":false}
@@ -37,6 +37,10 @@ component_field	terrain.spec	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.splat_map	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.texture_tile	{"required":false,"type":"f32"}
 component_field	terrain.tile	{"element":{"type":"i32"},"required":false,"type":"array"}
+component_field	terrain.track_depth	{"required":false,"type":"f32"}
+component_field	terrain.track_keep	{"required":false,"type":"bool"}
+component_field	terrain.track_pages	{"required":false,"type":"i32"}
+component_field	terrain.track_texel	{"required":false,"type":"f32"}
 component_field	terrain.unload_radius	{"required":false,"type":"f32"}
 component_field	terrain.width	{"required":false,"type":"f32"}
 flag	terrain-edit --height

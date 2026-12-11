@@ -132,6 +132,19 @@ fn insert(table: &mut dyn TableLike, key: &str, nv: &toml::Value) {
             patch_table(&mut made, &toml::Table::new(), nt);
             table.insert(key, Item::Table(made));
         }
+        // A list of tables as tables of their own (a scatter rule's first
+        // `[[scatter.falloff]]`, #1989), not one inline line
+        toml::Value::Array(na) if !na.is_empty() && na.iter().all(|v| v.is_table()) => {
+            let mut aot = toml_edit::ArrayOfTables::new();
+            for v in na {
+                if let toml::Value::Table(t) = v {
+                    let mut made = toml_edit::Table::new();
+                    patch_table(&mut made, &toml::Table::new(), t);
+                    aot.push(made);
+                }
+            }
+            table.insert(key, Item::ArrayOfTables(aot));
+        }
         _ => {
             table.insert(key, Item::Value(edit_value(nv)));
         }
@@ -391,6 +404,29 @@ slope_min = 0.7
             }
         });
         assert_eq!(out, SNOW.replace("amplitude = 1.0", "amplitude = 0.5"));
+    }
+
+    /// #1989: a stand added to a scatter rule in the editor is written
+    /// under the rule as `[[scatter.falloff]]`, and the file reads it back.
+    #[test]
+    fn a_scatter_rules_new_falloff_is_written_under_it() {
+        let text = format!("{SNOW}\n[[scatter]]\nname = \"pines\"\nmodel = \"pine\"\n");
+        let out = save(&text, |s| {
+            s.scatter[0].falloff.push(crate::spec::FalloffLayer {
+                shape: crate::spec::FalloffShape::Radial,
+                radius: 0.1,
+                ..Default::default()
+            })
+        });
+        assert!(out.starts_with(&text), "{out}");
+        assert!(out.contains("\n[[scatter.falloff]]\n"), "{out}");
+        assert!(out.contains("shape = \"radial\"\n"), "{out}");
+        let read = spec(&out);
+        assert_eq!(read.scatter[0].falloff.len(), 1);
+        assert_eq!(read.scatter[0].falloff[0].radius, 0.1);
+        // And a change to it patches that line
+        let again = save(&out, |s| s.scatter[0].falloff[0].invert = true);
+        assert_eq!(again, out.replace("invert = false", "invert = true"));
     }
 
     #[test]
