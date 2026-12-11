@@ -694,6 +694,58 @@ fn a_ball_rests_on_a_convex_hull_handed_over_after_its_body() {
     );
 }
 
+#[test]
+fn a_ball_rests_on_a_hull_of_the_colliders_own_points() {
+    // A terrain's rock piece (#1988): a tapered block whose top is y = 1,
+    // written point by point, with no model and nothing handed over
+    let mut world = FlintWorld::new();
+    let mut sys = PhysicsSystem::new();
+    let rock = spawn(
+        &mut world,
+        "rock",
+        "[transform]\nposition = [0, 0, 0]\n[rigidbody]\nbody_type = \"static\"\n\
+         [collider]\nshape = \"convex\"\nsize = [0.2, 0.2, 0.2]\n\
+         points = [[-2, -1, -2], [2, -1, -2], [2, -1, 2], [-2, -1, 2], \
+                   [-1, 1, -1], [1, 1, -1], [1, 1, 1], [-1, 1, 1]]\n",
+    );
+    let b = spawn(&mut world, "ball", &ball(0.0, ""));
+    assert!(
+        PhysicsSystem::collider_mesh_requests(&world).is_empty(),
+        "a hull of its own points asks for no model"
+    );
+    sys.initialize(&mut world).unwrap();
+    assert!(sys.sync.collider_map.contains_key(&rock));
+    run(&mut sys, &mut world, 2.0);
+    // On the hull's top (y = 1) with radius 0.5, not the 0.2 m box
+    assert!(
+        (y_of(&world, b) - 1.5).abs() < 0.05,
+        "y = {}",
+        y_of(&world, b)
+    );
+}
+
+#[test]
+fn a_hull_of_too_few_points_is_a_box_of_size() {
+    let mut world = FlintWorld::new();
+    let mut sys = PhysicsSystem::new();
+    spawn(
+        &mut world,
+        "flat",
+        "[transform]\nposition = [0, 0, 0]\n[rigidbody]\nbody_type = \"static\"\n\
+         [collider]\nshape = \"convex\"\nsize = [4, 2, 4]\n\
+         points = [[-1, 0, -1], [1, 0, -1], [1, 0, 1]]\n",
+    );
+    let b = spawn(&mut world, "ball", &ball(0.0, ""));
+    sys.initialize(&mut world).unwrap();
+    run(&mut sys, &mut world, 2.0);
+    // The box of `size` reaches y = 1
+    assert!(
+        (y_of(&world, b) - 1.5).abs() < 0.05,
+        "y = {}",
+        y_of(&world, b)
+    );
+}
+
 // ----------------------------------------------------------------------
 // The reverse map
 // ----------------------------------------------------------------------

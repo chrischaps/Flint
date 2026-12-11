@@ -14,10 +14,10 @@ The terrain package gives a game outdoor ground: hills, mountains and valleys fr
 |---|---|
 | Put a terrain in a scene | [Adding Terrain to a Scene](#adding-terrain-to-a-scene), [Heightmap](#heightmap), [Splat Map](#splat-map), [Component Schema](#component-schema) |
 | Make the ground from a recipe | [Generating Terrain From a Spec](#generating-terrain-from-a-spec), [A Terrain Made From Its Recipe](#a-terrain-made-from-its-recipe) |
-| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
+| Cover it | [What Grows On It](#what-grows-on-it) (trees and rocks), [Rock Set Into It](#rock-set-into-it) (cliffs, ledges, slots), [Grass](#grass), [Texture Tiling](#texture-tiling), [Layer Surfaces](#layer-surfaces) |
 | Stand on it and read it | [Physics Collision](#physics-collision), [Height Sampling from Scripts](#height-sampling-from-scripts) |
 | Draw a big one | [Rendering](#rendering) and [Distance LOD](#distance-lod), [A Range in Tiles](#a-range-in-tiles), [Tiles That Stream](#tiles-that-stream), [A Far Ring](#a-far-ring) |
-| See it all at once | [An Example: The Mountain](#an-example-the-mountain) |
+| See it all at once | [An Example: The Mountain](#an-example-the-mountain), and the Cliffs (`packages/terrain/examples/cliffs/`) |
 | Know how it is built | [How It Works](#how-it-works), [Architecture](#architecture), [Limitations](#limitations) |
 
 ## How It Works
@@ -468,6 +468,53 @@ impostor = { mesh = false, thin = 500.0, tile = 1200.0 }
 **What it costs.** From the Mountain's headwall (`far.scene.toml`, RTX 5070 laptop, 1080p, the least of three alternated runs), the ring's forest as tiles draws a frame in 1.21 ms, and 1.22 with twice the trees. As cards alone the frame grows with them: 1.13 ms to 1.16, and 1.14 to 1.19 with the cards reaching the horizon. The tiles cost about 0.07 ms more than cards at the Mountain's own density, since every pixel of forest walks its crowns, but that cost is per pixel and the cards' is per tree. Flown toward the forest (`forest_far_flight`), the dithered handover adds no change from frame to frame over cards alone (`impostor_pops.py`: 2.9 patches a frame past 48 levels in the band, both), where a hard switch adds 4.3.
 
 **`flint check` holds them as it holds the rest of the recipe.** A key a rule doesn't read is a `bad-terrain-spec` warning naming what was meant (`scatter[0].spacnig`), a model neither a file nor a spec is a `missing-asset` error at the rule, and a rule with no model, two rules of one name, an empty band or `collider = true` (which has no size) are warnings. `flint gen --describe terrain_v1` lists every key.
+
+## Rock Set Into It
+
+A heightfield holds one height a sample, so a cliff drawn on one is a slope a sample wide, smeared and rounded at its top; it can't stand vertical, and it can't overhang. A recipe's `[[rock]]` rules stand rock where the land needs it, as convex meshes set into the snow (Flint#1988, ADR 0146): a wall over a bench, a ledge's lip, a slot between two walls, a fin standing alone. The floor a skier stands on stays the heightfield; the rock is only walls.
+
+```toml
+# A rock band along the foot of a step, facing downhill
+[[rock]]
+name = "wall"                    # seeds the rule, and names its pieces
+points = [[0.735, 0.55], [0.5, 0.548], [0.265, 0.55]]   # [u, v], as a line falloff's
+height = 13.0                    # metres over the ground at its foot
+depth = 9.0                      # how far each piece reaches back from its face
+piece = 6.0                      # each piece's length along the line
+straight = 2.5                   # the face is one plane to here, over its foot
+bank = 0.4                       # snow banked this high against its foot...
+bank_width = 3.0                 # ...easing out over this much
+color = [0.50, 0.48, 0.47]       # sRGB
+
+# A lip flush with the bench's edge, its far side the cliff below
+[[rock]]
+name = "lip"
+points = [[0.265, 0.47], [0.735, 0.47]]
+from = "line"                    # height over the ground on the line...
+height = 0.0                     # ...so its top is the bench's
+depth = 10.0
+bank = 0.0
+
+# A slot down the fall line: 7 m between its walls
+[[rock]]
+name = "slot"
+points = [[0.5, 0.355], [0.5, 0.12]]
+side = "both"                    # left, right, both, or fin
+offset = 3.5                     # metres from the line to each face
+height = 6.0
+```
+
+**Which side.** A rule's rock stands on the left of its line, going from its first point to its last, facing the line; `side = "right"` the other side, `"both"` a slot between two walls, and `"fin"` a blade astride the line with a face each side, `2 * offset` thick. `offset` is how far each face stands from the line, so a slot's walls are `2 * offset` apart: the Cliffs' slot measures 6.999 to 7.001 m between its colliders at every place its gauge casts across it.
+
+**The pieces.** A line is cut into pieces of about `piece` metres, a segment at a time, each a block cut by a few planes: its top sloped, its edges chamfered, its face falling back and breaking above `straight`, two fractures across its upper corners. So the faces are flat and crisp from a skier's height and from 500 m, and no two pieces are alike; the tops of a band undulate together along it, so it reads as one rock. A piece reaches `sink` metres under the lowest ground beneath it, and its colour is the rule's, varied a little a piece, with snow on the faces that look up (`snow`, 0 bare to 1 white). Every piece is the same every load: its draws come from the terrain's seed, the rule's name and its place along the line.
+
+**A face to slide along.** Below `straight` a face is one plane from piece to piece, and where the line turns into the rock the pieces either side are trimmed to each other's face: a crease, never a step. The ground meets it level: under a piece the terrain is lowered beneath the rock's top, so it never pokes through, and in front of a face it banks up against its foot (`bank`, `bank_width`), the bank running on into the rock for a cell and a half so the snow neither drops nor rises at the face. The Cliffs' playtest drives a ball along the wall's foot at 14 m/s, pressed into it, and it is never more than 1.6 cm off the snow.
+
+**Colliders.** Each piece is a static body whose collider is the hull of its own corners (`collider = { shape = "convex", points = [...] }`), so it stands in a playtest with no renderer as in the window; `collider = false` draws a rule's rock only. **Drawing** is one mesh a rule: the Cliffs' 91 pieces are 5 draws of 3,640 triangles in all.
+
+**Placed after the bake**, as scatter is: `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does. **Not yet on a terrain that streams**: it says so, and stands no rock.
+
+**`flint check`** names a rule with fewer than two points, a piece, depth or bank width not over 0, a negative offset (a fin's must be over 0) and two rules of one name.
 
 ## Texture Tiling
 
@@ -1046,6 +1093,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play
+- **No rock on a terrain that streams** --- a `[[rock]]` stands on a terrain drawn whole or a range's tiles that don't stream; a streamed one says so and stands none
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 

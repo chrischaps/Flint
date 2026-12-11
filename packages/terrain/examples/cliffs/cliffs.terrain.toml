@@ -1,0 +1,230 @@
+# Cliffs (#1988): rock a heightfield can't draw, set into a snow slope by
+# the recipe's `[[rock]]` rules. 320 m square, a sample every half metre.
+# From the top down, along -Z:
+#
+#   - the upper slope, open snow;
+#   - the wall: a rock band 150 m across, its foot on the bench, banked
+#     with snow (`wall`);
+#   - the bench: a shelf 25 m deep a skier traverses along the wall's foot;
+#   - the lip: rock flush with the bench's edge, its face the drop below
+#     (`lip`, `from = "line"` and `height = 0`);
+#   - the lower slope: a 7 m slot down the fall line between two walls
+#     (`slot`, `side = "both"`, `offset = 3.5`) and two fins standing in
+#     the snow beside it (`fin_west`, `fin_east`, `side = "fin"`).
+#
+# The floor a skier stands on is the heightfield everywhere, the rock only
+# its walls: under a piece the ground is lowered, so it never pokes through
+# the rock, and in front of a face it banks up against it.
+#
+# Map coordinates: u along +X, v along +Z, 0 to 1 over the 320 m; the scene
+# puts the terrain's corner at (-160, 0, -160), so z = 320 v - 160.
+
+[meta]
+name = "cliffs"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 1988
+
+[geometry]
+width = 320.0
+depth = 320.0
+height_scale = 110.0
+resolution = 641
+chunk_resolution = 64
+
+[textures]
+texture_tile = 10.0
+roughness = 0.9
+metallic = 0.0
+
+[textures.layers.layer0]
+path = "../../../../tests/fixtures/scenes/terrain/snow/powder.png"
+normal = "../../../../tests/fixtures/scenes/terrain/snow/ripples_normal.png"
+roughness = 0.95
+
+[textures.layers.layer1]
+path = "../mountain/textures/crust.png"
+normal = "../mountain/textures/crust_normal.png"
+roughness = 0.75
+
+[textures.layers.layer2]
+path = "../../../../tests/fixtures/scenes/terrain/snow/ice.png"
+roughness = 0.2
+
+[textures.layers.layer3]
+path = "../mountain/textures/granite.png"
+triplanar = true
+
+# --- the shape --------------------------------------------------------------
+#
+# Each section of the fall line a gradient falloff: a rise of `amplitude`
+# over `width` of the map, eased by a smoothstep, all added and then
+# scaled to `height_scale`.
+
+# The lower slope, where the slot and fins stand: v 0 to 0.40
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 0.40
+blend = "add"
+amplitude = 0.36
+
+# The drop under the lip: v 0.435 to 0.47, 10 m in 11, which the lip's
+# rock covers where it stands
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.435]
+direction = [0.0, 1.0]
+width = 0.035
+blend = "add"
+amplitude = 0.09
+
+# The bench: v 0.47 to 0.55, all but level
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.47]
+direction = [0.0, 1.0]
+width = 0.08
+blend = "add"
+amplitude = 0.01
+
+# The step the wall stands on: v 0.55 to 0.59, 15 m in 13, which the
+# wall's rock covers where it stands; either side of the band it is a steep
+# snow slope round the rock
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.55]
+direction = [0.0, 1.0]
+width = 0.04
+blend = "add"
+amplitude = 0.12
+
+# The upper slope: v 0.59 to 1
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.59]
+direction = [0.0, 1.0]
+width = 0.41
+blend = "add"
+amplitude = 0.30
+
+# Wind in the snow: a little relief, no more
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+frequency = 9.0
+octaves = 3
+lacunarity = 2.1
+persistence = 0.45
+amplitude = 0.002
+blend = "add"
+
+# --- the snow ---------------------------------------------------------------
+
+# Powder on everything that holds it
+[[splat_rules]]
+layer = 0
+height_min = 0.0
+height_max = 1.0
+slope_max = 0.6
+noise_amount = 0.15
+noise_scale = 6.0
+
+# Crust on the steeper snow
+[[splat_rules]]
+layer = 1
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.45
+slope_max = 1.0
+noise_amount = 0.4
+noise_scale = 3.0
+
+# Ice on the steep snow round the rock: the step and the drop either side
+# of the band. No rule paints rock: the rock is the meshes'
+[[splat_rules]]
+layer = 2
+height_min = 0.0
+height_max = 1.0
+slope_min = 0.9
+noise_amount = 0.3
+noise_scale = 5.0
+
+# --- the rock (#1988) -------------------------------------------------------
+#
+# Each rule a line of convex pieces facing it, sunk into the ground and
+# drawn as one mesh; each piece a static hull to meet. A rule's line is a
+# `line` falloff's: `[u, v]` points in order. A piece stands on the line's
+# left going from its first point to its last, unless `side` says.
+
+# The wall over the bench: 150 m along v 0.55, going -X so its left is
+# uphill. Its face is one plane to 2.5 m over its foot (`straight`), which
+# is what a skier traversing the bench slides along; above that it falls
+# back and breaks. Snow banks 0.4 m up its foot.
+[[rock]]
+name = "wall"
+points = [[0.735, 0.55], [0.5, 0.548], [0.265, 0.55]]
+height = 13.0
+depth = 9.0
+piece = 6.0
+straight = 2.5
+bank = 0.4
+bank_width = 3.0
+color = [0.50, 0.48, 0.47]
+
+# The lip: rock flush with the bench's edge at v 0.47, going +X so its left
+# is the drop. Its top is the bench's own height (`from = "line"`,
+# `height = 0`), its far side the cliff under it; no bank on a lip.
+[[rock]]
+name = "lip"
+points = [[0.265, 0.47], [0.735, 0.47]]
+from = "line"
+height = 0.0
+depth = 10.0
+piece = 7.0
+straight = 0.0
+bank = 0.0
+color = [0.46, 0.44, 0.44]
+
+# The slot: 7 m between two walls, 75 m down the fall line
+[[rock]]
+name = "slot"
+points = [[0.5, 0.355], [0.5, 0.12]]
+side = "both"
+offset = 3.5
+height = 6.0
+depth = 4.0
+piece = 5.0
+straight = 2.0
+color = [0.50, 0.48, 0.47]
+
+# Fins: blades 2 m thick, standing alone in the snow either side of it
+[[rock]]
+name = "fin_west"
+points = [[0.31, 0.31], [0.30, 0.22]]
+side = "fin"
+offset = 1.0
+height = 5.0
+piece = 4.0
+straight = 1.5
+bank = 0.3
+color = [0.50, 0.48, 0.47]
+
+[[rock]]
+name = "fin_east"
+points = [[0.69, 0.29], [0.71, 0.21]]
+side = "fin"
+offset = 1.2
+height = 6.5
+piece = 4.0
+straight = 1.5
+bank = 0.3
+color = [0.50, 0.48, 0.47]

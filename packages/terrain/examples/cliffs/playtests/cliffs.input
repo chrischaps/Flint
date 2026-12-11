@@ -1,0 +1,27 @@
+# The Cliffs' playtest (#1988): the slot measured wall to wall, and a ball
+# traversing the bench along the wall's foot.
+#
+#   flint playtest packages/terrain/examples/cliffs/cliffs.scene.toml \
+#     --input-script packages/terrain/examples/cliffs/playtests/cliffs.input --timeout 60
+#
+# No input: the gauge's rays and the ball's run are the rock's, the snow's
+# and the physics' own, the same every run.
+
+# The slot is 7 m between its colliders, all the way down it
+0.0  wait event slot_measured within 5
+0.0  expect log slot_narrowest > 6.99
+0.0  expect log slot_widest < 7.01
+
+# The traverse reaches the wall's far end, leaning on it, and never leaves
+# the snow: no lip at a joint between pieces, or between rock and snow,
+# throws it. Measured: 0.016 m at most off the snow at 13.8 m/s (the ball
+# on the open bench 0.001), rising at most 0.35 m/s, which is the ball
+# climbing back up the bank after drifting off the face (the open ball
+# 0.11); a 2 cm step where a chord crossed the line's bend kicked it
+# 2.45 m/s off the face and 0.17 m up before pieces were cut by segment
+0.0  wait event open_traverse_done within 45
+0.0  wait event traverse_done within 45
+0.0  expect log traverse_end_x < -47
+0.0  expect log wall_pieces_met > 10
+0.0  expect log traverse_lift < 0.05
+0.0  expect log traverse_rise < 0.5

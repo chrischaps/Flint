@@ -17,3 +17,9 @@ scene = "range/range.scene.toml"
 topic = "terrain"
 purpose = "6 km of mountain in nine 2048 m tiles from one recipe, streamed round the camera with a stand-in where each isn't in, a forest of 66,000 pines drawn past 250 m as cards, auto exposure and a far ring to the horizon; a ball rolled into the trees and a camera flight across every tile held to a frame time (#1893)"
 packages = ["terrain", "physics"]
+
+[[example]]
+scene = "cliffs/cliffs.scene.toml"
+topic = "terrain"
+purpose = "Rock a heightfield can't draw, set into the snow by the recipe's [[rock]]: a 150 m wall over a bench, a lip flush with the bench's edge, a 7 m slot and two fins, each piece a convex collider; a gauge holds the slot to 7 m and a ball traversing the wall's foot to no launch (#1988)"
+packages = ["terrain", "physics"]

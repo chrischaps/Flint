@@ -1,0 +1,120 @@
+# Cliffs (#1988): rock set into a snow slope, the shapes a heightfield
+# can't draw. A wall 150 m across over a bench, a lip flush with the
+# bench's edge above a drop, a 7 m slot down the fall line and two fins,
+# each placed by the recipe's `[[rock]]` (cliffs.terrain.toml): convex
+# pieces sunk into the snow and banked at their feet, drawn as one mesh a
+# rule, each piece a static hull to meet.
+#
+#   flint play packages/terrain/examples/cliffs/cliffs.scene.toml
+#   flint render packages/terrain/examples/cliffs/cliffs.scene.toml -o cliffs.png --no-grid
+#
+# Played, a ball traverses the bench pressed against the wall's foot
+# (scripts/traverse.rhai) and a gauge measures the slot between its
+# colliders (scripts/gauge.rhai). The playtest (playtests/cliffs.input)
+# holds the slot to 7 m and the traverse to no launch: README.md has the
+# commands and the numbers.
+#
+# The sun low from the east and in front of the wall, raking across its
+# face so every plane of it reads, its east-facing pieces lit and their
+# west faces in blue shade; the slot's walls throw their shadows across
+# its floor.
+
+[scene]
+name = "Cliffs"
+version = "1.0"
+description = "Rock a heightfield can't draw: a wall, a ledge's lip, a 7 m slot and fins, set into the snow from the recipe (#1988)"
+
+# A skier's eye on the bench, looking west along the wall's foot
+[camera]
+position = [58.0, 58.6, 8.0]
+target = [-30.0, 59.5, 17.0]
+fov = 55.0
+far = 4000.0
+
+[post_process]
+auto_exposure = true
+exposure = 3.0
+exposure_max = 1.0
+fog_enabled = true
+fog_color = [0.74, 0.81, 0.90]
+fog_density = 0.0004
+bloom_enabled = true
+bloom_intensity = 0.03
+vignette_enabled = true
+vignette_intensity = 0.18
+
+[entities.sky]
+[entities.sky.sky]
+zenith_color = [0.10, 0.27, 0.62, 1.0]
+horizon_color = [0.70, 0.80, 0.92, 1.0]
+haze_color = [0.86, 0.90, 0.96, 0.3]
+cloud_coverage = 0.2
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.8, 0.4, -0.45]
+color = [1.0, 0.93, 0.82]
+intensity = 3.2
+
+# The traverse: a 1 m ball set on the bench at the wall's east end, rolled
+# west along it and pushed into its foot all the way, as a skier edging
+# along a wall leans on it. scripts/traverse.rhai places it on the snow,
+# logs the most it rose and how fast, and says which pieces it met
+[entities.traverser]
+[entities.traverser.transform]
+position = [42.0, 58.4, 15.1]
+[entities.traverser.bounds]
+min = [-0.5, -0.5, -0.5]
+max = [0.5, 0.5, 0.5]
+shape = "sphere"
+[entities.traverser.material]
+color = [0.78, 0.12, 0.10, 1.0]
+roughness = 0.4
+[entities.traverser.rigidbody]
+body_type = "dynamic"
+mass = 80.0
+angular_damping = 0.1
+ccd = true
+[entities.traverser.collider]
+shape = "sphere"
+size = [1.0, 1.0, 1.0]
+friction = 0.1
+[entities.traverser.script]
+source = "traverse.rhai"
+
+# The control: the same ball and drive 6 m out on the open bench, leaning
+# on nothing: what the snow alone throws a ball up at that speed
+[entities.open_traverser]
+[entities.open_traverser.transform]
+position = [42.0, 57.8, 9.0]
+[entities.open_traverser.bounds]
+min = [-0.5, -0.5, -0.5]
+max = [0.5, 0.5, 0.5]
+shape = "sphere"
+[entities.open_traverser.material]
+color = [0.15, 0.25, 0.70, 1.0]
+roughness = 0.4
+[entities.open_traverser.rigidbody]
+body_type = "dynamic"
+mass = 80.0
+angular_damping = 0.1
+ccd = true
+[entities.open_traverser.collider]
+shape = "sphere"
+size = [1.0, 1.0, 1.0]
+friction = 0.1
+[entities.open_traverser.script]
+source = "traverse.rhai"
+
+# The gauge: rays across the slot, wall to wall (scripts/gauge.rhai)
+[entities.gauge]
+[entities.gauge.script]
+source = "gauge.rhai"
+
+[entities.cliffs]
+archetype = "terrain"
+[entities.cliffs.transform]
+position = [-160, 0, -160]
+[entities.cliffs.terrain]
+spec = "cliffs.terrain.toml"

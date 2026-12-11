@@ -1,0 +1,321 @@
+use super::*;
+
+/// A rule from its TOML body, named `name`.
+fn rule(name: &str, body: &str) -> RockRule {
+    toml::from_str(&format!("name = \"{name}\"\n{body}")).expect("a rock rule")
+}
+
+/// 200 m square of ground, flat at 10 m, sampled each metre.
+fn flat() -> impl Fn(f32, f32) -> f32 {
+    |_x, _z| 10.0
+}
+
+fn ground(height: &dyn Fn(f32, f32) -> f32) -> Ground<'_> {
+    Ground {
+        width: 200.0,
+        depth: 200.0,
+        cell: 1.0,
+        height,
+    }
+}
+
+/// Whether `p` is inside the piece's solid, `margin` metres in from every
+/// face (a negative margin: within that much outside).
+fn inside(piece: &Piece, p: V3, margin: f32) -> bool {
+    piece.faces.iter().all(|face| {
+        let n = newell(face);
+        dot(n, sub(p, face[0])) <= -margin
+    })
+}
+
+/// The point `d` metres left of the line from `a` to `b` at share `t`.
+fn beside(a: [f32; 2], b: [f32; 2], t: f32, d: f32, y: f32) -> V3 {
+    let along = norm2d([b[0] - a[0], b[1] - a[1]]);
+    let left = [along[1], -along[0]];
+    [
+        a[0] + (b[0] - a[0]) * t + left[0] * d,
+        y,
+        a[1] + (b[1] - a[1]) * t + left[1] * d,
+    ]
+}
+
+#[test]
+fn every_piece_is_a_closed_solid_wound_outward() {
+    let height = flat();
+    let rules = [
+        rule(
+            "slot",
+            "points = [[0.2, 0.5], [0.5, 0.45], [0.8, 0.6]]\nside = \"both\"\noffset = 3.5",
+        ),
+        rule(
+            "fins",
+            "points = [[0.2, 0.2], [0.6, 0.2]]\nside = \"fin\"\noffset = 1.2",
+        ),
+        rule(
+            "lip",
+            "points = [[0.2, 0.8], [0.8, 0.8]]\nfrom = \"line\"\nheight = 0\nbank = 0",
+        ),
+    ];
+    let rocks = place(&rules, &ground(&height), 7);
+    assert!(rocks.issues.is_empty(), "{:?}", rocks.issues);
+    assert!(rocks.pieces.len() > 60, "{} pieces", rocks.pieces.len());
+    for piece in &rocks.pieces {
+        assert!(piece.faces.len() >= 6, "{} faces", piece.faces.len());
+        let centre = piece.centre();
+        // Its volume by the divergence theorem: positive only if every face
+        // is wound counter-clockwise seen from outside
+        let mut volume = 0.0;
+        for face in &piece.faces {
+            assert!(
+                dot(newell(face), sub(face[0], centre)) > 0.0,
+                "a face of {}/{} looks inward",
+                piece.rule,
+                piece.index
+            );
+            for i in 1..face.len() - 1 {
+                volume += dot(face[0], cross(face[i], face[i + 1])) / 6.0;
+            }
+        }
+        assert!(
+            volume > 1.0,
+            "{}/{}: volume {volume}",
+            piece.rule,
+            piece.index
+        );
+        // Every corner on or inside every face's plane: convex
+        for p in piece.points() {
+            assert!(inside(piece, p, -1e-3), "{p:?} lies outside its own solid");
+        }
+    }
+}
+
+#[test]
+fn a_slot_written_three_and_a_half_out_measures_seven_metres() {
+    let height = flat();
+    let line = [[0.2f32 * 200.0, 0.5 * 200.0], [0.8 * 200.0, 0.5 * 200.0]];
+    let rules = [rule(
+        "slot",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\nside = \"both\"\noffset = 3.5",
+    )];
+    let rocks = place(&rules, &ground(&height), 3);
+    // Across the slot at a skier's height, all along it but its ends: the
+    // last point outside the left wall and the first inside the right one
+    for k in 1..40 {
+        let t = 0.05 + 0.9 * k as f32 / 40.0;
+        for y in [10.2, 11.0, 11.8] {
+            let wall_at = |sign: f32| -> f32 {
+                let mut d = 0.0f32;
+                while d < 10.0 {
+                    let p = beside(line[0], line[1], t, sign * d, y);
+                    if rocks.pieces.iter().any(|piece| inside(piece, p, 0.0)) {
+                        return d;
+                    }
+                    d += 0.001;
+                }
+                f32::INFINITY
+            };
+            let width = wall_at(1.0) + wall_at(-1.0);
+            assert!(
+                (width - 7.0).abs() < 0.003,
+                "at {t:.2} along, {y} m up: {width} m between the walls"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_slot_round_a_bend_is_never_narrower_than_written() {
+    let height = flat();
+    let rules = [rule(
+        "slot",
+        "points = [[0.2, 0.5], [0.4, 0.5], [0.55, 0.62], [0.7, 0.62], [0.8, 0.45]]\n\
+         side = \"both\"\noffset = 3.5\npiece = 4",
+    )];
+    let rocks = place(&rules, &ground(&height), 11);
+    let line: Vec<[f32; 2]> = rules[0]
+        .points
+        .iter()
+        .map(|p| [p[0] as f32 * 200.0, p[1] as f32 * 200.0])
+        .collect();
+    let mut nearest = f32::INFINITY;
+    for piece in &rocks.pieces {
+        for p in piece.points() {
+            let d = line
+                .windows(2)
+                .map(|w| point_segment([p[0], p[2]], w[0], w[1]))
+                .fold(f32::INFINITY, f32::min);
+            nearest = nearest.min(d);
+        }
+    }
+    assert!(
+        (nearest - 3.5).abs() < 1e-3,
+        "the nearest rock is {nearest} m from the line"
+    );
+}
+
+#[test]
+fn a_straight_walls_face_is_one_plane_up_to_a_skiers_height() {
+    // What a body sliding along the foot of a wall meets: just off the
+    // face, no rock; just in, rock, from piece to piece, every 5 cm along
+    let height = flat();
+    let rules = [rule(
+        "wall",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\noffset = 2\nstraight = 2",
+    )];
+    let rocks = place(&rules, &ground(&height), 5);
+    let line = [[40.0f32, 100.0], [160.0, 100.0]];
+    let mut s = 0.0;
+    while s < 1.0 {
+        // The line's own ends are chamfered: from a piece in to a piece in
+        let t = 0.05 + 0.9 * s;
+        for y in [9.0, 10.0, 11.0, 11.95] {
+            let off = beside(line[0], line[1], t, 1.99, y);
+            let on = beside(line[0], line[1], t, 2.01, y);
+            assert!(
+                !rocks.pieces.iter().any(|p| inside(p, off, 0.0)),
+                "rock stands out of the face at {t:.3}, {y} m"
+            );
+            assert!(
+                rocks.pieces.iter().any(|p| inside(p, on, 0.0)),
+                "a notch in the face at {t:.3}, {y} m"
+            );
+        }
+        s += 0.05 / 120.0;
+    }
+}
+
+#[test]
+fn the_ground_sinks_under_a_piece_and_banks_against_its_face() {
+    // A hillside rising behind the wall: lowered under the rock, never
+    // through its face; snow against its foot
+    let height = |_x: f32, z: f32| 10.0 + 0.5 * (100.0 - z).max(0.0);
+    let rules = [rule(
+        "wall",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\noffset = 0\nbank = 0.4\nbank_width = 2",
+    )];
+    // The line runs +X, so its left (the wall's side) is -Z
+    let rocks = place(&rules, &ground(&height), 9);
+    for piece in &rocks.pieces {
+        for x in [70.0f32, 100.0, 130.0] {
+            let z = 99.0;
+            let (a, o) = piece.local(x, z);
+            if !piece.over(a, o) {
+                continue;
+            }
+            // The bank carried on into the rock: level with the snow in
+            // front, never the hillside behind
+            let carved = rocks.carve(x, z, height(x, z));
+            assert!(carved <= 10.4 + 1e-4, "{carved} at the face's foot");
+        }
+    }
+    for x in [70.0f32, 100.0, 130.0] {
+        // Behind the face the hill is lowered to the rock's top or the floor
+        let z = 97.0;
+        let carved = rocks.carve(x, z, height(x, z));
+        let top = rocks
+            .pieces
+            .iter()
+            .filter(|p| {
+                let (a, o) = p.local(x, z);
+                p.over(a, o)
+            })
+            .map(|p| {
+                let (a, o) = p.local(x, z);
+                p.top_at(a, o)
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!(carved < top, "{carved} pokes through a top at {top}");
+        // In front: the bank, highest at the face, gone past its width
+        let at = |z: f32| rocks.carve(x, z, height(x, z)) - height(x, z);
+        assert!(
+            (at(100.01) - 0.4).abs() < 0.01,
+            "{} at the face",
+            at(100.01)
+        );
+        assert!(at(101.0) > 0.05 && at(101.0) < at(100.01));
+        assert_eq!(at(102.5), 0.0);
+        // Far off, untouched
+        assert_eq!(rocks.carve(x, 150.0, 3.0), 3.0);
+    }
+}
+
+#[test]
+fn a_lip_is_flush_with_the_shelf_on_its_line() {
+    // A shelf at 20 m to z = 100, a drop to 5 m past it: the lip's top is
+    // the shelf's height, its face the drop's
+    let height = |_x: f32, z: f32| if z <= 100.0 { 20.0 } else { 5.0 };
+    let rules = [rule(
+        "lip",
+        "points = [[0.8, 0.5], [0.2, 0.5]]\nfrom = \"line\"\nheight = 0\nbank = 0\ndepth = 6",
+    )];
+    // Going -X, the left is +Z: the drop's side
+    let rocks = place(&rules, &ground(&height), 4);
+    for piece in &rocks.pieces {
+        let (a, o) = piece.local(100.0, 101.0);
+        if piece.over(a, o) {
+            let top = piece.top_at(a, o);
+            assert!((top - 20.0).abs() < 0.1, "the lip's top is at {top}");
+        }
+        let lowest = piece.points().iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        assert!(
+            lowest < 5.0,
+            "the lip stands at {lowest}, over the drop's foot"
+        );
+    }
+}
+
+#[test]
+fn rock_is_placed_the_same_every_time_and_by_its_own_name() {
+    let height = flat();
+    let a = rule(
+        "a",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\nside = \"both\"\noffset = 3",
+    );
+    let b = rule(
+        "b",
+        "points = [[0.2, 0.2], [0.8, 0.2]]\nside = \"fin\"\noffset = 1",
+    );
+    let once = place(&[a.clone(), b.clone()], &ground(&height), 1);
+    let again = place(&[a.clone(), b.clone()], &ground(&height), 1);
+    let alone = place(&[b], &ground(&height), 1);
+    let faces = |rocks: &Rocks, rule: usize| -> Vec<Vec<V3>> {
+        rocks.of_rule(rule).flat_map(|p| p.faces.clone()).collect()
+    };
+    assert_eq!(faces(&once, 0), faces(&again, 0));
+    assert_eq!(
+        faces(&once, 1),
+        faces(&alone, 0),
+        "another rule moved b's rock"
+    );
+    let reseeded = place(&[a], &ground(&height), 2);
+    assert_ne!(faces(&once, 0), faces(&reseeded, 0));
+}
+
+#[test]
+fn a_rule_with_too_few_points_places_nothing_and_says_why() {
+    let height = flat();
+    let rocks = place(&[rule("one", "points = [[0.5, 0.5]]")], &ground(&height), 1);
+    assert!(rocks.is_empty());
+    assert_eq!(rocks.issues.len(), 1, "{:?}", rocks.issues);
+    assert!(rocks.issues[0].contains("a line needs two"));
+}
+
+#[test]
+fn a_grid_carves_a_sample_as_the_point_it_stands_on() {
+    let grid = Grid {
+        samples: 201,
+        width: 200.0,
+        depth: 200.0,
+        scale: 20.0,
+    };
+    let rules = [rule(
+        "wall",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\noffset = 0",
+    )];
+    let rocks = grid.place(&rules, 1, &|_| 0.5);
+    for i in [0usize, 100 * 201 + 100, 99 * 201 + 100, 101 * 201 + 100] {
+        let (x, z) = grid.at(i);
+        let (a, b) = (grid.carve(&rocks, i, 0.5) * 20.0, rocks.carve(x, z, 10.0));
+        assert!((a - b).abs() < 1e-5, "{a} against {b}");
+    }
+}

@@ -227,6 +227,11 @@ jobs:
       # stopped by a trunk, twice, the reports byte-identical
       - name: terrain range roll
         run: python3 packages/terrain/examples/range/playtests/roll_check.py --flint target/debug/flint
+      # The Cliffs (#1988): rock set into the snow from the recipe; the slot
+      # measured 7 m between its colliders and a ball traversing the wall's
+      # foot never thrown up, twice, the reports byte-identical
+      - name: terrain cliffs
+        run: python3 packages/terrain/examples/cliffs/playtests/cliffs_check.py --flint target/debug/flint
       - name: terrain examples index
         run: target/debug/flint examples --dir packages/terrain/examples --check
 

@@ -164,6 +164,8 @@ pub fn read_ground(
         // What grows on it, as the bind spawns it (#1825): its trunks stand
         // in a playtest as in a window
         scatter(world, entity, &name, &made, scene_dir);
+        // ...and its rock's pieces stand (#1988), drawn nowhere
+        rocks(world, entity, &name, &made, None);
         let pos = position_of(world, entity, &made);
         let terrain = Terrain::generate_tile(
             &made.heightmap,
@@ -234,6 +236,93 @@ pub fn scatter(
     }
     tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
     Some(report)
+}
+
+/// A terrain's `[[rock]]` set into it (#1988, [`crate::rock`]), spawned as
+/// its children and said: a line with each rule's pieces, a warning for a
+/// rule that placed nothing and for names taken. A tile spawns the pieces
+/// standing on its own area. With `draw` (a host with a renderer), each
+/// rule's mesh is uploaded under its entity's `model.asset`; without, the
+/// pieces still stand (a playtest's colliders). Nothing for a terrain with
+/// no rock; a terrain that streams says once that its rock isn't set in.
+pub fn rocks(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    draw: Option<(&mut SceneRenderer, &wgpu::Device)>,
+) -> Option<crate::rock::Spawned> {
+    let recipe = made.recipe.as_ref()?;
+    let spec = &recipe.source.spec;
+    if spec.rock.is_empty() {
+        return None;
+    }
+    let Some(rocks) = &made.rocks else {
+        tracing::warn!(
+            "Terrain '{name}': its [[rock]] isn't set into a terrain that streams yet (#1988's follow-up); it stands on a terrain drawn whole, or a range's tiles that don't stream"
+        );
+        return None;
+    };
+    for issue in &rocks.issues {
+        tracing::warn!("Terrain '{name}': {issue}");
+    }
+    flint_core::scope!("terrain::rock_spawn");
+    // A tile's share: the pieces whose centre stands on its [start, end),
+    // the range's outer edges its own past them, so each piece is one
+    // tile's
+    let keep = |c: [f32; 3]| -> bool {
+        let Some(tile) = &made.tile else {
+            return true;
+        };
+        let tiles = spec.geometry.tiles().max(1);
+        let within = |v: f32, start: f32, size: f32| {
+            let k = (start / size).round() as u32;
+            (k == 0 || v >= start) && (k + 1 >= tiles || v < start + size)
+        };
+        within(c[0], tile.offset[0], made.config.width)
+            && within(c[2], tile.offset[1], made.config.depth)
+    };
+    let spawned = crate::rock::spawn(world, entity, name, &spec.rock, rocks, &keep);
+    if let Some(first) = spawned.taken_names.first() {
+        tracing::warn!(
+            "Terrain '{name}': {} rock pieces left out, their names taken (the first: {first})",
+            spawned.taken_names.len()
+        );
+    }
+    let counts: Vec<String> = spec
+        .rock
+        .iter()
+        .enumerate()
+        .map(|(r, rule)| format!("{} {}", rule.name, rocks.of_rule(r).count()))
+        .collect();
+    let triangles: usize = spawned.meshes.iter().map(|m| m.indices.len() / 3).sum();
+    tracing::info!(
+        "Terrain '{name}' rock: {} ({} spawned here, {} meshes, {triangles} triangles)",
+        counts.join(", "),
+        spawned.pieces,
+        spawned.meshes.len()
+    );
+    if let Some((renderer, device)) = draw {
+        for mesh in &spawned.meshes {
+            let vertices: Vec<flint_render::Vertex> = (0..mesh.positions.len())
+                .map(|i| flint_render::Vertex {
+                    position: mesh.positions[i],
+                    normal: mesh.normals[i],
+                    color: [mesh.colors[i][0], mesh.colors[i][1], mesh.colors[i][2], 1.0],
+                    uv: [0.0, 0.0],
+                })
+                .collect();
+            let material = flint_import::ImportedMaterial {
+                name: mesh.name.clone(),
+                roughness: mesh.roughness,
+                metallic: 0.0,
+                use_vertex_color: true,
+                ..Default::default()
+            };
+            renderer.load_procedural_mesh(device, &mesh.name, &vertices, &mesh.indices, material);
+        }
+    }
+    Some(spawned)
 }
 
 /// The far trees of a terrain's scatter (#1892): each model a rule with an
@@ -577,6 +666,8 @@ pub fn bind_terrain(
         // scene's models, so they draw, and before physics builds, so they
         // stand; and past a distance, drawn as cards (#1892)
         let report = scatter(world, entity, &name, &made, &scope.scene_dir);
+        // Its rock (#1988): pieces that stand, a mesh a rule drawn
+        rocks(world, entity, &name, &made, Some((renderer, device)));
         impostors(
             renderer,
             device,
@@ -1008,6 +1099,7 @@ pub fn build_terrain(
         splat,
         recipe,
         tile,
+        ..
     } = made;
     let range = tile.map(|t| t.range);
     let beside = range.as_ref().map_or(0, |r| r.neighbours());

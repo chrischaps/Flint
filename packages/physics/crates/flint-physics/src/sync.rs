@@ -252,6 +252,53 @@ type MeshShapeEntry = (Arc<ColliderMesh>, Option<SharedShape>);
 /// Whether a `mesh` or `convex` collider takes its triangles from a mesh
 /// the game uploads at runtime (`model.runtime = true` and no
 /// `collider.model`), which no file or spec gives before the body is made.
+/// A `convex` collider's own points (#1988), in the entity's space: `None`
+/// when it writes none, so it takes a model's triangles as before. An entry
+/// that isn't three numbers is left out.
+pub(crate) fn inline_points(col: &ComponentView) -> Option<Vec<[f32; 3]>> {
+    let points = col.raw("points")?.as_array()?;
+    if points.is_empty() {
+        return None;
+    }
+    let number = |v: &toml::Value| flint_core::toml_util::toml_f32(v);
+    Some(
+        points
+            .iter()
+            .filter_map(|p| {
+                let p = p.as_array()?;
+                match p.as_slice() {
+                    [x, y, z] => Some([number(x)?, number(y)?, number(z)?]),
+                    _ => None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The hull of `points`, turned by `collider.rotation`, moved by
+/// `collider.offset` and stretched by the world scale, as a model's
+/// points are (`mesh_shape`). `None` when they make none.
+fn points_hull(points: &[[f32; 3]], col: &ComponentView, scale: [f32; 3]) -> Option<SharedShape> {
+    if points.len() < 4 {
+        return None;
+    }
+    let offset = col.vec3("offset", [0.0; 3]);
+    let rotation = col.vec3("rotation", [0.0; 3]);
+    let q = euler_deg_to_quat(rotation[0], rotation[1], rotation[2]);
+    let placed: Vec<Point<f32>> = points
+        .iter()
+        .map(|p| {
+            let r = quat_rotate_vec3(&q, *p);
+            point![
+                (r[0] + offset[0]) * scale[0],
+                (r[1] + offset[1]) * scale[1],
+                (r[2] + offset[2]) * scale[2]
+            ]
+        })
+        .collect();
+    SharedShape::convex_hull(&placed)
+}
+
 pub(crate) fn waits_for_runtime_mesh(
     world: &FlintWorld,
     entity_id: EntityId,
@@ -766,6 +813,25 @@ impl PhysicsSync {
         body_type: &str,
     ) -> (SharedShape, Option<Isometry<f32>>) {
         let shape_str = col.choice("shape", COLLIDER_SHAPES, "box");
+        // A hull written out point by point (#1988: a terrain's rock
+        // pieces), needing no model
+        if shape_str == "convex" {
+            if let Some(points) = inline_points(col) {
+                if let Some(shape) = points_hull(&points, col, scale) {
+                    return (shape, None);
+                }
+                col.report("points", || {
+                    Diagnostic::warning(
+                        codes::NEEDS_COMPONENT,
+                        format!(
+                            "a `convex` collider's {} points make no hull, so it is a box of `size`",
+                            points.len()
+                        ),
+                    )
+                    .hint("a hull needs four points that are not on one plane")
+                });
+            }
+        }
         if matches!(shape_str, "mesh" | "convex") {
             if let Some(shape) = self.mesh_shape(world, entity_id, col, shape_str, scale, body_type)
             {
@@ -970,6 +1036,10 @@ impl PhysicsSync {
         for &entity_id in world.entities_with_component(components::COLLIDER) {
             let col = world.view(entity_id, components::COLLIDER);
             if !matches!(col.opt_str("shape"), Some("mesh" | "convex")) {
+                continue;
+            }
+            // A hull of its own points wants no model's triangles (#1988)
+            if col.opt_str("shape") == Some("convex") && inline_points(&col).is_some() {
                 continue;
             }
             let asset = col.opt_str("model").or_else(|| {
