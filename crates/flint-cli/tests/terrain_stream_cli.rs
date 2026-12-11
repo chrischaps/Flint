@@ -139,6 +139,135 @@ fn a_ball_left_resting_on_a_tile_that_streams_out_is_where_it_was_when_the_camer
     assert_eq!(log["ground_back"], log["ground_at_rest"], "{report:#}");
 }
 
+/// `flint playtest` of `scene` (from the repo), its JSON report.
+fn playtest_report(scene: &Path) -> Vec<u8> {
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["--json", "playtest"])
+        .arg(scene)
+        .args(["--timeout", "60"])
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// #1990: a script holds a streamed range's ground in round two points
+/// neither within the camera's load radius, and puts a crate on each.
+/// Hold (`tests/fixtures/scenes/terrain/hold.scene.toml`): 512 m tiles in
+/// within 100 m of a camera parked on the west tile. The far point is on
+/// the east tile, 1,100 m off; the checkpoint on the middle tile.
+/// Measured (2026-12-10): before the holds neither point's ground is in
+/// and a ray there meets nothing; both are said ready at 0.033 s (the
+/// frame after the frame after the hold: a playtest makes a tile in the
+/// frame it is wanted); the crate moved to the far point rests 1.005 m
+/// over the ground (a 2 m crate); the checkpoint, held all along, is in
+/// and has its collider in the frame the crate is put there, which rests
+/// 1.010 m over it. Let go, the far tile is out again a second later.
+/// Without the hold (the control), the crate put on the far point never
+/// meets ground: physics holds it where it was put (#1975).
+#[test]
+fn a_held_point_a_kilometre_from_the_camera_has_ground_a_body_stands_on() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/hold.scene.toml");
+    let first = playtest_report(scene);
+    assert!(first == playtest_report(scene), "two runs differ");
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let num = |key: &str| {
+        log[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {report:#}"))
+    };
+
+    // Before any hold: no ground at either point
+    assert_eq!(log["far_ready_before"], false, "{report:#}");
+    assert_eq!(log["cp_ready_before"], false, "{report:#}");
+    assert_eq!(num("far_ground_before"), -1.0, "{report:#}");
+
+    // Held, each said ready once, in the first frames
+    let handles = log["handles"].as_array().expect("two handles");
+    for handle in handles {
+        let at = num(&format!("ready_{handle}"));
+        assert!(at < 0.1, "hold {handle} ready at {at} s");
+    }
+    // The far point's collider was there when the event came, 60 m down
+    // from 60 m over its ground
+    assert!((num("far_ground") - 60.0).abs() < 0.01, "{report:#}");
+    // The crate put there stands on it, a kilometre from the camera
+    let far_rest = log["far_rest"].as_array().expect("the crate rested far");
+    let dx = far_rest[0].as_f64().unwrap() - 200.0;
+    assert!(dx > 1000.0, "{dx} m from the camera");
+    assert!(
+        (num("far_rest_over_ground") - 1.0).abs() < 0.05,
+        "{report:#}"
+    );
+
+    // The checkpoint, held all along: in the frame it was asked, with its
+    // collider, and the crate put there stands on it
+    assert_eq!(log["cp_ready"], true, "{report:#}");
+    assert!((num("cp_ground") - 60.0).abs() < 0.01, "{report:#}");
+    assert!(
+        (num("cp_rest_over_ground") - 1.0).abs() < 0.05,
+        "{report:#}"
+    );
+
+    // Released (the second release of one handle finds none), and the
+    // far tile goes
+    assert_eq!(
+        log["released"],
+        serde_json::json!([true, true, false]),
+        "{report:#}"
+    );
+    assert_eq!(log["far_ready_after"], false, "{report:#}");
+    assert_eq!(num("far_ground_after"), -1.0, "{report:#}");
+
+    // The control: Hold with no hold, the crate put on the far point
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("terrain_hold_control");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let fixtures = repo().join("tests/fixtures/scenes/terrain");
+    for file in ["hold.scene.toml", "hold.terrain.toml"] {
+        std::fs::copy(fixtures.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("scripts/hold.rhai"),
+        "let put_at = -1.0;\n\
+         fn on_update() {\n\
+         \x20   let crate = get_entity(\"crate\");\n\
+         \x20   let t = total_time();\n\
+         \x20   if put_at < 0.0 {\n\
+         \x20       test_log(\"ready\", terrain_ready_at(1300.0, 768.0));\n\
+         \x20       set_position(crate, 1300.0, terrain_height(1300.0, 768.0) + 3.0, 768.0);\n\
+         \x20       set_velocity(crate, 0.0, 0.0, 0.0);\n\
+         \x20       put_at = t;\n\
+         \x20   } else if t - put_at >= 3.0 {\n\
+         \x20       let p = get_position(crate);\n\
+         \x20       test_log(\"over_ground\", p.y - terrain_height(p.x, p.z));\n\
+         \x20       test_log(\"still_ready\", terrain_ready_at(1300.0, 768.0));\n\
+         \x20       test_pass();\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    let control: Value = serde_json::from_slice(&playtest_report(&dir.join("hold.scene.toml")))
+        .expect("one JSON document");
+    assert_eq!(control["passed"], true, "{control:#}");
+    let log = &control["log"];
+    assert_eq!(log["ready"], false, "{control:#}");
+    assert_eq!(log["still_ready"], false, "{control:#}");
+    let over = log["over_ground"].as_f64().expect("where it was");
+    assert!(
+        over > 2.5,
+        "no hold, yet the crate came down onto ground: {control:#}"
+    );
+}
+
 /// A still binds the tiles within their load radius of its camera and no
 /// others: Stream Flight's camera stands over the west tile of the middle
 /// row, 216 m from the next.
@@ -444,4 +573,115 @@ fn a_streamed_tiles_trees_are_entities_by_patch_near_the_camera() {
         most(&patched) < 0.6 * most(&whole),
         "the trunks follow the tiles in: {patched:?} against {whole:?}"
     );
+}
+
+const TRACKS: &str = "tests/fixtures/scenes/terrain/stream_tracks.scene.toml";
+
+/// Stream Tracks drawn at 0 s and 26 s of its scripts' time, with `extra`
+/// flags, as PNG bytes; `None` without a GPU.
+fn tracks_moments(name: &str, extra: &[&str]) -> Option<[Vec<u8>; 2]> {
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to draw Stream Tracks on");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["render", TRACKS, "--output"])
+        .arg(&out_png)
+        .args(["--width", "320", "--height", "180", "--no-grid"])
+        .args(["--scripts", "--time", "0,26"])
+        .args(extra)
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    Some([0, 1].map(|i| std::fs::read(dir.join(format!("{name}_{i:04}.png"))).unwrap()))
+}
+
+/// #1987: a tile's tracks are kept while it is out and drawn again when it
+/// comes back. Stream Tracks presses a zig-zag into the west tile at the
+/// start; its camera flies east until that tile goes (past its 125 m) and
+/// back to where it started. The frame at 26 s is the frame at 0 to the
+/// byte, and the same flight with no tracks (the skier's script off) is
+/// another frame, so the tracks are in both.
+#[test]
+fn a_tiles_tracks_are_drawn_again_when_it_streams_back_in() {
+    let Some([start, back]) = tracks_moments("tracks", &[]) else {
+        return;
+    };
+    assert!(start == back, "the tile came back without its tracks");
+    let Some([bare, _]) = tracks_moments("bare", &["--set", "skier.script.enabled=false"]) else {
+        return;
+    };
+    let (start, bare) = (
+        image::load_from_memory(&start).unwrap().to_rgb8(),
+        image::load_from_memory(&bare).unwrap().to_rgb8(),
+    );
+    let marked = start
+        .pixels()
+        .zip(bare.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
+        .count();
+    assert!(marked > 500, "only {marked} pixels show the tracks");
+}
+
+/// #1987: a playtest reads a track where it was pressed whether its tile
+/// is in or not: the field is the CPU's, kept while the tile is out
+/// (`track_keep`, default on). Read at the start, at 11.5 s (the camera
+/// at x 720, the west tile out) and at 25 s (back).
+#[test]
+fn a_tracks_depth_is_read_the_same_with_its_tile_in_out_and_back() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let test_script = dir.join("read_tracks.rhai");
+    std::fs::write(
+        &test_script,
+        r#"
+fn read(key) {
+    // Halfway along the first groove, from (100, 354) to (130, 362)
+    test_log(key, terrain_track(115.0, 358.0).depth);
+}
+
+fn on_update() {
+    let t = total_time();
+    if t < 0.5 { read("home"); }
+    if t > 11.4 && t < 11.6 { read("away"); }
+    if t > 25.0 { read("back"); }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["--json", "playtest", TRACKS, "--exit-after", "25.5"])
+        .arg("--test-script")
+        .arg(&test_script)
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    let log = &report["log"];
+    let depth = |k: &str| {
+        log[k]
+            .as_f64()
+            .unwrap_or_else(|| panic!("no {k}: {report:#}"))
+    };
+    let home = depth("home");
+    assert!(home > 0.1, "the groove's middle is {home} m deep");
+    assert_eq!(depth("away"), home, "read with the tile out");
+    assert_eq!(depth("back"), home, "read with the tile back");
 }

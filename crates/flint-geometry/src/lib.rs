@@ -26,6 +26,9 @@
 //! - [`heightmap`] and [`ground`] - a grid of heights, placed in the world as
 //!   a [`ground::GroundField`] scripts pick against (ADR 0095), and the
 //!   [`ground::SceneGround`] the terrain package hands its host (#1623)
+//! - [`tracks`] - the scene's tracks in the snow (#1987): stamped by a
+//!   package's fixed step or a script, kept here on the CPU, drawn by the
+//!   terrain package as grooves
 
 pub mod components;
 pub mod ground;
@@ -38,5 +41,6 @@ pub mod spline;
 pub mod spline_file;
 pub mod sweep;
 pub mod terrain_chunk;
+pub mod tracks;
 pub mod triangles;
 pub mod water_body;
