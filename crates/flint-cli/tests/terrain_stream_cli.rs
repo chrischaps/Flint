@@ -139,6 +139,135 @@ fn a_ball_left_resting_on_a_tile_that_streams_out_is_where_it_was_when_the_camer
     assert_eq!(log["ground_back"], log["ground_at_rest"], "{report:#}");
 }
 
+/// `flint playtest` of `scene` (from the repo), its JSON report.
+fn playtest_report(scene: &Path) -> Vec<u8> {
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["--json", "playtest"])
+        .arg(scene)
+        .args(["--timeout", "60"])
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+}
+
+/// #1990: a script holds a streamed range's ground in round two points
+/// neither within the camera's load radius, and puts a crate on each.
+/// Hold (`tests/fixtures/scenes/terrain/hold.scene.toml`): 512 m tiles in
+/// within 100 m of a camera parked on the west tile. The far point is on
+/// the east tile, 1,100 m off; the checkpoint on the middle tile.
+/// Measured (2026-12-10): before the holds neither point's ground is in
+/// and a ray there meets nothing; both are said ready at 0.033 s (the
+/// frame after the frame after the hold: a playtest makes a tile in the
+/// frame it is wanted); the crate moved to the far point rests 1.005 m
+/// over the ground (a 2 m crate); the checkpoint, held all along, is in
+/// and has its collider in the frame the crate is put there, which rests
+/// 1.010 m over it. Let go, the far tile is out again a second later.
+/// Without the hold (the control), the crate put on the far point never
+/// meets ground: physics holds it where it was put (#1975).
+#[test]
+fn a_held_point_a_kilometre_from_the_camera_has_ground_a_body_stands_on() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/hold.scene.toml");
+    let first = playtest_report(scene);
+    assert!(first == playtest_report(scene), "two runs differ");
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let num = |key: &str| {
+        log[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {report:#}"))
+    };
+
+    // Before any hold: no ground at either point
+    assert_eq!(log["far_ready_before"], false, "{report:#}");
+    assert_eq!(log["cp_ready_before"], false, "{report:#}");
+    assert_eq!(num("far_ground_before"), -1.0, "{report:#}");
+
+    // Held, each said ready once, in the first frames
+    let handles = log["handles"].as_array().expect("two handles");
+    for handle in handles {
+        let at = num(&format!("ready_{handle}"));
+        assert!(at < 0.1, "hold {handle} ready at {at} s");
+    }
+    // The far point's collider was there when the event came, 60 m down
+    // from 60 m over its ground
+    assert!((num("far_ground") - 60.0).abs() < 0.01, "{report:#}");
+    // The crate put there stands on it, a kilometre from the camera
+    let far_rest = log["far_rest"].as_array().expect("the crate rested far");
+    let dx = far_rest[0].as_f64().unwrap() - 200.0;
+    assert!(dx > 1000.0, "{dx} m from the camera");
+    assert!(
+        (num("far_rest_over_ground") - 1.0).abs() < 0.05,
+        "{report:#}"
+    );
+
+    // The checkpoint, held all along: in the frame it was asked, with its
+    // collider, and the crate put there stands on it
+    assert_eq!(log["cp_ready"], true, "{report:#}");
+    assert!((num("cp_ground") - 60.0).abs() < 0.01, "{report:#}");
+    assert!(
+        (num("cp_rest_over_ground") - 1.0).abs() < 0.05,
+        "{report:#}"
+    );
+
+    // Released (the second release of one handle finds none), and the
+    // far tile goes
+    assert_eq!(
+        log["released"],
+        serde_json::json!([true, true, false]),
+        "{report:#}"
+    );
+    assert_eq!(log["far_ready_after"], false, "{report:#}");
+    assert_eq!(num("far_ground_after"), -1.0, "{report:#}");
+
+    // The control: Hold with no hold, the crate put on the far point
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("terrain_hold_control");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let fixtures = repo().join("tests/fixtures/scenes/terrain");
+    for file in ["hold.scene.toml", "hold.terrain.toml"] {
+        std::fs::copy(fixtures.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("scripts/hold.rhai"),
+        "let put_at = -1.0;\n\
+         fn on_update() {\n\
+         \x20   let crate = get_entity(\"crate\");\n\
+         \x20   let t = total_time();\n\
+         \x20   if put_at < 0.0 {\n\
+         \x20       test_log(\"ready\", terrain_ready_at(1300.0, 768.0));\n\
+         \x20       set_position(crate, 1300.0, terrain_height(1300.0, 768.0) + 3.0, 768.0);\n\
+         \x20       set_velocity(crate, 0.0, 0.0, 0.0);\n\
+         \x20       put_at = t;\n\
+         \x20   } else if t - put_at >= 3.0 {\n\
+         \x20       let p = get_position(crate);\n\
+         \x20       test_log(\"over_ground\", p.y - terrain_height(p.x, p.z));\n\
+         \x20       test_log(\"still_ready\", terrain_ready_at(1300.0, 768.0));\n\
+         \x20       test_pass();\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    let control: Value = serde_json::from_slice(&playtest_report(&dir.join("hold.scene.toml")))
+        .expect("one JSON document");
+    assert_eq!(control["passed"], true, "{control:#}");
+    let log = &control["log"];
+    assert_eq!(log["ready"], false, "{control:#}");
+    assert_eq!(log["still_ready"], false, "{control:#}");
+    let over = log["over_ground"].as_f64().expect("where it was");
+    assert!(
+        over > 2.5,
+        "no hold, yet the crate came down onto ground: {control:#}"
+    );
+}
+
 /// A still binds the tiles within their load radius of its camera and no
 /// others: Stream Flight's camera stands over the west tile of the middle
 /// row, 216 m from the next.

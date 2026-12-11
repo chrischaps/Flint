@@ -44,9 +44,9 @@ archetypes = ["terrain"]
 script_modules = ["terrain"]
 # Every function those modules declare (#1641)
 script_functions = [
-    "terrain_clear_tracks", "terrain_height", "terrain_live_fields", "terrain_normal",
-    "terrain_slope", "terrain_stamp", "terrain_stamp_between", "terrain_surface",
-    "terrain_track"
+    "terrain_clear_tracks", "terrain_height", "terrain_hold", "terrain_live_fields",
+    "terrain_normal", "terrain_ready_at", "terrain_release", "terrain_slope", "terrain_stamp",
+    "terrain_stamp_between", "terrain_surface", "terrain_track"
 ]
 commands = ["terrain-edit"]
 

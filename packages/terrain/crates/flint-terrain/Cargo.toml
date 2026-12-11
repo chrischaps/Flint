@@ -17,8 +17,9 @@ render = [
 ]
 # The package's player part (#1623, `player::PACKAGE`): the kernel's scene
 # binder (`render`'s `bind_terrain`), the subsystem and the `terrain` script
-# module. flint-player's generated `terrain` feature turns it on.
-player = ["render", "dep:flint-package", "dep:flint-script", "dep:rhai"]
+# module. flint-player's generated `terrain` feature turns it on. The
+# kernel's game events: a held point's `terrain_ready` (#1990).
+player = ["render", "dep:flint-package", "dep:flint-script", "dep:rhai", "dep:flint-runtime"]
 # The package's CLI part (#1623, `cli::extensions()`): the terrain editor,
 # on the kernel's `TerrainEditors` point. flint-cli's `terrain` turns it on.
 cli = [
@@ -53,6 +54,7 @@ bytemuck = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 flint-package = { workspace = true, optional = true }
 flint-script = { workspace = true, optional = true }
+flint-runtime = { workspace = true, optional = true }
 rhai = { workspace = true, optional = true }
 flint-viewer = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }

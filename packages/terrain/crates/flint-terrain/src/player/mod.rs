@@ -7,6 +7,7 @@
 //! | a scene no renderer binds (`flint playtest` without `--render`, #1343) | [`scene::read_ground`](crate::scene::read_ground), the kernel's ground reader (`Registry::ground_reader`): the same [`SceneGround`] made with no GPU |
 //! | the player, after the bind or the read | physics' static heightfield over each tile's grid (the physics package's, #1617) |
 //! | the scene's build | the [`TerrainSubsystem`], which hands the `terrain` module (`terrain_height`, `terrain_normal`, `terrain_slope`, `terrain_surface`) the ground the host kept in its resources |
+//! | each frame's `PreScripts` | a range's tiles streamed by the camera and by the points scripts hold (`terrain_hold`, #1990), where the ground is out for physics, and `terrain_ready` for each held point whose ground came in |
 //! | a package's fixed step (#1819) | the same ground, `ctx.resources.get::<SceneGround>()`: [`SceneGround::at`] is height, normal and layer weights at a point in one call |
 //! | a package's fixed step or a script (#1987) | the scene's tracks in the snow, [`GroundTracks`] in the run's resources and the `terrain` module's `terrain_stamp`: stamped there, drawn from the frame's sync |
 //!
@@ -15,8 +16,10 @@
 //! ground (#1731), so it reads what the player reads.
 
 mod forest;
+mod hold;
 mod live;
 mod module;
+mod panel;
 mod stream;
 mod watch;
 
@@ -29,9 +32,10 @@ use flint_package::{Package, Registry, SceneCtx, Stage, StageCtx, Subsystem};
 use std::path::{Path, PathBuf};
 
 pub use crate::TerrainLiveFields;
+pub use hold::{HeldPoint, TerrainHolds, TERRAIN_READY};
 pub use live::live_fields;
 pub use module::{TerrainGround, TerrainModule, TERRAIN_MODULE};
-pub use stream::{Streamer, FRAME_BUDGET_MS};
+pub use stream::{StreamCounts, Streamer, FRAME_BUDGET_MS};
 
 pub use crate::PACKAGE_NAME;
 
@@ -58,6 +62,11 @@ impl Package for TerrainPackage {
             .script_modules(&[&TERRAIN_MODULE])
             .render_feature(crate::render::TerrainFeature::make)
             .render_feature(crate::render::impostor::ImpostorFeature::make);
+        // Its F3 panel for a scene that streams (#1990), where the player
+        // has the debug HUD
+        if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {
+            panels.0.push((PACKAGE_NAME, panel::for_scene));
+        }
     }
 }
 
@@ -138,6 +147,7 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
         watches,
         streamer,
         scene_dir: scene_dir.to_path_buf(),
+        ready: Vec::new(),
         tracks,
         ground_tiles: Vec::new(),
     }))
@@ -176,6 +186,9 @@ pub struct TerrainSubsystem {
     /// The scene's streamed tiles (#1889), when it has any.
     streamer: Option<Streamer>,
     scene_dir: PathBuf,
+    /// The holds whose ground came in this frame (#1990), kept for its
+    /// room.
+    ready: Vec<(i64, f32, f32)>,
     /// The scene's tracks in the snow (#1987), handed to the renderer at
     /// each frame's sync.
     tracks: GroundTracks,
@@ -235,6 +248,16 @@ impl Subsystem for TerrainSubsystem {
     /// to the renderer (#1698).
     fn update(&mut self, stage: Stage, ctx: &mut StageCtx) {
         if stage == Stage::PreScripts {
+            // The points scripts hold (#1990), those of an entity gone
+            // let go, for the streamer to keep in beside the camera's
+            let world = &*ctx.world;
+            let streamer = self.streamer.as_mut();
+            ctx.script.with_module_state(|holds: &mut TerrainHolds| {
+                holds.forget_gone(|id| world.contains(id));
+                if let Some(streamer) = streamer {
+                    streamer.set_holds(holds.points());
+                }
+            });
             // Tiles in and out by the camera (#1889), before the scripts
             // and physics' frame, which takes their ground the same frame
             if let Some(streamer) = &mut self.streamer {
@@ -259,6 +282,7 @@ impl Subsystem for TerrainSubsystem {
             if let Some(streamer) = &self.streamer {
                 streamer.publish_gaps(ctx.resources);
             }
+            self.say_ready(ctx);
             self.let_tracks_go(ctx.resources);
             return;
         }
@@ -278,14 +302,37 @@ impl Subsystem for TerrainSubsystem {
         }
     }
 
-    /// The scene's heights go with it, and its tracks.
+    /// The scene's heights go with it, and its holds and tracks.
     fn scene_unloading(&mut self, ctx: &mut SceneCtx) {
         ctx.script.set_module_state(TerrainGround::default());
+        ctx.script.with_module_state(TerrainHolds::clear);
         ctx.script.set_module_state(GroundTracks::default());
         ctx.resources.remove::<GroundTracks>();
         self.watches.clear();
         // A tile's work under way runs on and is dropped
         self.streamer = None;
         ctx.resources.remove::<GroundGaps>();
+        ctx.resources.remove::<StreamCounts>();
+    }
+}
+
+impl TerrainSubsystem {
+    /// Each hold whose point's ground came in (#1990), said to the scripts
+    /// as `terrain_ready` with the next frame's events; and the streamer's
+    /// counts for the Terrain streaming panel. With no streamer every
+    /// ground is in.
+    fn say_ready(&mut self, ctx: &mut StageCtx) {
+        let streamer = self.streamer.as_ref();
+        let ready = &mut self.ready;
+        let holds = ctx.script.with_module_state(|holds: &mut TerrainHolds| {
+            holds.newly_ready(|x, z| streamer.is_none_or(|s| s.ready_at(x, z)), ready);
+            holds.len()
+        });
+        for (handle, x, z) in self.ready.drain(..) {
+            ctx.bus.push(hold::ready_event(handle, x, z));
+        }
+        if let Some(streamer) = &self.streamer {
+            *ctx.resources.get_or_insert_with(StreamCounts::default) = streamer.counts(holds);
+        }
     }
 }
