@@ -687,6 +687,22 @@ pub struct FalloffLayer {
     /// What `add` raises the whole shape by, in the heights' units so far.
     #[serde(default = "default_1f")]
     pub amplitude: f64,
+    /// The line a `line` shape follows, as `[u, v]` map points in order:
+    /// the shape is whole within `radius` of it and fades over `width`
+    /// past that. A negative `add` along it carves a gully or a couloir, a
+    /// positive one raises a ridge or a spine. Unset (and for every other
+    /// shape): none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
+    /// Each point's own `radius` (`line`), eased between points, so a
+    /// couloir narrows at its neck. Unset: `radius` at every point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub radii: Vec<f64>,
+    /// Each point's share of the shape (`line`), eased between points, so
+    /// a gully fades out where it opens instead of ending in a wall.
+    /// Unset: 1 at every point.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weights: Vec<f64>,
 }
 
 impl Default for FalloffLayer {
@@ -701,6 +717,9 @@ impl Default for FalloffLayer {
             invert: false,
             blend: FalloffBlend::default(),
             amplitude: 1.0,
+            points: Vec::new(),
+            radii: Vec::new(),
+            weights: Vec::new(),
         }
     }
 }
@@ -735,6 +754,10 @@ pub enum FalloffShape {
     /// A straight rise toward `direction` from the line through `center`:
     /// mountains in the north, a coast along one side.
     Gradient,
+    /// A band along `points`, `radius` (or `radii`) either side of it and
+    /// fading over `width`, each point's share `weights`: with `add`, a
+    /// gully, a couloir, a ridge or a spine where the author draws it.
+    Line,
 }
 
 /// How a falloff's shape meets the heights so far.

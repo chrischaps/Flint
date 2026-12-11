@@ -1,0 +1,127 @@
+# Landforms where the author draws them (#1986): line falloffs, as
+# SkiMountain's run draws its routes. A cliff band across the slope with a
+# break masked out of it, a gully that narrows at its neck and fades where
+# it opens, and an arête raised down from the top. The book's Terrain page
+# shows it; terrain_v1's `a_line_recipe_bakes_skimountains_heights` (flint-procgen)
+# holds its bake to the heights SkiMountain's subtree baked.
+#
+# The slope rises toward +Z (v = 1 is the top), u runs along +X.
+
+[meta]
+name = "lines"
+
+[seed]
+mode = "fixed"
+value = 1986
+
+[geometry]
+width = 1024.0
+depth = 1024.0
+height_scale = 300.0
+resolution = 257
+
+[textures]
+texture_tile = 10.0
+roughness = 0.9
+metallic = 0.0
+
+# Powder on the slope, rock where it is steep
+[textures.layers.layer0]
+path = "snow/powder.png"
+normal = "snow/ripples_normal.png"
+roughness = 0.95
+
+[textures.layers.layer2]
+path = "../../../../packages/terrain/examples/mountain/textures/granite.png"
+triplanar = true
+
+# The band comes first and its break straight after: a break is a mask the
+# band is multiplied by, so nothing else may be in the heights yet.
+
+# A cliff: a rise of 0.12 over 0.02 at v = 0.5...
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.5]
+direction = [0.0, 1.0]
+width = 0.02
+blend = "add"
+amplitude = 0.12
+
+# ...less the same spread over 0.3 below and above it, so the band drops
+# what the slope drops, but all at once: a ledge above, its foot below
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.36]
+direction = [0.0, 1.0]
+width = 0.3
+blend = "add"
+amplitude = -0.12
+
+# The break: the band is gone along this line, a ramp through the cliff
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.66, 0.36], [0.63, 0.5], [0.6, 0.64]]
+radius = 0.015
+width = 0.03
+invert = true
+blend = "multiply"
+
+# The mountain: one long rise toward +Z
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 1.0
+blend = "add"
+
+# Hills over all of it
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 5
+frequency = 4.0
+persistence = 0.5
+amplitude = 0.04
+blend = "add"
+
+# A gully down from the top: narrow at its neck, fading out where it opens
+# onto the ledge
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.3, 0.95], [0.32, 0.82], [0.27, 0.7], [0.3, 0.58]]
+radii = [0.012, 0.004, 0.01, 0.03]
+weights = [1.0, 1.0, 0.8, 0.0]
+width = 0.03
+blend = "add"
+amplitude = -0.1
+
+# An arête: a sharp crest from the top's east corner down to the band
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.92, 0.98], [0.84, 0.8], [0.8, 0.62]]
+weights = [1.0, 1.0, 0.0]
+radius = 0.0
+width = 0.06
+curve = 2.0
+blend = "add"
+amplitude = 0.14
+
+[[height_layers]]
+op = "erosion"
+kind = "thermal"
+iterations = 10
+
+# Snow, rock where it is steep
+[[splat_rules]]
+layer = 0
+slope_max = 1.2
+
+[[splat_rules]]
+layer = 2
+slope_min = 0.9

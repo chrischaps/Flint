@@ -281,7 +281,7 @@ The `[params.geometry]` table:
 | `chunk_resolution` | integer ≥ 1 | `64` | Quads a side of each mesh chunk the runtime builds; not read by the bake |
 | `depth` | number > 0 | `256.0` | Metres deep (z) |
 | `height_scale` | number ≥ 0 | `50.0` | Metres from height 0 to height 1; also how steep the splat rules' slopes are |
-| `resolution` | integer 2–4096 | `256` | Texels a side of both maps |
+| `resolution` | integer 2–4097 | `256` | Texels a side of both maps |
 | `width` | number > 0 | `256.0` | Metres across (x) |
 
 Each `[[params.scatter]]` entry:

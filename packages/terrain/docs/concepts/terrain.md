@@ -249,7 +249,7 @@ frequency = 3.0
 
 [[height_layers]]
 op = "falloff"
-shape = "island"     # "island", "edge", "radial" or "gradient"
+shape = "island"     # "island", "edge", "radial", "gradient" or "line"
 center = [0.5, 0.5]  # map coordinates: u along +X, v along +Z, 0 to 1
 radius = 0.25        # whole this far from the center...
 width = 0.2          # ...and gone this much further out
@@ -266,17 +266,85 @@ That is [`tests/fixtures/scenes/terrain/island.terrain.toml`](https://github.com
 
 | Key | Default | What it does |
 |-----|---------|--------------|
-| `shape` | `"island"` | `island`: a disc that also fades out at the map's border, so the land never reaches the edge wherever the disc is. `edge`: only the border fades; the land fills the map but stops short of its edge. `radial`: a disc that may cross the border (a mountain in a corner). `gradient`: the land rises toward `direction` from the line through `center` (a coast along one side, mountains in the north) |
+| `shape` | `"island"` | `island`: a disc that also fades out at the map's border, so the land never reaches the edge wherever the disc is. `edge`: only the border fades; the land fills the map but stops short of its edge. `radial`: a disc that may cross the border (a mountain in a corner). `gradient`: the land rises toward `direction` from the line through `center` (a coast along one side, mountains in the north). `line`: a band along `points` ([Landforms along a line](#landforms-along-a-line)) |
 | `center` | `[0.5, 0.5]` | The disc's middle, or the line the gradient rises from |
-| `radius` | `0.25` | How far from `center` the land is kept whole (`island`, `radial`) |
-| `width` | `0.2` | How far the shape fades out: past `radius`, in from the border (`island`, `edge`), or past the line (`gradient`) |
+| `radius` | `0.25` | How far from `center` the land is kept whole (`island`, `radial`), or from the line (`line`) |
+| `width` | `0.2` | How far the shape fades out: past `radius` (`island`, `radial`, `line`), in from the border (`island`, `edge`), or past the line (`gradient`) |
 | `curve` | `1.0` | The fade's exponent: above 1 shrinks the land toward where it is whole (steeper shores), below 1 widens it |
 | `direction` | `[0, -1]` | Which way a `gradient` rises, as `[u, v]`; `[0, -1]` is toward -Z |
 | `invert` | `false` | Keep the land outside the shape instead: a crater, a lake, a bay |
 | `blend` | `"sink"` | `sink` pulls the heights toward the lowest of them where the shape is 0, so the border lands on the map's floor whatever the noise's sign. `multiply` scales the heights by the shape, which leaves the border mid-height where the noise around it is below 0. `add` raises the heights by the shape times `amplitude`: a plateau |
 | `amplitude` | `1.0` | What `add` raises the shape by |
+| `points` | none | `[[u, v], ...]`: the line a `line` follows, in order |
+| `radii` | none | Each point's own `radius` (`line`), eased between points; unset, `radius` at every point |
+| `weights` | none | Each point's share of the shape (`line`), eased between points; unset, 1 at every point |
 
-The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle).
+The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's count of points, which are edited in the recipe).
+
+#### Landforms along a line
+
+Discs, gradients and the border say where the land is, but not where a gully runs or a ridge stands: on their own those come from noise, wherever the noise puts them. A `line` falloff is a band along `points`, in order: whole within `radius` of the line, gone `width` past that. `radii` gives each point its own radius and `weights` its own share, both eased along each segment, so a couloir narrows at its neck and a gully fades out where it opens instead of ending in a wall. With `blend = "add"`, a negative `amplitude` carves along the line and a positive one raises it; with `invert` and `multiply`, the line is a cut through whatever is in the heights so far.
+
+```toml
+# A cliff band across the slope: a sharp rise, less the same rise spread wide
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.5]
+direction = [0.0, 1.0]
+width = 0.02
+blend = "add"
+amplitude = 0.12
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.36]
+direction = [0.0, 1.0]
+width = 0.3
+blend = "add"
+amplitude = -0.12
+
+# A break: the band is gone along this line, a ramp through the cliff. It
+# multiplies everything so far, so the band comes first and nothing else yet
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.66, 0.36], [0.63, 0.5], [0.6, 0.64]]
+radius = 0.015
+width = 0.03
+invert = true
+blend = "multiply"
+
+# ...then the mountain's own rise and its noise...
+
+# A gully down from the top: narrow at its neck, fading out where it opens
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.3, 0.95], [0.32, 0.82], [0.27, 0.7], [0.3, 0.58]]
+radii = [0.012, 0.004, 0.01, 0.03]
+weights = [1.0, 1.0, 0.8, 0.0]
+width = 0.03
+blend = "add"
+amplitude = -0.1
+
+# An arête: radius 0 and a curve over 1 make a sharp crest
+[[height_layers]]
+op = "falloff"
+shape = "line"
+points = [[0.92, 0.98], [0.84, 0.8], [0.8, 0.62]]
+weights = [1.0, 1.0, 0.0]
+radius = 0.0
+width = 0.06
+curve = 2.0
+blend = "add"
+amplitude = 0.14
+```
+
+![A slope with a cliff band across it broken by a ramp, a gully narrowing down from the top, and a sharp arête in the east](../images/terrain-line-falloffs.jpg)
+
+That is [`tests/fixtures/scenes/terrain/lines.terrain.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/lines.terrain.toml). The line is read at its **nearest point**: a place beside a joint takes the radius and weight eased to that point of its own segment, so a bend's outside is rounded and nothing steps where the weights change. One point is a disc; no points, nothing. SkiMountain draws its whole route network this way: three cliff bands and their breaks, a ledge, switchbacks round rock fins, forking gullies.
 
 ## A Terrain Made From Its Recipe
 
