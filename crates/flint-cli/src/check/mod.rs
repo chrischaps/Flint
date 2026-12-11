@@ -574,18 +574,32 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         if dirs.is_none() && schemas.dirs.packages.is_some() {
             dirs = Some(schemas.dirs.clone());
         }
+        if !checks.scene_pass() {
+            // `flint script check <scene>`: no scene pass to build the
+            // world, so the search loads it
+            if checks.scripts {
+                let (of_scene, missing) = timing::timed(timing::Pass::ScriptSearch, || {
+                    scripts::of_scene(&path, &schemas.registry, !checks.files)
+                });
+                script_files.extend(of_scene);
+                found.extend(missing);
+            }
+            continue;
+        }
+        let mut scene = scene::check(&path, &schemas, checks, subject.strict, &mut memo);
         if checks.scripts {
-            // A missing source is the asset pass's, when it runs
-            let (of_scene, missing) = timing::timed(timing::Pass::ScriptSearch, || {
-                scripts::of_scene(&path, &schemas.registry, !checks.files)
-            });
+            // The scripts of the world the scene pass built: a scene loads
+            // once (#2000). A missing source is the asset pass's, when it
+            // runs
+            let from_scene = scene.scripts.take();
+            let (of_scene, missing) =
+                timing::timed(timing::Pass::ScriptSearch, || match from_scene {
+                    Some(found) => scripts::of_scene_sources(&path, found, !checks.files),
+                    None => scripts::of_scene(&path, &schemas.registry, !checks.files),
+                });
             script_files.extend(of_scene);
             found.extend(missing);
         }
-        if !checks.scene_pass() {
-            continue;
-        }
-        let scene = scene::check(&path, &schemas, checks, subject.strict, &mut memo);
         if let Some(began) = began {
             timing::scene(shown(&path), began.elapsed().as_secs_f64() * 1000.0);
         }
@@ -753,10 +767,14 @@ pub fn scene(
     let scene::SceneFound {
         diagnostics: mut found,
         allowed,
+        scripts: from_scene,
         ..
     } = scene::check(scene, schemas, checks, strict, &mut memo);
     if checks.scripts {
-        let (files, missing) = scripts::of_scene(scene, &schemas.registry, !checks.files);
+        let (files, missing) = match from_scene {
+            Some(found) => scripts::of_scene_sources(scene, found, !checks.files),
+            None => scripts::of_scene(scene, &schemas.registry, !checks.files),
+        };
         found.extend(missing);
         let mut api = script_api.clone();
         with_packages(&mut api, &schemas.dirs);
@@ -776,6 +794,8 @@ pub fn scene(
         asked: Default::default(),
         named: Vec::new(),
         allowed,
+        scripts: None,
+        built: None,
     }
 }
 

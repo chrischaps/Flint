@@ -272,6 +272,13 @@ pub struct SceneFound {
     pub(super) named: Vec<Named>,
     /// How many the project's `[project.diagnostics] allow` took out (#795).
     pub allowed: usize,
+    /// The project and the scripts of the world this check built, when
+    /// `checks.scripts` (#2000): the scripts pass reads them here rather
+    /// than look the project up and load the scene again.
+    pub(super) scripts: Option<super::scripts::FromScene>,
+    /// The scripts of the world `check_all` built, until `check` hands
+    /// them on in `scripts`.
+    pub(super) built: Option<super::scripts::Sources>,
 }
 
 /// A file a scene's field names, and where: what reads the file there (a
@@ -317,6 +324,12 @@ pub fn check(
     let project = Project::for_scene(scene);
     let mut out = check_all(scene, &project, schemas, checks, strict, memo);
     out.allowed = diagnostic::drop_allowed(&mut out.diagnostics, &project.allow);
+    if checks.scripts {
+        out.scripts = Some(super::scripts::FromScene {
+            project,
+            built: out.built.take(),
+        });
+    }
     out
 }
 
@@ -398,7 +411,15 @@ fn check_all(
         return out;
     };
 
-    let world = match timing::timed(Pass::Build, || load_scene_diagnosed(scene, registry)) {
+    let built = timing::timed(Pass::Build, || load_scene_diagnosed(scene, registry));
+    // Whatever else this pass makes of the load, a world that built is
+    // where the scripts are
+    if checks.scripts {
+        if let Ok((world, _, _)) = &built {
+            out.built = Some(super::scripts::in_world(world));
+        }
+    }
+    let world = match built {
         // Said by field already
         _ if refused => None,
         Ok((world, _, _)) => Some(world),
