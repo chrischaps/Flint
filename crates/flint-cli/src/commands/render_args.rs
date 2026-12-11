@@ -128,7 +128,9 @@ pub struct RenderArgs {
 #[command(next_help_heading = OUTPUT)]
 pub struct OutputArgs {
     /// Physical pixels per point, as a high-DPI window's scale factor:
-    /// styles sized in points (ASCII cells) scale by it (default 1)
+    /// styles sized in points (ASCII cells) and a --scripts HUD scale by it
+    /// (default: with --scripts, the project's `[project.ui]` layout over
+    /// the frame; else 1)
     #[arg(long)]
     pub pixels_per_point: Option<f32>,
 

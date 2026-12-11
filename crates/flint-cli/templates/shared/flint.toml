@@ -14,6 +14,16 @@ scene = "scenes/main.scene.toml"
 # The game's input layer, over the engine's built-in bindings.
 input = "config/input.toml"
 
+# How many points across (and down) the HUD and UI documents are laid out
+# for. Unset, a point is whatever the display's scale makes it, so a HUD is
+# a smaller share of a bigger window. Set, the scale is the window's size
+# over these, worked out again as it is resized, and with both the HUD fits
+# the smaller (it stops growing on an ultra-wide). `--points-wide` and
+# `--pixels-per-point` override it for one run.
+# [project.ui]
+# points_wide = 1280
+# points_high = 720
+
 # The engine's packages the game uses (ADR 0136). The kernel and the
 # standard packages (physics, first-person, audio, animation, flipbook, rig,
 # particles, terrain, grass, panels, ocean, sprite, invert, palette-style,

@@ -25,6 +25,62 @@ pub(crate) fn hud_scale(windowed: bool, pinned: Option<f32>, egui: f32) -> f32 {
 }
 
 impl PlayerApp {
+    /// Pixels a point the game pins, or `None` to follow the display's
+    /// scale factor. In order: `--pixels-per-point` (#435); else the run's
+    /// `--points-wide` / `--points-high`, else the project's `[project.ui]`
+    /// (#2113), over the frame's pixels as they are now, so a resize lays
+    /// the HUD out again at the points asked for. Every scale read goes
+    /// through here: egui's zoom, the renderer's, the scripts' screen and
+    /// pointer, and the stage contexts'.
+    pub(crate) fn pinned_pixels_per_point(&self) -> Option<f32> {
+        if let Some(ppp) = self.launch.pixels_per_point {
+            return Some(ppp);
+        }
+        let layout = self.launch.points.or(self.core.project.ui_points)?;
+        let (width, height) = self.frame_pixels();
+        Some(layout.pixels_per_point(width, height))
+    }
+
+    /// The frame's size in pixels: the window's, else the offscreen
+    /// target's (a rendered playtest), else the size the launch was given.
+    fn frame_pixels(&self) -> (f32, f32) {
+        if let Some(window) = &self.window {
+            let size = window.inner_size();
+            return (size.width as f32, size.height as f32);
+        }
+        if let Some(target) = HudTarget::of(self.render_context.as_ref(), self.offscreen) {
+            return (target.size[0] as f32, target.size[1] as f32);
+        }
+        let (width, height) = self.launch.window_size;
+        (width as f32, height as f32)
+    }
+
+    /// Pin egui's scale to [`pinned_pixels_per_point`](Self::pinned_pixels_per_point)
+    /// through its zoom (#435), so glyphs, panels and the HUD are drawn at
+    /// it; a scale no longer pinned (a transition into a project with no
+    /// `[project.ui]`) gives the zoom back. Before every pass that reads
+    /// the window's input, so a resize lays out at the new scale at once.
+    pub(super) fn pin_egui_scale(&mut self) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let native = (window.scale_factor() as f32).max(0.01);
+        match self.pinned_pixels_per_point() {
+            Some(ppp) => {
+                let zoom = ppp / native;
+                if (self.hud.egui_ctx.zoom_factor() - zoom).abs() > 1e-4 {
+                    self.hud.egui_ctx.set_zoom_factor(zoom);
+                }
+                self.hud.zoom_pinned = true;
+            }
+            None if self.hud.zoom_pinned => {
+                self.hud.egui_ctx.set_zoom_factor(1.0);
+                self.hud.zoom_pinned = false;
+            }
+            None => {}
+        }
+    }
+
     /// The screen in points as scripts see it (`screen_width()` and
     /// `screen_height()`, and the UI documents' layout): egui's screen, once
     /// it agrees with the window. For egui's first passes its `screen_rect()`
@@ -41,8 +97,7 @@ impl PlayerApp {
         };
         let size = window.inner_size();
         let ppp = self
-            .launch
-            .pixels_per_point
+            .pinned_pixels_per_point()
             .unwrap_or(window.scale_factor() as f32)
             .max(0.01);
         let window_size = (size.width as f32 / ppp, size.height as f32 / ppp);
@@ -92,6 +147,11 @@ impl PlayerApp {
             return;
         }
         self.update_render_scale();
+        // `--pixels-per-point` (#435) or a layout in points (#2113) pins
+        // egui's scale with the renderer's (`renderer_pixels_per_point`),
+        // so a capture's glyphs and panels are the same size on any display
+        // and a HUD the same share of any window
+        self.pin_egui_scale();
         self.lay_frame_looks();
         // The presented frame as a PNG (#583): a capture line on the
         // expression socket, `--record`. Nothing at all while neither asks
@@ -190,18 +250,6 @@ impl PlayerApp {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Frame Encoder"),
             });
-        // `--pixels-per-point` (#435) pins egui's scale with the renderer's
-        // (`renderer_pixels_per_point`), so a capture's glyphs and panels
-        // are the same size on any display
-        if let Some(window) = &self.window {
-            let native = window.scale_factor() as f32;
-            if let Some(ppp) = self.launch.pixels_per_point {
-                let zoom = ppp / native.max(0.01);
-                if (self.hud.egui_ctx.zoom_factor() - zoom).abs() > 1e-4 {
-                    self.hud.egui_ctx.set_zoom_factor(zoom);
-                }
-            }
-        }
         // A frame capture (#1086): the renderer describes this frame and
         // copies each pass's targets as it goes
         #[cfg(not(target_arch = "wasm32"))]
@@ -1035,8 +1083,8 @@ impl PlayerApp {
 
     /// Physical pixels per logical point the renderer draws at: the
     /// window's scale factor, which changes when it moves to another
-    /// monitor, unless `--pixels-per-point` (#435) pins it. Styles sized in
-    /// points (ASCII cells, #265) follow it.
+    /// monitor, unless `--pixels-per-point` (#435) or a layout in points
+    /// (#2113) pins it. Styles sized in points (ASCII cells, #265) follow it.
     /// With no window (a rendered playtest) it is the pinned scale or 1,
     /// as egui's offscreen input has it (#2100).
     fn renderer_pixels_per_point(&self) -> f32 {
@@ -1044,7 +1092,7 @@ impl PlayerApp {
             .window
             .as_ref()
             .map_or(1.0, |w| w.scale_factor() as f32);
-        self.launch.pixels_per_point.unwrap_or(native)
+        self.pinned_pixels_per_point().unwrap_or(native)
     }
 
     fn drain_post_overrides(&mut self) {
@@ -1092,6 +1140,7 @@ impl PlayerApp {
         let Some(target) = HudTarget::of(self.render_context.as_ref(), self.offscreen) else {
             return;
         };
+        let pinned = self.pinned_pixels_per_point();
         let window = self.window.as_ref();
         let mut egui_winit = match window {
             Some(_) => match self.hud.egui_winit.as_mut() {
@@ -1103,10 +1152,7 @@ impl PlayerApp {
 
         let mut raw_input = match (&mut egui_winit, window) {
             (Some(state), Some(window)) => state.take_egui_input(window),
-            _ => super::offscreen::raw_input(
-                target.size,
-                self.launch.pixels_per_point.unwrap_or(1.0),
-            ),
+            _ => super::offscreen::raw_input(target.size, pinned.unwrap_or(1.0)),
         };
         // Under --frame-step egui runs on the game clock too (#435): its
         // animations (a header opening, a tooltip fading) would otherwise
@@ -1636,6 +1682,7 @@ impl super::game_core::FrameHost for PlayerApp {
         // already said so; this hears a game that set it by hand
         self.publish_look();
         let (screen_w, screen_h) = self.script_screen_size();
+        let pinned = self.pinned_pixels_per_point();
         let script = &mut self.core.script;
         script.set_screen_size(screen_w, screen_h);
         // Cursor in the same logical-point space as screen_width()/draw_*:
@@ -1643,7 +1690,7 @@ impl super::game_core::FrameHost for PlayerApp {
         {
             let ppp = hud_scale(
                 self.window.is_some(),
-                self.launch.pixels_per_point,
+                pinned,
                 self.hud.egui_ctx.pixels_per_point(),
             );
             let (mx, my) = self.input.mouse_position;

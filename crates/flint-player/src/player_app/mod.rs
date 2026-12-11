@@ -91,6 +91,8 @@ mod late_models_tests;
 #[cfg(test)]
 mod measure_on_init_tests;
 #[cfg(test)]
+mod points_layout_tests;
+#[cfg(test)]
 mod text_ladder_tests;
 // The living package's tests that bring a scene up in the player (#1558)
 #[cfg(test)]

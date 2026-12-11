@@ -185,6 +185,41 @@ fn without_render_scripts_still_see_points() {
     assert!(d.get("render").is_none() || d["render"].is_null());
 }
 
+/// A game that says its HUD's layout once in flint.toml (#2113) is laid out
+/// to it with no flag: the same points as `--points-wide 320`, and a flag
+/// over it wins, an asked-for one pixel a point included
+#[test]
+fn the_projects_layout_is_the_runs_unless_a_flag_says_otherwise() {
+    let dir = project("project_ui");
+    std::fs::write(dir.join("card.input.txt"), "0.2 mouse 300 150\n").unwrap();
+    std::fs::write(
+        dir.join("flint.toml"),
+        "[project]\nid = \"card\"\n\n[project.ui]\npoints_wide = 320\n",
+    )
+    .unwrap();
+    let screen = |extra: &[&str]| {
+        let (out, d) = playtest(&dir, extra);
+        assert!(out.status.success(), "{d:#}");
+        (
+            logged(&d, "screen_width"),
+            logged(&d, "screen_height"),
+            logged(&d, "mouse_x"),
+        )
+    };
+    assert_eq!(
+        screen(&[]),
+        (320.0, 180.0, 200.0),
+        "flint.toml's 320 points"
+    );
+    assert_eq!(screen(&["--pixels-per-point", "1"]), (480.0, 270.0, 300.0));
+    assert_eq!(screen(&["--points-wide", "240"]), (240.0, 135.0, 150.0));
+    // Both sides: the layout fits the smaller scale, here the height's
+    assert_eq!(
+        screen(&["--points-wide", "240", "--points-high", "180"]),
+        (320.0, 180.0, 200.0)
+    );
+}
+
 /// A scale of 0 or less is refused before the run, and the two flags are
 /// one choice
 #[test]
@@ -193,6 +228,7 @@ fn a_bad_scale_is_refused() {
     for bad in [
         &["--pixels-per-point", "0"][..],
         &["--points-wide", "-3"],
+        &["--points-high", "0"],
         &["--pixels-per-point", "2", "--points-wide", "240"],
     ] {
         let mut args = vec!["playtest", "card.scene.toml"];

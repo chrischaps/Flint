@@ -82,6 +82,12 @@ pub struct LaunchOptions {
     /// at (ASCII cells, egui, the HUD) instead of the window's scale factor,
     /// so a capture looks the same on any display. `None` follows the window.
     pub pixels_per_point: Option<f32>,
+    /// `--points-wide` / `--points-high` (#2113): the HUD laid out this many
+    /// points across and down whatever the window, its scale worked out
+    /// again each frame from the window's size. Over the project's
+    /// `[project.ui]`, under `pixels_per_point`
+    /// ([`PlayerApp::pinned_pixels_per_point`](super::PlayerApp)).
+    pub points: Option<flint_core::project::UiPoints>,
     /// `--safe-area L,T,R,B` (#660): stand-in safe-area insets in points,
     /// for trying a notch-aware HUD on a desktop. `None` reads the page's
     /// (zeros natively).
@@ -184,6 +190,7 @@ impl Default for LaunchOptions {
             scene_file_writable: cfg!(not(target_arch = "wasm32")),
             quality_overrides: String::new(),
             pixels_per_point: None,
+            points: None,
             safe_area: None,
             touch_device: false,
             hold_at: None,
@@ -232,6 +239,7 @@ impl std::fmt::Debug for LaunchOptions {
             scene_file_writable,
             quality_overrides,
             pixels_per_point,
+            points,
             safe_area,
             touch_device,
             hold_at,
@@ -271,6 +279,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("scene_file_writable", scene_file_writable)
             .field("quality_overrides", quality_overrides)
             .field("pixels_per_point", pixels_per_point)
+            .field("points", points)
             .field("safe_area", safe_area)
             .field("touch_device", touch_device)
             .field("hold_at", hold_at)
@@ -478,6 +487,9 @@ pub(super) struct Hud {
     pub(super) key_note: super::key_note::KeyNote,
     /// The F1 card of the run's debug keys is showing (#717).
     pub(super) key_table_open: bool,
+    /// egui's zoom holds a pinned scale (`PlayerApp::pin_egui_scale`,
+    /// #2113), so it is given back when nothing pins one any more.
+    pub(super) zoom_pinned: bool,
     /// The run's debug HUD (#1559): what the debug-hud package registered
     /// (`flint_package::hud`), made once a run with the run's panels.
     /// `None` without the package: no panels, no F3, F4 or graph.
@@ -507,6 +519,7 @@ impl Default for Hud {
             fonts_installed: false,
             key_note: Default::default(),
             key_table_open: false,
+            zoom_pinned: false,
             debug: None,
         }
     }
