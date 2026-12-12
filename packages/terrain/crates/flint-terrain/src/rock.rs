@@ -227,6 +227,10 @@ pub struct Piece {
     half: f32,
     depth: f32,
     fin: bool,
+    /// Metres from its line to its face: the way in front of it (a slot's
+    /// half, a shelf), which scatter keeps off (#2280). 0 for a fin, whose
+    /// line is inside it.
+    way: f32,
     /// Its cut planes in its own frame (x along, y up, z out): n . p <= d.
     planes: Vec<(V3, f32)>,
     /// The ground at the foot of its face, end to end ([`FOOT_SAMPLES`]).
@@ -310,6 +314,17 @@ impl Piece {
         top
     }
 
+    /// Metres in plan from world (x, z) to the ground the piece keeps
+    /// (#2280): what it stands on, and in front of a wall's face the way
+    /// back to its line. 0 within it. Its box in its own frame, which every
+    /// cut only takes from, so never further than its solid.
+    fn kept_from(&self, x: f32, z: f32) -> f32 {
+        let (a, o) = self.local(x, z);
+        let past_a = (a.abs() - self.half).max(0.0);
+        let past_o = (-self.way - o).max(o - self.depth).max(0.0);
+        past_a.hypot(past_o)
+    }
+
     /// Whether the solid stands over (a, o), tested just above the ground
     /// (or just under its top, where that is lower).
     fn over(&self, a: f32, o: f32) -> bool {
@@ -335,6 +350,8 @@ pub struct Rocks {
     cell: f32,
     /// Pieces by `GRID` square of what they reach (their banks included).
     grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Pieces by `GRID` square of the ground they keep ([`Piece::kept_from`]).
+    kept: HashMap<(i32, i32), Vec<u32>>,
 }
 
 /// The carve's index's square, in metres.
@@ -349,6 +366,23 @@ impl Rocks {
     /// The pieces of rule `rule`.
     pub fn of_rule(&self, rule: usize) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().filter(move |p| p.rule == rule)
+    }
+
+    /// Whether something standing at world (x, z) from the terrain's
+    /// corner is within `margin` metres, in plan, of ground the rock keeps
+    /// (#2280): a piece, or the way between a wall's line and its face (a
+    /// slot, a shelf). What scatter keeps its trunks off.
+    pub fn keeps(&self, x: f32, z: f32, margin: f32) -> bool {
+        let margin = margin.max(0.0);
+        let square = |v: f32| (v / GRID).floor() as i32;
+        (square(z - margin)..=square(z + margin)).any(|gz| {
+            (square(x - margin)..=square(x + margin)).any(|gx| {
+                self.kept.get(&(gx, gz)).is_some_and(|near| {
+                    near.iter()
+                        .any(|&i| self.pieces[i as usize].kept_from(x, z) <= margin)
+                })
+            })
+        })
     }
 
     /// The height at world (x, z) from the terrain's corner once its rock
@@ -627,25 +661,41 @@ pub fn place(rules: &[RockRule], ground: &Ground, seed: u64) -> Rocks {
             }
         }
     }
-    // The index: each piece in every square its solid or its bank reaches
+    // The indexes: each piece in every square its solid or its bank
+    // reaches, for the carve, and every square of the ground it keeps
     for (i, piece) in rocks.pieces.iter().enumerate() {
         let reach = piece.bank_width + piece.half;
-        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-        for a in [-reach, reach] {
-            for o in [-piece.bank_width, piece.depth + piece.bank_width] {
-                let x = piece.origin[0] + a * piece.along[0] + o * piece.out[0];
-                let z = piece.origin[1] + a * piece.along[1] + o * piece.out[1];
-                lo = [lo[0].min(x), lo[1].min(z)];
-                hi = [hi[0].max(x), hi[1].max(z)];
-            }
-        }
-        for gx in (lo[0] / GRID).floor() as i32..=(hi[0] / GRID).floor() as i32 {
-            for gz in (lo[1] / GRID).floor() as i32..=(hi[1] / GRID).floor() as i32 {
-                rocks.grid.entry((gx, gz)).or_default().push(i as u32);
-            }
-        }
+        let banked = [-piece.bank_width, piece.depth + piece.bank_width];
+        index_piece(&mut rocks.grid, piece, i, reach, banked);
+        let kept = [-piece.way, piece.depth];
+        index_piece(&mut rocks.kept, piece, i, piece.half, kept);
     }
     rocks
+}
+
+/// `piece` (number `i`) put in every `GRID` square of `index` its frame's
+/// box `[-a, a]` along by `o` out reaches.
+fn index_piece(
+    index: &mut HashMap<(i32, i32), Vec<u32>>,
+    piece: &Piece,
+    i: usize,
+    a: f32,
+    o: [f32; 2],
+) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for a in [-a, a] {
+        for o in o {
+            let x = piece.origin[0] + a * piece.along[0] + o * piece.out[0];
+            let z = piece.origin[1] + a * piece.along[1] + o * piece.out[1];
+            lo = [lo[0].min(x), lo[1].min(z)];
+            hi = [hi[0].max(x), hi[1].max(z)];
+        }
+    }
+    for gx in (lo[0] / GRID).floor() as i32..=(hi[0] / GRID).floor() as i32 {
+        for gz in (lo[1] / GRID).floor() as i32..=(hi[1] / GRID).floor() as i32 {
+            index.entry((gx, gz)).or_default().push(i as u32);
+        }
+    }
 }
 
 fn line_length(line: &[[f32; 2]]) -> f32 {
@@ -864,6 +914,7 @@ fn place_side(
             half,
             depth,
             fin,
+            way: if fin { 0.0 } else { rule.offset.max(0.0) },
             planes,
             foot,
             back_foot,

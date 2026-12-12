@@ -428,6 +428,8 @@ spacing = 6.0
 
 **A model is found as the recipe's textures are** (Flint#1880). A `model` written as a file, with its extension (`../models/pine.glb`), is looked for from the recipe's own folder first, as its layer textures are, so a recipe copied into a game or named from a scene in another folder still draws its forest. A bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search as any `model.asset` is. `flint check` looks in the same places and lists them when it finds nothing.
 
+**Trees keep off the rock** (Flint#2280). A recipe's `[[rock]]` (below) is placed before its scatter, and no placement's trunk stands in a piece, in the way between a wall's line and its face (a slot's floor, a shelf in front of a wall written with an `offset`), or within the rule's `rock_clearance` of either: 2 m unless said, measured from the trunk's collider when it has one, so a skier traversing a wall's foot has the snow along it. `rock_clearance = 0` lets a tree stand against a face, never in it. Before, the Cliffs with an ordinary forest rule added grew 1,121 pines, 20 of them inside rock and 5 in the slot's 7 m way; now 1,081 stand, the nearest trunk 2.08 m off the rock's own faces. A recipe with no rock places the same trees as before, to the bit.
+
 **Saving the recipe while `flint play` runs plants it again**, as it bakes the ground again: the old placements are despawned, their bodies with them, and the new ones spawned in the same frame.
 
 ### A stand where the recipe says
@@ -556,7 +558,7 @@ height = 6.0
 
 **Colliders.** Each piece is a static body whose collider is the hull of its own corners (`collider = { shape = "convex", points = [...] }`), so it stands in a playtest with no renderer as in the window; `collider = false` draws a rule's rock only. **Drawing** is one mesh a rule: the Cliffs' 91 pieces are 5 draws of 3,640 triangles in all.
 
-**Placed after the bake**, as scatter is: `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does. **Not yet on a terrain that streams**: it says so, and stands no rock.
+**Placed after the bake**, as scatter is, and before scatter, which keeps its trees off it (`rock_clearance`, above): `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does. **Not yet on a terrain that streams**: it says so, and stands no rock.
 
 **`flint check`** names a rule with fewer than two points, a piece, depth or bank width not over 0, a negative offset (a fin's must be over 0) and two rules of one name.
 
