@@ -687,6 +687,64 @@ fn a_tiles_tracks_are_drawn_again_when_it_streams_back_in() {
     assert!(marked > 500, "only {marked} pixels show the tracks");
 }
 
+/// Stream Tracks' first frame as `flint playtest --render` draws it, as RGB.
+fn tracks_played(name: &str) -> image::RgbImage {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["playtest", TRACKS, "--render", "--screenshot"])
+        .arg(&out_png)
+        .args(["--width", "320", "--height", "180"])
+        .args(["--screenshot-at", "0", "--exit-after", "0.5"])
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    image::open(&out_png).unwrap().to_rgb8()
+}
+
+/// Pixels of `a` and `b` more than 8 levels apart in any channel.
+fn pixels_apart(a: &image::RgbImage, b: &image::RgbImage) -> usize {
+    a.pixels()
+        .zip(b.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
+        .count()
+}
+
+/// #2288: a rendered playtest draws a script's stamps, as `flint render
+/// --scripts` does. Its stages are lent the offscreen GPU, so the terrain
+/// uploads the pages the skier's grooves dirtied; they were lent the
+/// window's, which a playtest hasn't, and the snow stayed untouched. Its
+/// first frame is `flint render`'s at 0, and the same flight with no
+/// tracks is another frame.
+#[test]
+fn a_rendered_playtest_draws_the_tracks_flint_render_draws() {
+    let Some([rendered, _]) = tracks_moments("rendered", &[]) else {
+        return;
+    };
+    let Some([bare, _]) = tracks_moments("rendered_bare", &["--set", "skier.script.enabled=false"])
+    else {
+        return;
+    };
+    let rendered = image::load_from_memory(&rendered).unwrap().to_rgb8();
+    let bare = image::load_from_memory(&bare).unwrap().to_rgb8();
+    let played = tracks_played("played");
+    let marked = pixels_apart(&played, &bare);
+    assert!(marked > 500, "only {marked} pixels show the tracks");
+    // Its first frame, as flint render's at 0: the stamps of the scripts'
+    // on_init drawn in the frame after them, not one later (the tracked
+    // pipelines are built at the sync, which the player runs after its
+    // renderer's prepare)
+    let apart = pixels_apart(&played, &rendered);
+    assert_eq!(
+        apart, 0,
+        "pixels apart from flint render's frame ({marked} mark the tracks)"
+    );
+}
+
 /// #1987: a playtest reads a track where it was pressed whether its tile
 /// is in or not: the field is the CPU's, kept while the tile is out
 /// (`track_keep`, default on). Read at the start, at 11.5 s (the camera

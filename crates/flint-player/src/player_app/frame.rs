@@ -845,12 +845,19 @@ impl PlayerApp {
             .map(|r| r.ray_scene())
             .unwrap_or_default();
         let mut taken = false;
+        // The window's device, else a rendered playtest's (#2288)
+        let offscreen = self.offscreen;
         for ext in &mut self.extensions {
-            let gpu = match (&mut self.scene_renderer, &self.render_context) {
-                (Some(renderer), Some(context)) => Some(crate::extension::ExtensionGpu {
+            let device = self
+                .render_context
+                .as_ref()
+                .map(|c| (&c.device, &c.queue))
+                .or(offscreen.map(|g| (&g.device, &g.queue)));
+            let gpu = match (&mut self.scene_renderer, device) {
+                (Some(renderer), Some((device, queue))) => Some(crate::extension::ExtensionGpu {
                     renderer,
-                    device: &context.device,
-                    queue: &context.queue,
+                    device,
+                    queue,
                 }),
                 _ => None,
             };
@@ -1587,13 +1594,21 @@ impl PlayerApp {
 /// `game_core::step` calls back, in the order it does.
 impl super::game_core::FrameHost for PlayerApp {
     fn lend(&mut self) -> (&mut super::game_core::GameCore, super::game_core::Lent<'_>) {
+        let offscreen = self.offscreen;
         (
             &mut self.core,
             super::game_core::Lent {
                 input: &mut self.input,
                 camera: &mut self.camera,
                 renderer: self.scene_renderer.as_mut(),
-                gpu: self.render_context.as_ref().map(|c| (&c.device, &c.queue)),
+                // The window's device, else a rendered playtest's (#2288):
+                // what a stage uploads (tracks, grass, made assets) is then
+                // drawn offscreen as in a window
+                gpu: self
+                    .render_context
+                    .as_ref()
+                    .map(|c| (&c.device, &c.queue))
+                    .or(offscreen.map(|g| (&g.device, &g.queue))),
                 pixels_per_point: self.hud.egui_ctx.pixels_per_point(),
                 cursor_captured: self.focus.cursor_captured,
                 scene_file_writable: self.launch.scene_file_writable,

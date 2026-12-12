@@ -433,7 +433,7 @@ cmd_check() {
         while IFS="$tab" read -r line place name; do
             if [ "$place" != title ]; then
                 echo "changelog: $f:$line: put the '**Package.** <name>' line right after the entry's '### ' line" >&2; bad=1
-            elif ! package_names | grep -qxF -- "$name"; then
+            elif ! grep -qxF -- "$name" <<<"$(package_names)"; then
                 echo "changelog: $f:$line: no package '$name'; the packages are: $(package_names | paste -sd, - | sed 's/,/, /g')" >&2; bad=1
             fi
         done < <(awk '{ sub(/\r$/, "") }
