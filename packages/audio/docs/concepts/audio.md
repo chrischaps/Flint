@@ -738,7 +738,7 @@ fn on_draw_ui() {
         let db = if rms > 0.0 { 20.0 * rms.log() } else { -60.0 };
         let w = 200.0 * (1.0 + db.max(-60.0) / 60.0);
         draw_rect(20.0, y, w, 12.0, #{ color: "#7fd1ff" });
-        draw_text(230.0, y - 2.0, `${bus} ${db.to_int()} dB  duck ${bus_duck_db(bus)}`, #{ size: 12 });
+        draw_text(230.0, y - 2.0, `${bus} ${db.to_int()} dB  duck ${bus_duck_db(bus)}`, 12.0, #{ color: "#ffffff" });
         y += 20.0;
     }
 }
