@@ -48,6 +48,11 @@ Each gated metric's pairs are printed in session order. Measured for
 of one binary on a busy laptop: each set's least read it up to 22% apart,
 the pairs' median at most 6.9% and under 2% in five, and no metric of 106
 was past the floor in any session, against 12 for two sets taken apart.
+Quiet (#2010: no build running, Best performance), four sessions read it
+within 3.4% set to set and 1.8% by the pairs' median, none past the floor,
+against 2 to 6 for quiet sets taken apart; but that laptop's runs spread 5
+to 11% even then, so its floor for frame p50 held at 4.9 to 8.6%. The 2%
+is a floor's least, not a promise: a machine's run-to-run range rules.
 
 **GPU memory** (`gpu_memory.*_mb`, #1429: the `[perf] GPU memory at exit`
 figures) is no timing: the same scene at the same size holds the same
@@ -352,7 +357,9 @@ DISTURBED = 1.5
 
 # The --noise default: what one binary moves by between two sets of runs
 # taken apart (#1093), and between two sets taken in turns in one
-# `perf-run.sh --against` session (#1408), where the drift is shared
+# `perf-run.sh --against` session (#1408), where the drift is shared. Quiet
+# A/A sessions (#2010) kept the pairs' median within 1.8%, so 2% stays; the
+# runs' own range was the larger floor in every one
 SET_NOISE = 0.05
 INTERLEAVED_NOISE = 0.02
 # ...given this many quiet pairs: two 3 s pairs on a busy machine read one
