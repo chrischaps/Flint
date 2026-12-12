@@ -78,12 +78,14 @@ pub use assets::{
 };
 mod root;
 pub use root::guessed_root;
+mod ui_points;
+pub use ui_points::UiPoints;
 
 /// The manifest's file name, at the project root.
 pub const MANIFEST_FILE: &str = "flint.toml";
 
 /// The keys `[project]` may hold.
-const PROJECT_KEYS: [&str; 8] = [
+const PROJECT_KEYS: [&str; 9] = [
     "id",
     "schemas",
     "scene",
@@ -92,6 +94,7 @@ const PROJECT_KEYS: [&str; 8] = [
     "save_version",
     "diagnostics",
     "physics",
+    "ui",
 ];
 
 /// How many layers `[project.physics] layers` may name besides `default`:
@@ -155,7 +158,7 @@ pub enum ProjectError {
 
     /// `[project]` holds a key this version doesn't know.
     #[error(
-        "{}: unknown key `{key}` in [project] (the keys are id, schemas, scene, input, strict, save_version, diagnostics, physics)",
+        "{}: unknown key `{key}` in [project] (the keys are id, schemas, scene, input, strict, save_version, diagnostics, physics, ui)",
         file.display()
     )]
     UnknownKey { file: PathBuf, key: String },
@@ -165,6 +168,17 @@ pub enum ProjectError {
     #[error("{}: `{key}`: {message}", file.display())]
     BadPhysics {
         file: PathBuf,
+        key: String,
+        message: String,
+    },
+
+    /// `[project.ui]` that can't lay a HUD out (#2113): a key other than
+    /// `points_wide` and `points_high`, a side that is no number of points
+    /// over 0, or neither side.
+    #[error("{}: `{key}`: {message}", file.display())]
+    BadUi {
+        file: PathBuf,
+        /// `project.ui`, `project.ui.points_wide`, or the unknown key.
         key: String,
         message: String,
     },
@@ -281,6 +295,11 @@ pub struct Project {
     /// doesn't say its own (`[physics] gravity`). `None` when the manifest
     /// doesn't say: Earth's, 9.81 down.
     pub physics_gravity: Option<Gravity>,
+    /// `[project.ui]` (#2113): how many points across (and down) the game's
+    /// HUD and UI documents are laid out for, whatever the window's pixels
+    /// and the display's scale. `None` when the manifest doesn't say: a
+    /// point is what the display makes it, as before the key existed.
+    pub ui_points: Option<UiPoints>,
     /// `[build] without` (#1531): the build options `flint build` leaves
     /// out of the binaries it builds (`sound`, `gamepad`, `dialogs`,
     /// `frame-history`), as written. `flint build` checks each name against
@@ -425,6 +444,7 @@ impl Project {
             allow: Vec::new(),
             physics_layers: Vec::new(),
             physics_gravity: None,
+            ui_points: None,
             build_without: Vec::new(),
             package_source: None,
             engine: None,
@@ -546,6 +566,9 @@ impl Project {
         if let Some(value) = table.get("physics") {
             self.physics_layers = read_physics_layers(file, value)?;
             self.physics_gravity = read_physics_gravity(file, value)?;
+        }
+        if let Some(value) = table.get("ui") {
+            self.ui_points = Some(ui_points::read_ui_points(file, value)?);
         }
         if let Some(value) = table.get("schemas") {
             let list = value
@@ -2042,6 +2065,28 @@ save_version = 1.5
                 assert!(err.to_string().contains(says), "{err}");
             });
         }
+    }
+
+    /// `[project.ui]` (#2113): the HUD's layout, read through the manifest
+    /// as every other key; unsaid is `None`, the display's own scale.
+    #[test]
+    fn the_manifest_says_how_many_points_the_hud_is_laid_out_across() {
+        let text = "[project]\nid = \"g\"\n\n[project.ui]\npoints_wide = 1280\n";
+        with_files(&[("game/flint.toml", text)], || {
+            let ui = discover("game").unwrap().ui_points.unwrap();
+            assert_eq!((ui.wide(), ui.high()), (Some(1280.0), None));
+            assert_eq!(ui.pixels_per_point(1920.0, 1080.0), 1.5);
+        });
+        with_files(&[("game/flint.toml", "[project]\nid = \"g\"\n")], || {
+            assert_eq!(discover("game").unwrap().ui_points, None);
+        });
+        with_files(&[("game/flint.toml", "[project.ui]\npoints = 1\n")], || {
+            let err = discover("game").unwrap_err();
+            assert!(
+                matches!(&err, ProjectError::BadUi { key, .. } if key == "project.ui.points"),
+                "{err}"
+            );
+        });
     }
 
     /// `[project.physics] gravity` (#1774): three numbers, integers too;

@@ -1142,13 +1142,16 @@ impl PlayerApp {
     pub(super) fn build_fonts(&mut self) {
         let target = super::offscreen::HudTarget::of(self.render_context.as_ref(), self.offscreen)
             .map_or([64, 64], |t| t.size);
+        // At the scale the first frame draws at: a pinned one (#2113) is
+        // laid into egui's zoom now, before the frame would
+        self.pin_egui_scale();
         let (size, ppp) = match self.window.as_ref() {
             Some(window) => {
                 let size = window.inner_size();
                 let ppp = egui_winit::pixels_per_point(&self.hud.egui_ctx, window);
                 ([size.width.max(1), size.height.max(1)], ppp)
             }
-            None => (target, self.launch.pixels_per_point.unwrap_or(1.0)),
+            None => (target, self.pinned_pixels_per_point().unwrap_or(1.0)),
         };
         let mut raw_input = super::offscreen::raw_input(size, ppp);
         // On the game clock under --frame-step, as the frames' passes are

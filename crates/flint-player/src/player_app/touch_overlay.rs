@@ -160,8 +160,14 @@ impl PlayerApp {
     pub(super) fn sync_touch_controls(&mut self) {
         let screen = self.input.screen_size();
         let ppp = self.hud.egui_ctx.pixels_per_point() as f64;
+        // The page's insets are CSS pixels, the display's points: under a
+        // pinned scale (#2113) a point is egui's zoom of one, so they are
+        // said in the game's points as `screen_width()` is
         #[cfg(target_arch = "wasm32")]
-        let insets = super::web_page::safe_area_insets();
+        let insets = {
+            let zoom = self.hud.egui_ctx.zoom_factor().max(0.01);
+            super::web_page::safe_area_insets().map(|v| v / zoom)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let insets = [0.0; 4];
         let insets = self.launch.safe_area.unwrap_or(insets);

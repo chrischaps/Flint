@@ -80,7 +80,8 @@ pub struct PlaytestArgs {
 
     /// The screen in pixels (with --render, the frame's size). Scripts see
     /// it in points: these over --pixels-per-point, one pixel a point unless
-    /// that or --points-wide says otherwise
+    /// that, --points-wide / --points-high or the project's `[project.ui]`
+    /// says otherwise
     #[arg(long, default_value_t = 1280)]
     pub width: u32,
     #[arg(long, default_value_t = 720)]
@@ -142,32 +143,47 @@ pub struct DrawnArgs {
     /// Pixels a point (#2100), as flint-player's flag: scripts see
     /// --width / SCALE points across, and the HUD, egui and point-sized
     /// styles draw at this scale. Screenshots, `frame` checks and an input
-    /// script's pointer stay in pixels (default 1)
-    #[arg(long, value_name = "SCALE", conflicts_with = "points_wide")]
+    /// script's pointer stay in pixels (default: the project's `[project.ui]`
+    /// layout, else 1)
+    #[arg(long, value_name = "SCALE", conflicts_with_all = ["points_wide", "points_high"])]
     pub pixels_per_point: Option<f32>,
 
-    /// The screen's width in points, as a shot list's `points_wide` says
-    /// it: --pixels-per-point is --width / N
+    /// The screen's width in points, as a shot list's `points_wide` and
+    /// flint.toml's `[project.ui] points_wide` say it: --pixels-per-point
+    /// is --width / N
     #[arg(long, value_name = "N")]
     pub points_wide: Option<f32>,
+
+    /// The screen's height in points (#2113): --pixels-per-point is
+    /// --height / N, or with --points-wide the smaller of the two, so the
+    /// layout fits
+    #[arg(long, value_name = "N")]
+    pub points_high: Option<f32>,
 }
 
 impl DrawnArgs {
-    /// Pixels a point from `--pixels-per-point` or `--points-wide`, over the
-    /// frame's `width` in pixels.
-    pub fn pixels_per_point(&self, width: u32) -> Result<f32> {
-        let ppp = match (self.pixels_per_point, self.points_wide) {
-            (_, Some(points)) if !(points.is_finite() && points > 0.0) => {
-                anyhow::bail!("--points-wide must be over 0 (got {points})")
+    /// Pixels a point from `--pixels-per-point`, or `--points-wide` /
+    /// `--points-high` over the frame's `width` x `height` in pixels.
+    /// `None` when no flag says: the project's `[project.ui]`, else 1.
+    pub fn pixels_per_point(&self, width: u32, height: u32) -> Result<Option<f32>> {
+        for (flag, side) in [
+            ("--points-wide", self.points_wide),
+            ("--points-high", self.points_high),
+        ] {
+            if let Some(n) = side.filter(|n| !(n.is_finite() && *n > 0.0)) {
+                anyhow::bail!("{flag} must be over 0 (got {n})");
             }
-            (_, Some(points)) => width as f32 / points,
+        }
+        let layout = flint_core::project::UiPoints::new(self.points_wide, self.points_high);
+        let ppp = match (self.pixels_per_point, layout) {
+            (_, Some(ui)) => ui.pixels_per_point(width as f32, height as f32),
             (Some(ppp), None) => ppp,
-            (None, None) => 1.0,
+            (None, None) => return Ok(None),
         };
         if !(ppp.is_finite() && ppp > 0.0) {
             anyhow::bail!("--pixels-per-point must be over 0 (got {ppp})");
         }
-        Ok(ppp)
+        Ok(Some(ppp))
     }
 }
 
@@ -313,7 +329,7 @@ pub fn run(args: PlaytestArgs) -> Result<()> {
     options.dump = args.dump.clone();
     options.timings = args.timings;
     options.screen = (args.width as f32, args.height as f32);
-    options.pixels_per_point = args.drawn.pixels_per_point(args.width)?;
+    options.pixels_per_point = args.drawn.pixels_per_point(args.width, args.height)?;
     options.render = args.drawn.render;
     options.screenshot = args.drawn.screenshot.clone();
     options.screenshot_at = args.drawn.screenshot_at;

@@ -48,6 +48,10 @@ pub struct PlayOptions {
     pub touch_device: bool,
     /// Pixels a point, over the window's scale factor (`--pixels-per-point`).
     pub pixels_per_point: Option<f32>,
+    /// The HUD laid out this many points across and down, over the
+    /// project's `[project.ui]` (`--points-wide`, `--points-high`,
+    /// `?points_wide=`, `?points_high=`, #2113).
+    pub points: Option<flint_core::project::UiPoints>,
     /// Fail the run on any script error (`--strict-scripts`).
     pub strict_scripts: bool,
     /// Make procgen assets behind placeholders (`--procgen-defer`).
@@ -97,6 +101,7 @@ impl Default for PlayOptions {
             safe_area: None,
             touch_device: false,
             pixels_per_point: None,
+            points: None,
             strict_scripts: false,
             procgen_defer: false,
             save_dir: None,
@@ -133,6 +138,7 @@ impl PlayOptions {
         launch.safe_area = self.safe_area;
         launch.touch_device = self.touch_device;
         launch.pixels_per_point = self.pixels_per_point.filter(|p| *p > 0.0);
+        launch.points = self.points;
         launch.strict_scripts = self.strict_scripts;
         launch.save_dir = self.save_dir;
         launch.pass_knobs = self.pass_knobs;
@@ -280,6 +286,23 @@ impl PlayOptions {
                 Err(_) => said("seed", v, "a whole number, 0 or more".into()),
             }
         }
+        // The HUD's layout (#2113): a page that embeds the player at any
+        // size says the points it was laid out for, as `--points-wide` does
+        let side = |key: &str, said: &mut dyn FnMut(&str, &str, String)| {
+            let v = query.get(key)?;
+            match v.parse::<f32>().ok().filter(|n| n.is_finite() && *n > 0.0) {
+                Some(n) => Some(n),
+                None => {
+                    said(key, v, "a number of points, more than 0".into());
+                    None
+                }
+            }
+        };
+        let (wide, high) = (
+            side("points_wide", &mut said),
+            side("points_high", &mut said),
+        );
+        options.points = flint_core::project::UiPoints::new(wide, high);
         if let Some(v) = query.get("hold_at") {
             match secs(v) {
                 Some(s) => options.hold_at = Some(s),

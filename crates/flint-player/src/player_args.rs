@@ -211,6 +211,12 @@ pub struct PlayerArgs {
     #[arg(long, value_name = "SCALE")]
     pub pixels_per_point: Option<f32>,
 
+    /// `--points-wide N` and `--points-high N`: the HUD laid out N points
+    /// across (and down) whatever the window, over flint.toml's
+    /// `[project.ui]` (#2113)
+    #[command(flatten)]
+    pub points: crate::PointsArgs,
+
     /// Play timed key, gamepad and mouse input from a file (see
     /// `player_app/input_script.rs` for the format)
     #[arg(long, value_name = "FILE")]
@@ -513,6 +519,7 @@ impl PlayerArgs {
             motion_hold: self.motion_hold,
             touch_device: self.touch_device,
             pixels_per_point: self.pixels_per_point,
+            points: self.points.layout()?,
             strict_scripts: self.strict_scripts,
             procgen_defer: self.procgen_defer,
             save_dir: self.save_dir.clone(),

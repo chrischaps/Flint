@@ -15,6 +15,8 @@ pub mod logging;
 pub mod packages;
 // `--skip-pass` / `--repeat-pass` (#1317)
 pub mod pass_knob_args;
+// `--points-wide N --points-high N`: the HUD's layout for a run (#2113)
+pub mod points_args;
 pub mod present_args;
 // `--perf-report FILE` (#1093)
 pub mod perf_report_args;
@@ -98,6 +100,7 @@ pub use player_app::ProcGenMode;
 pub use player_app::StatsView;
 pub use player_app::{CaptureConfig, GameCore, LaunchOptions, PlayerApp, SceneSettings};
 pub use player_args::{launch, launch_bundle, PlayerArgs, PlayerCli, Prepared};
+pub use points_args::PointsArgs;
 pub use present_args::PresentArgs;
 #[cfg(not(target_arch = "wasm32"))]
 pub use provenance::git_state;

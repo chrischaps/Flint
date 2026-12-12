@@ -392,8 +392,18 @@ impl Stage {
                 first: index == 0,
             },
         )?;
-        // What scripts are told the capture draws at
-        let pixels_per_point = args.out.pixels_per_point.unwrap_or(1.0);
+        // What scripts are told the capture draws at: the flag, else for a
+        // capture that runs them (and so draws their HUD) the project's
+        // `[project.ui]` layout over the frame (#2113), as a window of its
+        // size lays it out; else a point a pixel
+        let pixels_per_point = args
+            .out
+            .pixels_per_point
+            .or_else(|| {
+                let ui = config.project.ui_points.filter(|_| scripted)?;
+                Some(ui.pixels_per_point(ctx.width as f32, ctx.height as f32))
+            })
+            .unwrap_or(1.0);
         game.set_pixels_per_point(pixels_per_point);
 
         // Scripts (#8), as the player starts them once its models are loaded.

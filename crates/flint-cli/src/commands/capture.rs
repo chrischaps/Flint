@@ -154,8 +154,13 @@ pub struct Settings {
     /// The width of the canvas point-sized things (ASCII cells, egui, the
     /// HUD) are laid out on: pixels per point is width / points_wide, and
     /// input scripts' pointer positions are in these points. Default: the
-    /// list's width, one pixel a point at full size.
+    /// scene's project's `[project.ui]` over each shot's size (#2113), as a
+    /// window of that size lays it out, else the list's width, one pixel a
+    /// point at full size.
     pub points_wide: Option<f64>,
+    /// The canvas's height in points (#2113): pixels per point is height /
+    /// points_high, or with points_wide the smaller of the two.
+    pub points_high: Option<f64>,
     pub out: Option<String>,
     pub look: Option<String>,
     pub seed: Option<u64>,
@@ -171,6 +176,7 @@ impl Default for Settings {
             width: default_width(),
             height: default_height(),
             points_wide: None,
+            points_high: None,
             out: None,
             look: None,
             seed: None,
@@ -263,6 +269,9 @@ impl ShotList {
         }
         if c.points_wide.is_some_and(|p| p <= 0.0) {
             bail!("[capture] points_wide must be above 0");
+        }
+        if c.points_high.is_some_and(|p| p <= 0.0) {
+            bail!("[capture] points_high must be above 0");
         }
         let mut ids = BTreeSet::new();
         for shot in &self.shot {
@@ -475,7 +484,12 @@ pub fn plan(
         }
         (None, None) => base.join("captures").join(list_name(list_path)),
     };
-    let list_points = c.points_wide.unwrap_or(c.width as f64);
+    // The list's layout, over its own canvas, keeps its points per pixel
+    // for every shot at full size
+    let list_layout = flint_core::project::UiPoints::new(
+        c.points_wide.map(|p| p as f32),
+        c.points_high.map(|p| p as f32),
+    );
 
     let mut plans = Vec::new();
     for shot in &list.shot {
@@ -500,13 +514,25 @@ pub fn plan(
         let height = over
             .height
             .unwrap_or_else(|| ((full_h as f64 * over.scale).round() as u32).max(1));
-        // A shot wider than the list keeps the list's points per pixel at
-        // full size; --scale shrinks pixels, never the canvas
-        let points_wide = list_points * full_w as f64 / c.width as f64;
         let fps = shot.fps.unwrap_or(c.fps);
         // Cleaned, so `../x.scene.toml` from a list in `shots/` is the
         // scene where it is, and the player finds its project (#1703)
         let scene = clean_path(&base.join(native(&shot.scene)));
+        // Pixels a point at full size: a shot wider than the list keeps
+        // the list's points per pixel; a list that says nothing takes the
+        // scene's project's layout over the shot, as its window would
+        // (#2113); else one pixel a point
+        let full_ppp = match list_layout {
+            Some(ui) => ui.pixels_per_point(c.width as f32, c.height as f32) as f64,
+            None => flint_core::project::Project::for_scene(&scene)
+                .ui_points
+                .map_or(1.0, |ui| {
+                    ui.pixels_per_point(full_w as f32, full_h as f32) as f64
+                }),
+        };
+        // --scale shrinks pixels, never the canvas
+        let pixels_per_point = full_ppp * width as f64 / full_w as f64;
+        let points_wide = width as f64 / pixels_per_point;
         for take in takes {
             if !over.takes.is_empty() && !over.takes.contains(&take.name) {
                 continue;
@@ -537,7 +563,7 @@ pub fn plan(
                 fps,
                 width,
                 height,
-                pixels_per_point: width as f64 / points_wide,
+                pixels_per_point,
                 points_wide,
                 seconds: take.seconds.unwrap_or(shot.seconds),
                 folder: out.join(&shot.id).join(&take.name),
@@ -1524,6 +1550,57 @@ seconds = 2
         assert!(words.windows(2).any(|w| w == ["-c:a", "aac"]));
         assert!(!words.contains(&"-an".to_string()));
         assert_eq!(words.last().unwrap(), "take.mp4");
+    }
+
+    /// A list that says no canvas takes the scene's project's layout over
+    /// each shot (#2113), so a take is laid out as a window of its size
+    /// plays it; `--scale` keeps the canvas, and the list's own
+    /// `points_high` fits the smaller side.
+    #[test]
+    fn a_list_without_a_canvas_lays_out_as_the_project_says() {
+        let game = std::env::temp_dir().join(format!("flint-capture-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&game);
+        std::fs::create_dir_all(game.join("scenes")).unwrap();
+        std::fs::write(
+            game.join("flint.toml"),
+            "[project]\nid = \"g\"\n\n[project.ui]\npoints_wide = 160\n",
+        )
+        .unwrap();
+        std::fs::write(
+            game.join("scenes/main.scene.toml"),
+            "[scene]\nname = \"m\"\n",
+        )
+        .unwrap();
+        let path = game.join("trailer.shots.toml");
+        let list = |capture: &str| {
+            ShotList::parse(&format!(
+                "[capture]\nwidth = 320\nheight = 180\n{capture}\n\
+                 [[shot]]\nid = \"a\"\nscene = \"scenes/main.scene.toml\"\nseconds = 1.0\n\
+                 [[shot]]\nid = \"wide\"\nscene = \"scenes/main.scene.toml\"\nseconds = 1.0\n\
+                 width = 640\nheight = 180\n"
+            ))
+            .unwrap()
+        };
+        let (_, plans) = plan(&list(""), &path, &over()).unwrap();
+        // 320 px over the project's 160 points; the wider shot's window is
+        // 160 points across too, as a window that wide would lay it out
+        assert_eq!(plans[0].pixels_per_point, 2.0);
+        assert_eq!(plans[1].pixels_per_point, 4.0);
+        let half = Overrides {
+            scale: 0.5,
+            ..Overrides::default()
+        };
+        let (_, plans) = plan(&list(""), &path, &half).unwrap();
+        assert_eq!(
+            (plans[0].pixels_per_point, plans[0].points_wide),
+            (1.0, 160.0)
+        );
+        // The list's own canvas wins over the project's, and both sides fit
+        // (320 px over 80 points is 4, 180 over 60 is 3: 3 fits)
+        let (_, plans) = plan(&list("points_wide = 80\npoints_high = 60"), &path, &over()).unwrap();
+        assert_eq!(plans[0].pixels_per_point, 3.0, "180 px over 60 points");
+
+        let _ = std::fs::remove_dir_all(&game);
     }
 
     /// A list shaped like the showcase film's (flint-examples'
