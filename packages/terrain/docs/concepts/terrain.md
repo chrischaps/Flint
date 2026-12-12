@@ -471,6 +471,12 @@ An inverted `line` is a route's way through: its shape is whole within `radius` 
 
 **`spacing` still holds.** A dart is kept with the chance `density × factor × cell area`, and a cell holds one dart, so past one dart a cell (`2 / spacing²` a square metre) a stand is no thicker. `flint check` says when an `add` asks for more than that, and when a `line` has no `points` (its shape is 0 everywhere, so a stand of it places nothing). A rule with no falloff places what it did before, tree for tree. A stand that needs its own count gets its own rule: the scene's load line counts each rule (`scatter: pines 221 in 8 ms`). The terrain editor lists each rule's falloffs under **Scatter** in its generate mode. A **+ Falloff** there adds a stand in the middle, and an edit is written to the recipe when it is saved.
 
+**Shape it where you can see it.** The terrain editor shows where each rule grows: tick **Show where each rule grows** in its Scatter section, or press G. Each tree a scene would plant is a dot in its rule's colour, with a legend of each rule's count. They are the same trees: the editor places them as a scene does, over the same bake at the same seed. Drag a stand's radius and its edge moves on the next frame. Drag a gap's radius and the band widens. There's no bake for it, since the rules don't change the bake. A dot the ground hides from the camera isn't drawn, so the far side of a ridge reads as the view does. `flint edit x.terrain.toml --show-scatter --render out.png` draws the same picture as a still and prints each rule's count (`scatter: pines 221 (placed in 6 ms)`). Without the flag a still has no dots.
+
+![The same slope in the terrain editor, from the scene's camera: an orange dot where each of the 221 pines stands, the stand and the route's gap through it plain, and a legend reading pines 221](../images/terrain-scatter-overlay.jpg)
+
+*The stand's recipe in `flint edit --show-scatter`, from the scene's camera: a dot under each tree of the picture above.*
+
 ### Trees past a distance
 
 A forest that reaches the horizon is tens of thousands of trees, and past a few hundred metres each is a few pixels. A rule's `impostor` draws its trees there as **impostors** (Flint#1892): a card that turns to the camera and shows the model as it was baked from that side, every tree of a model in one draw.
