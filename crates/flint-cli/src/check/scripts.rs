@@ -81,17 +81,44 @@ fn add_listing(api: &mut Api, path: &Path) -> anyhow::Result<()> {
 /// The scripts the entities of `scene` run, found as the player finds them
 /// (the project's one search from the scene's folder), and a
 /// `missing-asset` for each source that isn't there when `report_missing`.
+/// This loads the scene's world itself: a run whose scene pass loaded it
+/// hands what it found to [`of_scene_sources`] instead (#2000).
 pub(super) fn of_scene(
     scene: &Path,
     registry: &flint_schema::SchemaRegistry,
     report_missing: bool,
 ) -> (Vec<ScriptFile>, Vec<Diagnostic>) {
-    let project = Project::for_scene(scene);
+    let built = flint_scene::load_scene_diagnosed(scene, registry)
+        .ok()
+        .map(|(world, _, _)| in_world(&world));
+    let found = FromScene {
+        project: Project::for_scene(scene),
+        built,
+    };
+    of_scene_sources(scene, found, report_missing)
+}
+
+/// What the scene pass found that the scripts pass needs (#2000): the
+/// scene's project, and the sources of the world it built ([`in_world`]),
+/// `None` for a scene that didn't build.
+pub(super) struct FromScene {
+    pub project: Project,
+    pub built: Option<Sources>,
+}
+
+/// [`of_scene`] with what the scene pass found: a scene that didn't build
+/// has its file's entities, as written, for its sources.
+pub(super) fn of_scene_sources(
+    scene: &Path,
+    found: FromScene,
+    report_missing: bool,
+) -> (Vec<ScriptFile>, Vec<Diagnostic>) {
+    let FromScene { project, built } = found;
     let scene_dir = scene
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut sources = sources(scene, registry);
+    let mut sources = built.unwrap_or_else(|| as_written(scene));
     sources.sort();
     sources.dedup();
     let buses = buses(scene, &project);
@@ -166,30 +193,36 @@ pub(super) fn in_one(files: Vec<ScriptFile>) -> (Vec<ScriptFile>, Option<BusName
     (out, all.flatten())
 }
 
-/// Each `(entity, script.source)` of a scene: from the loaded world, so a
-/// prefab's scripts are there, else from the file as written.
-fn sources(scene: &Path, registry: &flint_schema::SchemaRegistry) -> Vec<(String, String)> {
-    let enabled_source = |data: &toml::Value| -> Option<String> {
-        let enabled = data
-            .get("enabled")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
-        let source = data.get("source")?.as_str()?;
-        (enabled && !source.is_empty()).then(|| source.to_string())
-    };
-    if let Ok((world, _, _)) = flint_scene::load_scene_diagnosed(scene, registry) {
-        let mut out = Vec::new();
-        for &id in world.entities_with_component(flint_core::components::SCRIPT) {
-            let data = world
-                .get_components(id)
-                .and_then(|c| c.get(flint_core::components::SCRIPT).cloned());
-            if let Some(source) = data.as_ref().and_then(enabled_source) {
-                let name = world.get_name(id).unwrap_or_default().to_string();
-                out.push((name, source));
-            }
+/// Each `(entity, script.source)` of a scene, an enabled one with a source.
+pub(super) type Sources = Vec<(String, String)>;
+
+/// A `script` table's source, when it is on and names one.
+fn enabled_source(data: &toml::Value) -> Option<String> {
+    let enabled = data
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let source = data.get("source")?.as_str()?;
+    (enabled && !source.is_empty()).then(|| source.to_string())
+}
+
+/// The sources of a loaded world, so a prefab's scripts are there.
+pub(super) fn in_world(world: &flint_ecs::FlintWorld) -> Sources {
+    let mut out = Vec::new();
+    for &id in world.entities_with_component(flint_core::components::SCRIPT) {
+        let data = world
+            .get_components(id)
+            .and_then(|c| c.get(flint_core::components::SCRIPT).cloned());
+        if let Some(source) = data.as_ref().and_then(enabled_source) {
+            let name = world.get_name(id).unwrap_or_default().to_string();
+            out.push((name, source));
         }
-        return out;
     }
+    out
+}
+
+/// The sources of a scene that doesn't build: its file's own entities.
+fn as_written(scene: &Path) -> Sources {
     let Ok(text) = vfs::read_to_string(scene) else {
         return Vec::new();
     };

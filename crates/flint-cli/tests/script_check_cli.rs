@@ -229,3 +229,63 @@ fn a_missing_source_names_the_paths_tried() {
         "{out}"
     );
 }
+
+/// #2000: `flint check` reads a scene's scripts from the world its scene
+/// pass built, where `flint script check` (no scene pass) loads it alone.
+/// Both find a prefab's script, and a scene that doesn't build still has
+/// its file's own.
+#[test]
+fn the_scene_pass_hands_the_scripts_pass_the_world_it_built() {
+    let dir = project("from_the_scene_pass", KEEPER);
+    for (path, text) in [
+        (
+            "scenes/bell.scene.toml",
+            "[scene]\nname = \"Bell\"\n\n\
+             [prefabs.tower]\ntemplate = \"tower\"\nprefix = \"north\"\n",
+        ),
+        (
+            "prefabs/tower.prefab.toml",
+            "[prefab]\nname = \"tower\"\n\n\
+             [entities.bell.script]\nsource = \"bell.rhai\"\n",
+        ),
+        // A parent that isn't there: the scene doesn't build
+        (
+            "scenes/lost.scene.toml",
+            "[scene]\nname = \"Lost\"\n\n\
+             [entities.buoy]\nparent = \"nowhere\"\n\n\
+             [entities.buoy.script]\nsource = \"buoy.rhai\"\n",
+        ),
+        (
+            "scripts/bell.rhai",
+            "fn on_update() {\n    set_postion(0, 0.0, 1.0, 0.0);\n}\n",
+        ),
+        (
+            "scripts/buoy.rhai",
+            "fn on_update() {\n    log_mesage(\"x\");\n}\n",
+        ),
+    ] {
+        let file = dir.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    for (scene, script, call) in [
+        ("scenes/bell.scene.toml", "scripts/bell.rhai", "set_postion"),
+        ("scenes/lost.scene.toml", "scripts/buoy.rhai", "log_mesage"),
+    ] {
+        for words in [
+            &["check", scene, "--json"][..],
+            &["script", "check", scene, "--json"],
+        ] {
+            let doc = json(&flint(&dir, words));
+            assert_eq!(doc["scripts"], serde_json::json!([script]), "{words:?}");
+            let unknown: Vec<&str> = doc["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|d| d["code"] == "unknown-function")
+                .map(|d| d["file"].as_str().unwrap())
+                .collect();
+            assert_eq!(unknown, [script], "{words:?}: `{call}` is named");
+        }
+    }
+}
