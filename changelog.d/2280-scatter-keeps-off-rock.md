@@ -1,4 +1,0 @@
-### A recipe's `[[scatter]]` keeps off its `[[rock]]`: a scatter rule's `rock_clearance` (#2280)
-**Package.** terrain
-**What changed.** No tree or boulder a `[[scatter]]` rule places stands in a `[[rock]]` piece, in the way between a wall's line and its face (a slot's floor, a shelf in front of a wall with an `offset`), or within the rule's new `rock_clearance` of either (metres, default 2, measured from the trunk's collider when it has one; 0 lets a tree stand against a face). A recipe with `[[rock]]` places fewer trees near it than before; one with none places the same trees, to the bit. In Rust, `scatter::place_beside_rock` places beside a terrain's `Rocks` (`MadeTerrain::rocks`), `Rocks::keeps` is the test, and `ScatterRule` has a new field, `rock_clearance`.
-**What to do.** Nothing. Set `rock_clearance` on a rule to bring its trees nearer the rock or keep them further off.
