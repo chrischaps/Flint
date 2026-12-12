@@ -274,7 +274,10 @@ impl SpecWatch {
             .resources
             .get::<SceneGround>()
             .cloned()
-            .unwrap_or(SceneGround { tiles: Vec::new() });
+            .unwrap_or(SceneGround {
+                tiles: Vec::new(),
+                stand_ins: Vec::new(),
+            });
         for ((entity, name), made) in now.into_iter().zip(made) {
             // What grows on it, again (#1825): the old placements despawned
             // (their bodies with them, below), the new ones spawned, whose

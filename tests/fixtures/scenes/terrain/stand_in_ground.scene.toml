@@ -1,0 +1,80 @@
+# The ground on a tile that is out (#2287): `stand_in_ground.terrain.toml`'s
+# four 512 m tiles, each in within 100 m of the camera and out past 125 m,
+# and a camera parked on the south-west tile, so the other three are out.
+# The script (`scripts/stand_in_ground.rhai`) does what a ski game's
+# restart did: it puts a crate 1 m over `terrain_height` at a point on the
+# north-east tile, with no hold, then holds the point in and lets it land.
+# Until #2287 that point read the south-west tile's corner, 300 m off.
+#
+#   flint playtest tests/fixtures/scenes/terrain/stand_in_ground.scene.toml
+
+[scene]
+name = "Stand-in Ground"
+version = "1.0"
+description = "A point on a streamed tile that is out reads its stand-in's ground (#2287)"
+
+[camera]
+position = [200.0, 260.0, 200.0]
+target = [400.0, 200.0, 400.0]
+fov = 60.0
+far = 3000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.slope_0_0]
+archetype = "terrain"
+[entities.slope_0_0.transform]
+position = [0, 0, 0]
+[entities.slope_0_0.terrain]
+spec = "stand_in_ground.terrain.toml"
+tile = [0, 0]
+load_radius = 100.0
+
+[entities.slope_1_0]
+archetype = "terrain"
+[entities.slope_1_0.transform]
+position = [0, 0, 0]
+[entities.slope_1_0.terrain]
+spec = "stand_in_ground.terrain.toml"
+tile = [1, 0]
+load_radius = 100.0
+
+[entities.slope_0_1]
+archetype = "terrain"
+[entities.slope_0_1.transform]
+position = [0, 0, 0]
+[entities.slope_0_1.terrain]
+spec = "stand_in_ground.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.slope_1_1]
+archetype = "terrain"
+[entities.slope_1_1.transform]
+position = [0, 0, 0]
+[entities.slope_1_1.terrain]
+spec = "stand_in_ground.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+# Over the south-west tile, above its highest ground
+[entities.crate]
+[entities.crate.transform]
+position = [240.0, 450.0, 240.0]
+[entities.crate.rigidbody]
+body_type = "dynamic"
+mass = 40.0
+angular_damping = 0.5
+[entities.crate.collider]
+shape = "box"
+size = [2.0, 2.0, 2.0]
+friction = 1.0
+
+[entities.keeper]
+[entities.keeper.script]
+source = "stand_in_ground.rhai"

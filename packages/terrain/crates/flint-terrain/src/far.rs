@@ -1286,7 +1286,13 @@ mod tests {
         assert_eq!(again.stitched, bound.stitched);
         assert!(bound.stitched > 0);
         assert_eq!(rim.footprint().min, [-80.0, -80.0]);
-        assert_eq!(Rim::of(&SceneGround { tiles: Vec::new() }), None);
+        assert_eq!(
+            Rim::of(&SceneGround {
+                tiles: Vec::new(),
+                stand_ins: Vec::new()
+            }),
+            None
+        );
     }
 
     #[test]

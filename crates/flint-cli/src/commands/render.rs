@@ -773,8 +773,8 @@ fn bind_capture_scene(
             focus: Some(focus),
         },
     );
-    if let Some(terrain) = &terrain {
-        let first = terrain.first();
+    // A streamed range whose every tile is out is stand-ins alone (#2287)
+    if let Some((terrain, first)) = terrain.as_ref().and_then(|t| Some((t, t.tiles.first()?))) {
         match terrain.tiles.len() {
             1 => say!(
                 "[terrain] Loaded terrain: {}x{} heightmap, {} chunks",

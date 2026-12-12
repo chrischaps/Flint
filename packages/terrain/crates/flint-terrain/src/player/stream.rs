@@ -490,6 +490,7 @@ impl Streamer {
             None => {
                 ctx.resources.insert(SceneGround {
                     tiles: vec![bake.ground.clone()],
+                    stand_ins: Vec::new(),
                 });
             }
         }
@@ -722,7 +723,8 @@ impl Streamer {
                 if let Some(gone) = ground.take(tile.entity) {
                     self.retire.send(Box::new(gone));
                 }
-                ground.tiles.is_empty()
+                // Its stand-in answers on (#2287), whatever else is in
+                ground.is_empty()
             }
             None => false,
         };
