@@ -442,7 +442,8 @@ pub struct Spawned {
 /// rule says `collider = false`), and each rule an entity
 /// `<terrain>__rocks_<rule>` drawing the runtime mesh of the same name,
 /// returned for the host to upload. Their names start as scatter's do, so
-/// a rebake's despawn takes them too.
+/// a rebake's despawn takes them too. A rule's mesh entity already
+/// standing is left as it is and not returned again.
 pub fn spawn(
     world: &mut flint_ecs::FlintWorld,
     terrain: flint_core::EntityId,
@@ -451,6 +452,22 @@ pub fn spawn(
     rocks: &Rocks,
     keep: &dyn Fn(V3) -> bool,
 ) -> Spawned {
+    spawn_parts(world, terrain, terrain_name, rules, rocks, keep, true).0
+}
+
+/// [`spawn`], and the pieces' entities in the rules' and pieces' order:
+/// what a streamed tile despawns when it goes (#2279). With `pieces` false
+/// only the meshes: a streamed tile the bind left out draws its rock from
+/// the load, and its pieces come with it, when the meshes already stand.
+pub fn spawn_parts(
+    world: &mut flint_ecs::FlintWorld,
+    terrain: flint_core::EntityId,
+    terrain_name: &str,
+    rules: &[RockRule],
+    rocks: &Rocks,
+    keep: &dyn Fn(V3) -> bool,
+    pieces: bool,
+) -> (Spawned, Vec<flint_core::EntityId>) {
     use flint_core::components as comp;
     let floats =
         |v: V3| toml::Value::Array(v.iter().map(|&c| toml::Value::Float(c as f64)).collect());
@@ -458,6 +475,7 @@ pub fn spawn(
         toml::Value::Table(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     };
     let mut spawned = Spawned::default();
+    let mut piece_ids = Vec::new();
     for (r, rule) in rules.iter().enumerate() {
         let mut corners = Vec::new();
         for piece in rocks.of_rule(r) {
@@ -466,6 +484,9 @@ pub fn spawn(
                 continue;
             }
             piece.triangles(rule, &mut corners);
+            if !pieces {
+                continue;
+            }
             let name = format!("{terrain_name}__rock_{}_{}", rule.name, piece.index);
             let Ok(id) = world.spawn(&name) else {
                 spawned.taken_names.push(name);
@@ -499,11 +520,19 @@ pub fn spawn(
                 );
             }
             spawned.pieces += 1;
+            piece_ids.push(id);
         }
         if corners.is_empty() {
             continue;
         }
         let name = format!("{terrain_name}__rocks_{}", rule.name);
+        let standing = world.get_id(&name).is_some_and(|id| {
+            world.get_parent(id) == Some(terrain)
+                && world.view(id, comp::MODEL).str("asset", "") == name
+        });
+        if standing {
+            continue;
+        }
         let Ok(id) = world.spawn(&name) else {
             spawned.taken_names.push(name);
             continue;
@@ -537,7 +566,61 @@ pub fn spawn(
         }
         spawned.meshes.push(mesh);
     }
-    spawned
+    (spawned, piece_ids)
+}
+
+/// Whether a piece whose centre is `c` (in the terrain's frame: a range's,
+/// for a tile) is `made`'s to spawn: every piece for a terrain drawn
+/// whole; for a tile, those on its `[start, end)`, the range's outer edges
+/// its own past them, so each piece is one tile's, wherever the tiles are
+/// made (the bind, a streamed tile's arrival).
+pub fn on_its_tile(made: &crate::source::MadeTerrain, c: V3) -> bool {
+    let Some(tile) = &made.tile else {
+        return true;
+    };
+    let tiles = made
+        .recipe
+        .as_ref()
+        .map_or(1, |r| r.source.spec.geometry.tiles())
+        .max(1);
+    let within = |v: f32, start: f32, size: f32| {
+        let k = (start / size).round() as u32;
+        (k == 0 || v >= start) && (k + 1 >= tiles || v < start + size)
+    };
+    within(c[0], tile.offset[0], made.config.width)
+        && within(c[2], tile.offset[1], made.config.depth)
+}
+
+/// What of a terrain's rock a child's name is, by `rules`: the part of
+/// the name after `<terrain>__`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RockPart {
+    /// `rock_<rule>_<n>`: a piece, its collider.
+    Piece,
+    /// `rocks_<rule>`: a rule's mesh.
+    Mesh,
+}
+
+/// Whether `suffix` (a terrain's child's name after `<terrain>__`) names
+/// one of `rules`' pieces or meshes, and which: `None` for anything else,
+/// a tree among them. Read by the rules' own names, so a scatter rule
+/// called `rocks` (`rocks_3_4`) is a tree, not rock; a streamed tile keeps
+/// its rock apart from its trees by it (#2279).
+pub fn part_of(rules: &[RockRule], suffix: &str) -> Option<RockPart> {
+    if let Some(rule) = suffix.strip_prefix("rocks_") {
+        if rules.iter().any(|r| r.name == rule) {
+            return Some(RockPart::Mesh);
+        }
+    }
+    let rest = suffix.strip_prefix("rock_")?;
+    rules
+        .iter()
+        .any(|r| {
+            rest.strip_prefix(r.name.as_str())
+                .and_then(|n| n.strip_prefix('_'))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .then_some(RockPart::Piece)
 }
 
 /// A square grid of heights a recipe's rock is set into: `samples` a side

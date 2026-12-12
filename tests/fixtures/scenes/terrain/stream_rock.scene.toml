@@ -1,0 +1,66 @@
+# Rock on a range that streams (#2279): `stream_rock.terrain.toml`'s four
+# 128 m tiles, each in within 50 m of the camera and out past 62.5 m, and
+# a red fin standing across the south-west one. The camera
+# (`scripts/stream_rock.rhai`) looks at the fin, flies to the far corner,
+# where the fin's tile is out, and comes back; it logs what of the rock
+# stands each time.
+#
+#   flint playtest tests/fixtures/scenes/terrain/stream_rock.scene.toml
+
+[scene]
+name = "Stream Rock"
+version = "1.0"
+description = "A streamed tile's rock goes and comes with it, and is drawn past the load radius (#2279)"
+
+[camera]
+position = [64.0, 30.0, 20.0]
+target = [64.0, 8.0, 64.0]
+fov = 60.0
+far = 2000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.rock_0_0]
+archetype = "terrain"
+[entities.rock_0_0.transform]
+position = [0, 0, 0]
+[entities.rock_0_0.terrain]
+spec = "stream_rock.terrain.toml"
+tile = [0, 0]
+load_radius = 50.0
+
+[entities.rock_1_0]
+archetype = "terrain"
+[entities.rock_1_0.transform]
+position = [0, 0, 0]
+[entities.rock_1_0.terrain]
+spec = "stream_rock.terrain.toml"
+tile = [1, 0]
+load_radius = 50.0
+
+[entities.rock_0_1]
+archetype = "terrain"
+[entities.rock_0_1.transform]
+position = [0, 0, 0]
+[entities.rock_0_1.terrain]
+spec = "stream_rock.terrain.toml"
+tile = [0, 1]
+load_radius = 50.0
+
+[entities.rock_1_1]
+archetype = "terrain"
+[entities.rock_1_1.transform]
+position = [0, 0, 0]
+[entities.rock_1_1.terrain]
+spec = "stream_rock.terrain.toml"
+tile = [1, 1]
+load_radius = 50.0
+
+[entities.flyer]
+[entities.flyer.script]
+source = "stream_rock.rhai"

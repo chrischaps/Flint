@@ -257,7 +257,7 @@ pub fn scatter(
 /// standing on its own area. With `draw` (a host with a renderer), each
 /// rule's mesh is uploaded under its entity's `model.asset`; without, the
 /// pieces still stand (a playtest's colliders). Nothing for a terrain with
-/// no rock; a terrain that streams says once that its rock isn't set in.
+/// no rock.
 pub fn rocks(
     world: &mut FlintWorld,
     entity: EntityId,
@@ -265,37 +265,31 @@ pub fn rocks(
     made: &MadeTerrain,
     draw: Option<(&mut SceneRenderer, &wgpu::Device)>,
 ) -> Option<crate::rock::Spawned> {
+    rock_parts(world, entity, name, made, draw, true).map(|(spawned, _)| spawned)
+}
+
+/// [`rocks`], and the pieces' entities ([`crate::rock::spawn_parts`]).
+/// With `pieces` false, the meshes alone: a streamed tile the bind leaves
+/// out draws its rock from the load, its colliders coming in with the tile
+/// (#2279).
+pub fn rock_parts(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    draw: Option<(&mut SceneRenderer, &wgpu::Device)>,
+    pieces: bool,
+) -> Option<(crate::rock::Spawned, Vec<EntityId>)> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
-    if spec.rock.is_empty() {
-        return None;
-    }
-    let Some(rocks) = &made.rocks else {
-        tracing::warn!(
-            "Terrain '{name}': its [[rock]] isn't set into a terrain that streams yet (#1988's follow-up); it stands on a terrain drawn whole, or a range's tiles that don't stream"
-        );
-        return None;
-    };
+    let rocks = made.rocks.as_ref().filter(|_| !spec.rock.is_empty())?;
     for issue in &rocks.issues {
         tracing::warn!("Terrain '{name}': {issue}");
     }
     flint_core::scope!("terrain::rock_spawn");
-    // A tile's share: the pieces whose centre stands on its [start, end),
-    // the range's outer edges its own past them, so each piece is one
-    // tile's
-    let keep = |c: [f32; 3]| -> bool {
-        let Some(tile) = &made.tile else {
-            return true;
-        };
-        let tiles = spec.geometry.tiles().max(1);
-        let within = |v: f32, start: f32, size: f32| {
-            let k = (start / size).round() as u32;
-            (k == 0 || v >= start) && (k + 1 >= tiles || v < start + size)
-        };
-        within(c[0], tile.offset[0], made.config.width)
-            && within(c[2], tile.offset[1], made.config.depth)
-    };
-    let spawned = crate::rock::spawn(world, entity, name, &spec.rock, rocks, &keep);
+    let keep = |c: [f32; 3]| crate::rock::on_its_tile(made, c);
+    let (spawned, piece_ids) =
+        crate::rock::spawn_parts(world, entity, name, &spec.rock, rocks, &keep, pieces);
     if let Some(first) = spawned.taken_names.first() {
         tracing::warn!(
             "Terrain '{name}': {} rock pieces left out, their names taken (the first: {first})",
@@ -316,7 +310,21 @@ pub fn rocks(
         spawned.meshes.len()
     );
     if let Some((renderer, device)) = draw {
-        for mesh in &spawned.meshes {
+        upload_rock_meshes(renderer, device, &spawned.meshes);
+    }
+    Some((spawned, piece_ids))
+}
+
+/// Each rule's rock mesh uploaded under its name (its entity's
+/// `model.asset`), flat-shaded and vertex-coloured; one already there of
+/// that name (a rebake's) is replaced.
+pub fn upload_rock_meshes(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    meshes: &[crate::rock::RockMesh],
+) {
+    {
+        for mesh in meshes {
             let vertices: Vec<flint_render::Vertex> = (0..mesh.positions.len())
                 .map(|i| flint_render::Vertex {
                     position: mesh.positions[i],
@@ -335,7 +343,6 @@ pub fn rocks(
             renderer.load_procedural_mesh(device, &mesh.name, &vertices, &mesh.indices, material);
         }
     }
-    Some(spawned)
 }
 
 /// The far trees of a terrain's scatter (#1892): each model a rule with an
@@ -844,6 +851,10 @@ fn streamed_out(
             }
         };
         put_stand_in(renderer, device, queue, world, *entity, &made);
+        // Its rock drawn from now, as its stand-in is (#2279): its meshes,
+        // which stay while it comes and goes; its pieces, which collide,
+        // come in with it
+        rock_parts(world, *entity, name, &made, Some((renderer, device)), false);
         let key = made.recipe.as_ref().map(|r| {
             let c = &made.config;
             (

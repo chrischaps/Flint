@@ -17,7 +17,9 @@
 const START_X = 42.0;
 const END_X = -48.0;     // short of the wall's west end
 const R = 0.5;           // the ball's radius
-const WALL = "cliffs__rock_wall_";
+// A wall piece's name: `<terrain>__rock_wall_<n>`, the terrain `cliffs`
+// or, on the streamed range cliffs_check.py plays too, a tile of it
+const WALL = "__rock_wall_";
 const DRIVE = -160.0;    // newtons west: the traverse's fall line
 const LEAN = 260.0;      // newtons into the wall
 
@@ -101,7 +103,7 @@ fn on_update() {
 
 fn on_collision(other) {
     let name = entity_name(other);
-    if name.starts_with(global::WALL) {
+    if name.starts_with("cliffs") && name.contains(global::WALL) {
         wall_touches += 1;
         if !met.contains(name) {
             met.push(name);

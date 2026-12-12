@@ -556,7 +556,9 @@ height = 6.0
 
 **Colliders.** Each piece is a static body whose collider is the hull of its own corners (`collider = { shape = "convex", points = [...] }`), so it stands in a playtest with no renderer as in the window; `collider = false` draws a rule's rock only. **Drawing** is one mesh a rule: the Cliffs' 91 pieces are 5 draws of 3,640 triangles in all.
 
-**Placed after the bake**, as scatter is: `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does. **Not yet on a terrain that streams**: it says so, and stands no rock.
+**Placed after the bake**, as scatter is: `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does.
+
+**On a range that streams** (Flint#2279) the rock is placed once over the whole range, from the range's bake, and kept beside it while the bake is in memory, so the four tiles of a 2 x 2 range place it once, not four times; each tile carves its own samples from that one placing as it is made on the worker, so a seam between tiles is the same height from either side. A tile's pieces, its colliders, come in with it and go with it, despawned the moment the tile is taken out; its rock's meshes are drawn from the scene's bind, in or out, as a tile's stand-in is, so a cliff on the far side of the valley stands there before you get near it. The Cliffs' recipe cut 2 x 2 places the same 91 pieces in the same places as drawn whole, its slot reads 6.999 to 7.001 m across its 28 places, the walls on two tiles, and the traverse passes along the wall across the tiles' border; a camera flying away from a tile's fin and back meets the same colliders, to the bit, every run. A tile's trees and its rock are told apart by the recipe's own rule names: a scatter rule called `rocks` is still trees.
 
 **`flint check`** names a rule with fewer than two points, a piece, depth or bank width not over 0, a negative offset (a fin's must be over 0) and two rules of one name.
 
@@ -1221,7 +1223,7 @@ This separation means `flint-terrain` can be used independently for tools, CLI c
 - **One grass field a scene** --- of several terrains, the first that asks for grass grows it, over its whole range when it is a range's tile; any other terrain asking for grass grows none, and is told so at the load
 - **No LOD morph** --- a chunk switches level at once, with no morph between; at 1 m texels it doesn't read ([Distance LOD](#distance-lod)), but a coarser terrain can pop
 - **No runtime deformation** --- terrain is static after loading, but for a rebake when its recipe is saved during play; [tracks](#tracks-in-the-snow) are drawn, not dug, so a body slides over a groove as over the snow round it
-- **No rock on a terrain that streams** --- a `[[rock]]` stands on a terrain drawn whole or a range's tiles that don't stream; a streamed one says so and stands none
+- **A streamed tile's rock pieces come in whole** --- every piece of a tile at once as it arrives, in the frame it commits; a tile with hundreds of pieces would want them spread over frames as its trees are
 - **CPU-side simulation** --- no GPU compute for terrain generation
 - **One metallic** --- each layer has its own roughness, but `metallic` is the whole terrain's
 

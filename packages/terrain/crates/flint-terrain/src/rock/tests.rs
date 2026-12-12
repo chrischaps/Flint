@@ -319,3 +319,242 @@ fn a_grid_carves_a_sample_as_the_point_it_stands_on() {
         assert!((a - b).abs() < 1e-5, "{a} against {b}");
     }
 }
+
+/// The Cliffs' recipe (`packages/terrain/examples/cliffs/`) made whole,
+/// and again as a 2 x 2 range whose tiles stream (#2279), in a world of
+/// its own in a fresh folder: the tiled recipe is the Cliffs' with
+/// `tiles = 2`. Returns the folder, the whole terrain's made, and each
+/// tile's.
+fn cliffs_whole_and_streamed() -> (
+    std::path::PathBuf,
+    crate::source::MadeTerrain,
+    Vec<crate::source::MadeTerrain>,
+) {
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "flint-terrain-cliffs-{}-{call}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../terrain/examples/cliffs/cliffs.terrain.toml");
+    // As LF whatever the checkout wrote
+    let text = flint_core::vfs::read_to_string(recipe)
+        .unwrap()
+        .replace("\r\n", "\n");
+    std::fs::write(dir.join("cliffs.terrain.toml"), &text).unwrap();
+    let tiled = text.replacen(
+        "chunk_resolution = 64\n",
+        "chunk_resolution = 64\ntiles = 2\n",
+        1,
+    );
+    assert!(tiled != text, "the recipe's [geometry] moved");
+    std::fs::write(dir.join("tiles.terrain.toml"), tiled).unwrap();
+    let project = flint_core::project::Project::for_scene(&dir.join("cliffs.scene.toml"));
+    let mut world = flint_ecs::FlintWorld::new();
+    let make = |world: &mut flint_ecs::FlintWorld, name: &str, terrain: &str| {
+        let id = world.spawn(name).unwrap();
+        world
+            .set_component(
+                id,
+                crate::components::TERRAIN,
+                toml::from_str(terrain).unwrap(),
+            )
+            .unwrap();
+        let view = world.view(id, crate::components::TERRAIN);
+        crate::source::make_terrain(&view, &project, &dir).unwrap()
+    };
+    let whole = make(&mut world, "whole", "spec = \"cliffs.terrain.toml\"");
+    let tiles = [[0, 0], [1, 0], [0, 1], [1, 1]]
+        .iter()
+        .map(|[c, r]| {
+            let terrain =
+                format!("spec = \"tiles.terrain.toml\"\ntile = [{c}, {r}]\nload_radius = 100.0");
+            make(&mut world, &format!("cliffs_{c}_{r}"), &terrain)
+        })
+        .collect();
+    (dir, whole, tiles)
+}
+
+/// Every piece a terrain spawns, by its name less the terrain's: its
+/// centre and its hull's points, as the world holds them.
+fn spawned_pieces(
+    made: &crate::source::MadeTerrain,
+    name: &str,
+    pieces: bool,
+) -> (Vec<(String, toml::Value, toml::Value)>, Spawned) {
+    let mut world = flint_ecs::FlintWorld::new();
+    let terrain = world.spawn(name).unwrap();
+    let spec = &made.recipe.as_ref().unwrap().source.spec;
+    let rocks = made.rocks.as_ref().expect("rock placed");
+    let (spawned, piece_ids) = spawn_parts(
+        &mut world,
+        terrain,
+        name,
+        &spec.rock,
+        rocks,
+        &|c| on_its_tile(made, c),
+        pieces,
+    );
+    let prefix = format!("{name}__");
+    let pieces = piece_ids
+        .iter()
+        .map(|&id| {
+            (
+                world
+                    .get_name(id)
+                    .unwrap()
+                    .strip_prefix(&prefix)
+                    .unwrap()
+                    .to_string(),
+                world.get_component(id, "transform").unwrap().clone(),
+                world.get_component(id, "collider").unwrap().clone(),
+            )
+        })
+        .collect();
+    (pieces, spawned)
+}
+
+/// #2279's first box: the Cliffs on a 2 x 2 range whose tiles stream place
+/// the same pieces, at the same places, as the recipe drawn whole. Each
+/// tile spawns its share (the slot down x = 0 straddles the border between
+/// two tiles, a wall on each), and together they are the whole's pieces,
+/// name, centre and hull to the bit, each on one tile; and the heights
+/// each tile carves are the whole's at the same samples.
+#[test]
+fn the_cliffs_on_a_streamed_range_are_the_cliffs_drawn_whole() {
+    let (dir, whole, tiles) = cliffs_whole_and_streamed();
+    let _ = std::fs::remove_dir_all(&dir);
+    let (mut want, all) = spawned_pieces(&whole, "t", true);
+    assert_eq!(all.pieces, 91, "the Cliffs' 91 pieces (its README)");
+    let mut got = Vec::new();
+    for (i, tile) in tiles.iter().enumerate() {
+        let (pieces, spawned) = spawned_pieces(tile, "t", true);
+        assert!(spawned.pieces > 0, "tile {i} stands no rock");
+        got.extend(pieces);
+    }
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(got.len(), want.len(), "a piece on two tiles, or on none");
+    assert!(got == want, "the tiles' pieces aren't the whole's");
+    // The slot's walls are on both sides of x = 0, the border: some on the
+    // west tiles, some on the east
+    let slot_tiles: std::collections::BTreeSet<usize> = tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            spawned_pieces(t, "t", true)
+                .0
+                .iter()
+                .any(|(n, ..)| n.starts_with("rock_slot_"))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(slot_tiles, [0, 1].into(), "the slot's two walls by tile");
+    // Each tile's heights are the whole's carved heights at its samples
+    let n = whole.heightmap.width as usize;
+    let side = tiles[0].heightmap.width as usize;
+    for (i, tile) in tiles.iter().enumerate() {
+        let (c, r) = (i % 2, i / 2);
+        let heights = tile.heightmap.heights();
+        let whole_heights = whole.heightmap.heights();
+        for row in 0..side {
+            for col in 0..side {
+                let at = (r * (side - 1) + row) * n + c * (side - 1) + col;
+                assert_eq!(
+                    heights[row * side + col].to_bits(),
+                    whole_heights[at].to_bits(),
+                    "tile {i}'s sample ({col}, {row})"
+                );
+            }
+        }
+    }
+}
+
+/// A tile left out at the bind (#2279) draws its rock from the load: its
+/// meshes alone, which are its share of the whole's triangles, with no
+/// piece to collide; and coming in, its pieces join the mesh standing
+/// there, which isn't made again.
+#[test]
+fn a_tile_left_out_draws_its_rock_and_its_pieces_come_in_with_it() {
+    let (dir, _, tiles) = cliffs_whole_and_streamed();
+    let _ = std::fs::remove_dir_all(&dir);
+    let tile = &tiles[0];
+    let spec = &tile.recipe.as_ref().unwrap().source.spec;
+    let rocks = tile.rocks.as_ref().unwrap();
+    let mut world = flint_ecs::FlintWorld::new();
+    let terrain = world.spawn("t").unwrap();
+    let keep = |c| on_its_tile(tile, c);
+    let (out, out_ids) = spawn_parts(&mut world, terrain, "t", &spec.rock, rocks, &keep, false);
+    assert_eq!((out.pieces, out_ids.len()), (0, 0));
+    assert!(!out.meshes.is_empty());
+    let (_, whole) = spawned_pieces(tile, "t", true);
+    let triangles = |s: &Spawned| -> usize { s.meshes.iter().map(|m| m.indices.len()).sum() };
+    assert_eq!(triangles(&out), triangles(&whole));
+    let colliders =
+        |world: &flint_ecs::FlintWorld| world.entities_with_components(&["collider"]).len();
+    assert_eq!(colliders(&world), 0);
+    let (came, came_ids) = spawn_parts(&mut world, terrain, "t", &spec.rock, rocks, &keep, true);
+    assert_eq!(came.pieces, whole.pieces);
+    assert!(
+        came.meshes.is_empty(),
+        "a mesh made again: {:?}",
+        came.taken_names
+    );
+    assert!(came.taken_names.is_empty(), "{:?}", came.taken_names);
+    assert_eq!(colliders(&world), whole.pieces);
+    // Gone, and back: the same names, places and hulls
+    let read = |ids: &[flint_core::EntityId], world: &flint_ecs::FlintWorld| {
+        ids.iter()
+            .map(|&id| {
+                (
+                    world.get_name(id).unwrap().to_string(),
+                    world.get_component(id, "transform").cloned(),
+                    world.get_component(id, "collider").cloned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = read(&came_ids, &world);
+    for id in &came_ids {
+        world.despawn(*id).unwrap();
+    }
+    assert_eq!(colliders(&world), 0);
+    let (back, back_ids) = spawn_parts(&mut world, terrain, "t", &spec.rock, rocks, &keep, true);
+    assert!(back.taken_names.is_empty(), "{:?}", back.taken_names);
+    assert!(read(&back_ids, &world) == before, "not the same rock back");
+}
+
+/// No tree is taken for a rock piece, or a rock piece for a tree (#2279):
+/// a terrain's children are told apart by its recipe's rule names, so a
+/// scatter rule called `rocks` or `rock` is trees.
+#[test]
+fn rock_and_trees_are_told_apart_by_their_rules_names() {
+    let rules = [
+        rule("wall", "points = [[0.1, 0.5], [0.9, 0.5]]"),
+        rule("slot_2", "points = [[0.5, 0.1], [0.5, 0.9]]"),
+    ];
+    for (name, part) in [
+        ("rock_wall_0", Some(RockPart::Piece)),
+        ("rock_wall_17", Some(RockPart::Piece)),
+        ("rock_slot_2_3", Some(RockPart::Piece)),
+        ("rocks_wall", Some(RockPart::Mesh)),
+        ("rocks_slot_2", Some(RockPart::Mesh)),
+        // A scatter rule named `rocks`, `rock` or `rock_wall`: trees
+        ("rocks_3_4", None),
+        ("rock_3_4", None),
+        ("rock_wall_3_4", None),
+        ("rocks_wallx", None),
+        ("rock_wall_", None),
+        ("pines_12_40", None),
+        ("rock_fin_0", None),
+    ] {
+        assert_eq!(part_of(&rules, name), part, "{name}");
+    }
+    assert_eq!(
+        part_of(&[], "rock_wall_0"),
+        None,
+        "a recipe with no rock has none"
+    );
+}
