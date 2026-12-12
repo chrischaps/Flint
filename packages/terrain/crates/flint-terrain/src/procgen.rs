@@ -586,6 +586,7 @@ mod tests {
             splat: Default::default(),
             grass: None,
             scatter: Vec::new(),
+            rock: Vec::new(),
         }
     }
 

@@ -285,6 +285,14 @@ impl SpecWatch {
             }
             let report =
                 crate::scene::scatter(ctx.world, *entity, name, &made, ctx.project, scene_dir);
+            // Its rock again (#1988), its meshes uploaded over the old
+            crate::scene::rocks(
+                ctx.world,
+                *entity,
+                name,
+                &made,
+                Some((&mut *renderer, device)),
+            );
             // Its far trees' cards again (#1892), from the renderer's scope;
             // another terrain's stay
             let scope = renderer.asset_scope();

@@ -50,7 +50,7 @@ pub struct TerrainGenerator;
 const MAX_RESOLUTION: u32 = 4097;
 
 /// The `[params]` keys a terrain spec has, besides `[meta]` and `[seed]`.
-const PARAM_TABLES: [&str; 7] = [
+const PARAM_TABLES: [&str; 8] = [
     "geometry",
     "height_layers",
     "splat_rules",
@@ -58,6 +58,7 @@ const PARAM_TABLES: [&str; 7] = [
     "textures",
     "grass",
     "scatter",
+    "rock",
 ];
 
 /// A `.terrain.toml`'s text as a `terrain_v1` spec: `[meta]` and `[seed]`
@@ -430,6 +431,11 @@ pub fn param_schema() -> Json {
                 "type": "array",
                 "description": "What grows on the terrain (#1825): each rule places a model over the ground where its height, slope and layer allow, no two closer than `spacing`, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every placement. Not read by the bake",
                 "items": scatter_rule()
+            },
+            "rock": {
+                "type": "array",
+                "description": "Rock set into the terrain (#1988): each rule stands convex pieces along a line (a ledge's wall, a slot's two, a fin), the ground lowered under them and banked against their feet, each a static hull to stand against, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every piece. Not read by the bake: `flint gen`'s heightmap is the land before rock",
+                "items": rock_rule()
             }
         },
         "additionalProperties": false
@@ -483,6 +489,34 @@ fn scatter_rule() -> Json {
                 "thin": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres the cards thin out: a tree is kept while its rank is under thin / distance, shrinking away as it goes, the rest widened (up to 1.5 times) to cover. 0: never" },
                 "tile": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Past this many metres from the camera to a tile's centre a square of ground's trees are one canopy laid over their crowns, so the far forest costs the same however many trees; the cards give way to it over a quarter of this again, a tile at a time. A far ring grows the rule's forest this way to the horizon. 0: never" }
             }))
+        }),
+    );
+    rule["required"] = json!(["name"]);
+    rule
+}
+
+/// One `[[rock]]` rule (#1988): closed, and its `name` required.
+fn rock_rule() -> Json {
+    let mut rule = table(
+        "rock rule",
+        "Pieces of rock along a line, facing it",
+        json!({
+            "name": { "type": "string", "description": "The rule's name: its seed, and its pieces' names (`<terrain>__rock_<name>_<n>`)" },
+            "points": { "type": "array", "items": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 }, "description": "The line, `[u, v]` map points in order (u along +X, v along +Z, 0 to 1): a `line` falloff's own. At least two" },
+            "side": { "type": "string", "enum": ["left", "right", "both", "fin"], "default": "left", "description": "Where the rock stands: left or right of the line going from its first point, both (a slot between two walls), or fin (a blade astride it, a face each side)" },
+            "offset": { "type": "number", "minimum": 0.0, "default": 0.0, "description": "Metres from the line to each face, never nearer round a bend: half a slot's width, half a fin's thickness" },
+            "height": { "type": "number", "minimum": 0.0, "default": 8.0, "description": "How high the face stands, in metres over the ground at its foot (`from = \"foot\"`, varied 0.8 to 1.15) or over the ground on the line (`from = \"line\"`: 0 is a lip flush with a shelf)" },
+            "from": { "type": "string", "enum": ["foot", "line"], "default": "foot", "description": "What `height` is measured from" },
+            "depth": { "type": "number", "exclusiveMinimum": 0.0, "default": 4.0, "description": "How far each piece reaches back from its face, in metres (a fin's is twice `offset`)" },
+            "piece": { "type": "number", "exclusiveMinimum": 0.0, "default": 5.0, "description": "Each piece's length along the line, in metres (evened out over the line)" },
+            "sink": { "type": "number", "minimum": 0.0, "default": 1.5, "description": "How far under the lowest ground beneath it a piece reaches" },
+            "bank": { "type": "number", "minimum": 0.0, "default": 0.3, "description": "How far up the face the snow banks against it, in metres. 0: none" },
+            "bank_width": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.5, "description": "How far out from the face the bank reaches, in metres" },
+            "straight": { "type": "number", "minimum": 0.0, "default": 2.0, "description": "How high the face stays one plane over its foot, in metres: the band a skier slides along meets no edge. Above it the face falls back, broken" },
+            "color": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 3, "maxItems": 3, "default": [0.42, 0.42, 0.45], "description": "The rock's colour, sRGB" },
+            "snow": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": "How white the faces that look up are with snow: 0 bare, 1 all" },
+            "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.85, "description": "The rock's roughness" },
+            "collider": { "type": "boolean", "default": true, "description": "A static collider on each piece, its hull. false: drawn only" }
         }),
     );
     rule["required"] = json!(["name"]);
@@ -655,6 +689,12 @@ height_min = 0.4
              falloff = [{ shape = \"line\", points = [[0.1, 0.5], [0.9, 0.5]], \
              radii = [0.02, 0.03], weights = [1.0, 0.5], invert = true }, \
              { shape = \"radial\", blend = \"add\", amplitude = 2.0 }]",
+        )
+        .unwrap()];
+        // Every rock key written (#1988)
+        full.rock = vec![toml::from_str(
+            "name = \"slot\"\npoints = [[0.2, 0.5], [0.8, 0.5]]\nside = \"both\"\n\
+             from = \"line\"\ncollider = false",
         )
         .unwrap()];
         let layer = || {

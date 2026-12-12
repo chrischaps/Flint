@@ -1,7 +1,7 @@
-# The public surface of `terrain` at its release 0.4.0 (ADR 0145 section 3, #2118).
+# The public surface of `terrain` at its release 0.5.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record terrain`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.4.0
+version	0.5.0
 archetype	terrain	{"components":["terrain","transform"]}
 command	terrain-edit
 component	terrain	{"open":false}
@@ -47,8 +47,15 @@ flag	terrain-edit --height
 flag	terrain-edit --no-grid
 flag	terrain-edit --seed
 flag	terrain-edit --width
+fn	terrain::terrain_clear_tracks/0	()
 fn	terrain::terrain_height/2	(num, num) -> num
+fn	terrain::terrain_hold/3	(num, num, num) -> int
 fn	terrain::terrain_live_fields/0	() -> array
 fn	terrain::terrain_normal/2	(num, num) -> map
+fn	terrain::terrain_ready_at/2	(num, num) -> bool
+fn	terrain::terrain_release/1	(int) -> bool
 fn	terrain::terrain_slope/2	(num, num) -> num
+fn	terrain::terrain_stamp/6	(num, num, num, num, num, num) -> bool
+fn	terrain::terrain_stamp_between/6	(num, num, num, num, num, num) -> bool
 fn	terrain::terrain_surface/2	(num, num) -> map
+fn	terrain::terrain_track/2	(num, num) -> map

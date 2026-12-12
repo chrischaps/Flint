@@ -31,6 +31,11 @@ pub struct TerrainSpec {
     /// terrain's children at its bind ([`crate::scatter`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scatter: Vec<ScatterRule>,
+    /// Rock set into the ground (#1988): cliffs, ledges, slots and fins a
+    /// heightfield can't draw, laid along lines of map points
+    /// ([`crate::rock`]). Placed after the bake, as scatter is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rock: Vec<crate::rock::RockRule>,
 }
 
 /// One `[[scatter]]` rule (#1825): a model (or a few, weighted) placed over
@@ -977,6 +982,25 @@ impl TerrainSpec {
             }
         }
         scatter_issues(&spec.scatter, &mut issues);
+        // Each rock rule's, by its place (#1988); a name twice shares names
+        for (i, rule) in spec.rock.iter().enumerate() {
+            let path = format!("rock[{i}]");
+            if spec.rock[..i].iter().any(|r| r.name == rule.name) {
+                issues.push(SpecIssue {
+                    path: format!("{path}.name"),
+                    message: format!(
+                        "another rock rule is named \"{}\"; their pieces would share names",
+                        rule.name
+                    ),
+                });
+            }
+            for message in crate::rock::rule_issues(rule) {
+                issues.push(SpecIssue {
+                    path: path.clone(),
+                    message,
+                });
+            }
+        }
         Ok((spec, issues))
     }
 
@@ -1012,6 +1036,7 @@ impl TerrainSpec {
             splat: SplatConfig::default(),
             grass: None,
             scatter: Vec::new(),
+            rock: Vec::new(),
         }
     }
 

@@ -431,6 +431,10 @@ pub struct MadeTerrain {
     pub recipe: Option<Recipe>,
     /// Its place in its range, when it is a tile of one (#1888).
     pub tile: Option<crate::tile::MadeTile>,
+    /// Its recipe's rock (#1988), set into `heightmap` already: every
+    /// piece of the range, for a tile (each tile spawns its own share).
+    /// `None` with no `[[rock]]`, and on a terrain that streams.
+    pub rocks: Option<Arc<crate::rock::Rocks>>,
 }
 
 impl MadeTerrain {
@@ -530,11 +534,21 @@ pub fn made_from(
         }
         let tiles = made.source.spec.geometry.tiles();
         let maps = &made.maps;
+        // The range's rock, placed over the whole range, so each tile
+        // carves its samples (its neighbours' ring too) as the next does
+        let grid = rock_grid(&config, maps.resolution);
+        let rocks = rocks_of(view, made, &grid, &|i| png_height(maps.heights[i]));
+        let height = |i: usize| {
+            let h = png_height(maps.heights[i]);
+            match &rocks {
+                Some(rocks) => grid.carve(rocks, i, h),
+                None => h,
+            }
+        };
         // Each sample quantized as the PNG would (`png_heights`), only the
         // tile's: a range's whole copy was the range's size a tile (#1889)
-        let (heightmap, splat, range) =
-            crate::tile::cut(maps, &|i| png_height(maps.heights[i]), tiles, tile)
-                .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
+        let (heightmap, splat, range) = crate::tile::cut(maps, &height, tiles, tile)
+            .map_err(|e| format!("tile [{}, {}]: {e}", tile[0], tile[1]))?;
         let offset = tile_place(&mut config, tiles, tile);
         return Ok(MadeTerrain {
             config,
@@ -542,6 +556,7 @@ pub fn made_from(
             splat: SplatMap::Cut(Arc::new(splat)),
             recipe,
             tile: Some(crate::tile::MadeTile { range, offset }),
+            rocks,
         });
     }
 
@@ -554,6 +569,19 @@ pub fn made_from(
     } else {
         return Err("missing heightmap path (name a `spec` or a `heightmap`)".into());
     };
+    // Its rock set in (#1988): placed over the heights it was drawn with,
+    // then the ground lowered under it and banked against it
+    let mut heightmap = heightmap;
+    let rocks = recipe.as_ref().and_then(|made| {
+        let grid = rock_grid(&config, heightmap.width);
+        let heights = heightmap.heights();
+        let rocks = rocks_of(view, made, &grid, &|i| heights[i])?;
+        let carved = (0..heights.len())
+            .map(|i| grid.carve(&rocks, i, heights[i]))
+            .collect();
+        heightmap = Heightmap::from_raw(carved, heightmap.width, heightmap.depth);
+        Some(rocks)
+    });
     let splat = if !config.splat_map_path.is_empty() {
         SplatMap::File(config.splat_map_path.clone())
     } else if let Some(recipe) = &recipe {
@@ -567,7 +595,38 @@ pub fn made_from(
         splat,
         recipe,
         tile: None,
+        rocks,
     })
+}
+
+/// The grid a terrain's rock is set into: its samples over its size (a
+/// range's, for a tile) at the height scale it is drawn with.
+fn rock_grid(config: &TerrainConfig, samples: u32) -> crate::rock::Grid {
+    crate::rock::Grid {
+        samples,
+        width: config.width,
+        depth: config.depth,
+        scale: config.height_scale,
+    }
+}
+
+/// A recipe's rock over `grid`, its heights `height(i)` before the rock:
+/// `None` with no rule, or on a terrain that streams, whose rock is still
+/// to come (the spawn says so, `scene::rocks`). A rule with an issue
+/// places nothing and is in [`crate::rock::Rocks::issues`] for the spawn
+/// to say.
+fn rocks_of(
+    view: &flint_ecs::ComponentView<'_>,
+    recipe: &Recipe,
+    grid: &crate::rock::Grid,
+    height: &dyn Fn(usize) -> f32,
+) -> Option<Arc<crate::rock::Rocks>> {
+    let spec = &recipe.source.spec;
+    if spec.rock.is_empty() || crate::stream::streams(view) {
+        return None;
+    }
+    flint_core::scope!("terrain::rock");
+    Some(Arc::new(grid.place(&spec.rock, recipe.seed, height)))
 }
 
 /// A tile's size and place in its range of `tiles` x `tiles` (#1888):
