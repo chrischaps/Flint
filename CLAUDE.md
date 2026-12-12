@@ -4,7 +4,7 @@ This file provides guidance to Claude Code when working with this repository. Ev
 
 ## Project Overview
 
-Flint is a CLI-first, AI-agent-optimized 3D game engine written in Rust. The primary interface is CLI and code; visual tools validate results rather than create them. Phases 1-5 complete (ECS, constraints, PBR rendering, scripting/physics/audio/animation, AI asset generation). Game projects live in their own repositories with the engine as a git subtree.
+Flint is a CLI-first, AI-agent-optimized 3D game engine written in Rust. The primary interface is CLI and code; visual tools validate results rather than create them.
 
 ## Build & Development Commands
 
@@ -51,7 +51,7 @@ flint-cli           CLI binary. Commands: init, entity, scene, query, schema, sc
   └── flint-ai-core   Paid AI calls: retries, prices, ledger
 flint-android       Android entry point (GameActivity)
 flint-player        Player: game loop, subsystems, egui HUD
-  ├── flint-music    Suites, buses, tempo maps, conductor (rhythm, its charts, lives in chrischaps/flint-rhythm, #2175)
+  ├── flint-music    Suites, buses, tempo maps, conductor (rhythm: chrischaps/flint-rhythm)
   ├── flint-debug-ui F3/F4 debug panels
   ├── flint-vehicle  Vehicles: raycast wheels, arcade assists
   ├── flint-first-person Walker, eye
@@ -90,7 +90,7 @@ flint-player        Player: game loop, subsystems, egui HUD
 
 ## Where the detail lives
 
-Feature notes go in the nearest scoped CLAUDE.md, not in this file. When a ticket says 'update CLAUDE.md', it means the scoped file for the code you changed; add to this root file only what every session needs.
+Feature notes go in the nearest scoped CLAUDE.md, not in this file. When a ticket says 'update CLAUDE.md', it means the scoped file for the code you changed.
 
 | Scoped file | Covers |
 |---|---|
@@ -122,7 +122,7 @@ A bullet below that names a feature in a line or two has its full text in one of
 - **Schemas in `schemas/`** -- directories layer (game over engine): `--schemas` flags (the whole list), else `[project] schemas` in `flint.toml`, else `schemas/` nearby (ADR 0114)
 - **Scripting via Rhai** -- `script` component with `.rhai` files in `scripts/`; `ScriptCommand` for deferred effects; `flint script api` lists every function
 - **All game UI is script-driven** -- no hardcoded HUD: scripts draw it, and a menu is a UI document (`.ui.toml` + `.style.toml`, `load_ui`)
-- **Game project pattern** -- the engine as a subtree at `engine/`; `schemas = ["engine/schemas", "schemas"]` under `[project]` in `flint.toml`; a game binary embeds `PlayerApp` with `PlayerExtension`s
+- **Game project pattern** -- the engine as a subtree at `engine/` (`schemas/CLAUDE.md`); a game binary embeds `PlayerApp` with `PlayerExtension`s
 - **Every runtime read goes through `flint_core::vfs`** (#97) -- never `std::fs` or `Path::exists` in a runtime crate (tests and the CLI may); `cargo clippy` denies it (`scripts/CLAUDE.md`)
 - **`FLINT_*` environment switches are one table** (#715, `flint_core::env`): read one only through its getter; a new switch is a row there
 - **The engine is packages** (ADR 0136): every crate, component, archetype, scene table, script module and command is in one `packages/<name>/package.toml`'s `[provides]`, which a test holds
@@ -145,9 +145,9 @@ A change a game can notice (a scene or schema key, a script function, a CLI flag
 
 ## Project Structure
 
-- `schemas/` -- engine schemas, `schemas/examples/` the examples' room-builder layer; `styles/` style guides, looks; `packages/` manifests
+- `schemas/` -- engine schemas; `styles/` style guides, looks; `packages/` manifests
 - `flint-examples/` -- the examples, their own repository (#984): clone it here (gitignored). `tests/fixtures/scenes/` -- frozen scenes the goldens load
-- `showcase_game/` -- the example game; `docs/design/` notes, `docs/adr/` ADRs; `docs/book/` the book's clone (flint-book, #1753)
+- `docs/design/` notes, `docs/adr/` ADRs; `docs/book/` the book's clone (flint-book, #1753)
 - **Every byte here is in every game** (ADR 0122): `scripts/size-check.py` caps the tree and its root (`scripts/CLAUDE.md`)
 
 <!-- claims:begin (from chrischaps/Dashboard skills/setup-claims; re-run its install.sh to update) -->
