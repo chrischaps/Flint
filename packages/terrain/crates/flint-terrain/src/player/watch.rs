@@ -291,7 +291,7 @@ impl SpecWatch {
                 *entity,
                 name,
                 &made,
-                Some((&mut *renderer, device)),
+                Some((&mut *renderer, device, queue)),
             );
             // Its far trees' cards again (#1892), from the renderer's scope;
             // another terrain's stay

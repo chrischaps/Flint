@@ -269,6 +269,7 @@ Each `[[params.control_points]]` entry:
 | `geometry` | table |  | The terrain's size and the maps' resolution |
 | `grass` | table |  | The grass package's grass on this terrain (see the book's Terrain page): each key is the terrain component's grass.<key>, which `flint schema terrain` lists. Not read by the bake; leave it out unless the terrain should grow grass |
 | `height_layers` | array of tables |  | The height recipe, run in order on a grid starting at 0: `noise` adds fractal noise, `flatten` pulls heights toward a level, `erosion` wears them, `falloff` says where the land is (an island, a coast) |
+| `rock` | array of tables |  | Rock set into the terrain (#1988): each rule stands convex pieces along a line (a ledge's wall, a slot's two, a fin), the ground lowered under them and banked against their feet, each a static hull to stand against, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every piece. Not read by the bake: `flint gen`'s heightmap is the land before rock |
 | `scatter` | array of tables |  | What grows on the terrain (#1825): each rule places a model over the ground where its height, slope and layer allow, no two closer than `spacing`, spawned as the terrain's children when the scene loads. The terrain's seed and the rule's name decide every placement. Not read by the bake |
 | `splat` | table |  | What the splat rules leave undecided |
 | `splat_rules` | array of tables |  | Paint the four surface layers: each texel takes every rule whose height and slope it fits, weighted toward the middle of the rule's band, and the weights are normalized. A texel no rule covers is `[splat] fallback`'s (layer 0 unless it says) |
@@ -282,7 +283,32 @@ The `[params.geometry]` table:
 | `depth` | number > 0 | `256.0` | Metres deep (z) |
 | `height_scale` | number ≥ 0 | `50.0` | Metres from height 0 to height 1; also how steep the splat rules' slopes are |
 | `resolution` | integer 2–4097 | `256` | Texels a side of both maps |
+| `tiles` | integer ≥ 2 |  | A range cut in tiles (#1888): the maps are baked whole, then cut tiles x tiles, each a terrain whose component names its place (`tile = [column, row]`); tiles share their edge's samples, so `resolution - 1` must divide by it. Unset: one terrain |
 | `width` | number > 0 | `256.0` | Metres across (x) |
+
+Each `[[params.rock]]` entry:
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `bank` | number ≥ 0 | `0.3` | How far up the face the snow banks against it, in metres. 0: none |
+| `bank_width` | number > 0 | `2.5` | How far out from the face the bank reaches, in metres |
+| `collider` | bool | `true` | A static collider on each piece, its hull. false: drawn only |
+| `color` | list of numbers | `[0.42, 0.42, 0.45]` | The rock's colour, sRGB: what its textured face averages to |
+| `depth` | number > 0 | `4.0` | How far each piece reaches back from its face, in metres (a fin's is twice `offset`) |
+| `dip` | number -45–45 | `0.0` | How steeply the beds tilt along the line, in degrees: rising from its first point to its last, falling if under 0 |
+| `from` | `foot` \| `line` | `"foot"` | What `height` is measured from |
+| `height` | number ≥ 0 | `8.0` | How high the face stands, in metres over the ground at its foot (`from = "foot"`, varied 0.8 to 1.15) or over the ground on the line (`from = "line"`: 0 is a lip flush with a shelf) |
+| `name` | string | required | The rule's name: its seed, and its pieces' names (`<terrain>__rock_<name>_<n>`) |
+| `offset` | number ≥ 0 | `0.0` | Metres from the line to each face, never nearer round a bend: half a slot's width, half a fin's thickness |
+| `overhang` | number 0–1 | `0.4` | The share of a band's runs of pieces with a roof jutting over the face, always a metre and a half above `straight`. A fin has none, nor a line's ends |
+| `piece` | number > 0 | `5.0` | Each piece's length along the line, in metres (evened out over the line) |
+| `points` | list of number lists |  | The line, `[u, v]` map points in order (u along +X, v along +Z, 0 to 1): a `line` falloff's own. At least two |
+| `roughness` | number 0–1 | `0.85` | The rock's roughness |
+| `side` | `left` \| `right` \| `both` \| `fin` | `"left"` | Where the rock stands: left or right of the line going from its first point, both (a slot between two walls), or fin (a blade astride it, a face each side) |
+| `sink` | number ≥ 0 | `1.5` | How far under the lowest ground beneath it a piece reaches |
+| `snow` | number 0–1 | `0.7` | How much snow its ledges hold: 0 bare, 1 every ledge white. It lies by how much a face looks up, toward the back of a ledge and high on a piece, in patches |
+| `straight` | number ≥ 0 | `2.0` | How high the face stays one plane over its foot, in metres: the band a skier slides along meets no edge. Above it the face falls back, broken |
+| `strata` | number > 0 | `1.0` | How thick the rock's beds are, a scale: 1 is beds 0.25 to 2.2 m thick. The beds lie at the same heights in every rule, so neighbouring pieces read as one face |
 
 Each `[[params.scatter]]` entry:
 
@@ -290,14 +316,16 @@ Each `[[params.scatter]]` entry:
 |---|---|---|---|
 | `collider` | `false` or table | `false` | A static collider on each placement: `{ radius, height }`, or `false` (the default) for none |
 | `density` | number > 0 | `0.01` | Placements a square metre where every test passes in full; a fading test thins it, and `spacing` caps it |
+| `falloff` | array of tables |  | Where the rule grows by design (#1989): falloffs run in order on a factor of `density` that starts at 1. sink and multiply multiply it by the shape (a stand fading out over its width; inverted, a gap through one: an inverted line is a route's way through, no trunk within its radius); add raises it by the shape times amplitude (a stand denser than the forest round it). Map coordinates run 0..1, u along +X and v along +Z; spacing still caps what fits |
 | `height_fade` | number 0–1 | `0.1` | The share of the height band each inner end fades over: 0.1 (a splat rule's) is a sharp treeline, 0.5 a forest that thins all the way up |
 | `height_max` | number 0–1 | `1.0` | Highest normalized height the rule places at |
 | `height_min` | number 0–1 | `0.0` | Lowest normalized height the rule places at |
+| `impostor` | table |  | Past a distance each placement draws as its impostor (#1892): a card baked from the model, all of a kind in one draw. Unset: a mesh at every distance |
 | `layer` | integer 0–3 |  | The splat layer the ground must be painted. Unset: any |
 | `layer_min` | number 0–1 | `0.5` | The least share of the texel `layer` must have |
 | `max` | integer ≥ 0 |  | At most this many placements; the rest are left out. A terrain places at most 100,000, with a warning past it |
-| `model` | string |  | The model each placement draws, as a `model.asset` (a model file, or a spec's name) |
-| `models` | list of strings |  | Several models, each a name or `{ asset, weight }`, picked by weight (with `model` at weight 1) |
+| `model` | string |  | The model each placement draws: a model written as a file (with its extension: `../models/pine.glb`) is looked for from the recipe's folder, as its layer textures are, then by the scene's search; a bare name (`pine`) is a `models/` file or a procgen spec's name, found by the scene's search |
+| `models` | list of strings |  | Several models, each a name or `{ asset, weight }` (each found as `model` is), picked by weight (with `model` at weight 1) |
 | `name` | string | required | The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`) |
 | `noise_amount` | number ≥ 0 | `0.0` | How much seeded noise breaks the density into clumps and glades |
 | `noise_scale` | number > 0 | `4.0` | Noise features across the terrain |
@@ -307,6 +335,33 @@ Each `[[params.scatter]]` entry:
 | `slope_min` | number ≥ 0 |  | Gentlest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no floor |
 | `spacing` | number > 0 | `2.0` | No two of the rule's placements closer than this, in metres |
 | `yaw` | number ≥ 0 | `360.0` | Turned about Y by up to this many degrees |
+
+Each `[[params.scatter.falloff]]` entry:
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `amplitude` | number | `1.0` | What add raises the shape by, in the heights' units so far; only add reads it |
+| `blend` | `sink` \| `multiply` \| `add` | `"sink"` | sink pulls the heights toward the lowest of them where the shape is 0, whatever the noise's sign; multiply scales them by the shape; add raises them by the shape times amplitude (a plateau) |
+| `center` | list of numbers | `[0.5, 0.5]` | [u, v]: the disc's middle (island, radial) or the line the gradient rises from |
+| `curve` | number ≥ 0 | `1.0` | The fade's exponent: above 1 shrinks the land toward where it is whole (steeper shores), below 1 widens it |
+| `direction` | list of numbers | `[0.0, -1.0]` | [u, v] the gradient rises toward; [0, -1] is toward -Z |
+| `invert` | bool | `false` | Keep the land outside the shape instead: a crater, a lake, a bay |
+| `points` | list of number lists |  | [[u, v], ...]: the line a line shape follows, in order; whole within radius of it, fading over width past that |
+| `radii` | list of numbers |  | Each point's own radius (line), eased between points; unset: radius at every point |
+| `radius` | number ≥ 0 | `0.25` | How far from center the land is kept whole (island, radial) |
+| `shape` | `island` \| `edge` \| `radial` \| `gradient` \| `line` | `"island"` | island: a disc that also fades out at the border, so the land never reaches the edge for any seed; edge: only the border fades; radial: a disc that may cross the border; gradient: land rises toward `direction`; line: a band along `points` (with a negative add, a gully or a couloir; with a positive one, a ridge) |
+| `weights` | list of numbers |  | Each point's share of the shape (line), eased between points, so a gully fades out where it opens; unset: 1 at every point |
+| `width` | number ≥ 0 | `0.2` | How far the shape fades out: past radius, in from the border (island, edge) or past the line (gradient) |
+
+The `[params.scatter.impostor]` table:
+
+| Key | Type | Default | What it does |
+|---|---|---|---|
+| `distance` | number > 0 | `250.0` | Metres from the camera to a tree where its card starts to take over from its mesh (times the draw-distance scale) |
+| `fade` | number ≥ 0 | `40.0` | Metres over which mesh and card trade pixels (a dither), so neither pops |
+| `mesh` | bool | `true` | false: only ever a card, with no entity, mesh or collider; such trees count toward their own limit of 1,000,000, not the 100,000 |
+| `thin` | number ≥ 0 | `0.0` | Past this many metres the cards thin out: a tree is kept while its rank is under thin / distance, shrinking away as it goes, the rest widened (up to 1.5 times) to cover. 0: never |
+| `tile` | number ≥ 0 | `0.0` | Past this many metres from the camera to a tile's centre a square of ground's trees are one canopy laid over their crowns, so the far forest costs the same however many trees; the cards give way to it over a quarter of this again, a tile at a time. A far ring grows the rule's forest this way to the horizon. 0: never |
 
 The `[params.splat]` table:
 

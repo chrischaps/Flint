@@ -138,19 +138,130 @@ fn a_slot_round_a_bend_is_never_narrower_than_written() {
         .map(|p| [p[0] as f32 * 200.0, p[1] as f32 * 200.0])
         .collect();
     let mut nearest = f32::INFINITY;
+    let mut roofs = 0;
     for piece in &rocks.pieces {
         for p in piece.points() {
             let d = line
                 .windows(2)
                 .map(|w| point_segment([p[0], p[2]], w[0], w[1]))
                 .fold(f32::INFINITY, f32::min);
-            nearest = nearest.min(d);
+            if piece.roof {
+                // A roof may jut into the slot, but only over a skier's
+                // head: the ground's 10 m, `straight`'s 2 and the clearance
+                assert!(
+                    d >= 3.5 - 0.25 * 3.5 - 1e-3,
+                    "a roof juts {d} m from the line"
+                );
+                assert!(
+                    p[1] >= 10.0 + 2.0 + ROOF_CLEAR - 1e-3,
+                    "a roof hangs at {} m",
+                    p[1]
+                );
+            } else {
+                nearest = nearest.min(d);
+            }
         }
+        roofs += usize::from(piece.roof);
     }
     assert!(
         (nearest - 3.5).abs() < 1e-3,
-        "the nearest rock is {nearest} m from the line"
+        "the nearest wall is {nearest} m from the line"
     );
+    assert!(roofs > 0, "no roof over the slot");
+}
+
+#[test]
+fn a_walls_pieces_vary_in_length_and_its_roofs_run_together() {
+    let height = flat();
+    let rules = [rule(
+        "wall",
+        "points = [[0.1, 0.5], [0.9, 0.5]]\nheight = 14\ndepth = 8\nstraight = 2.5\noverhang = 1",
+    )];
+    let rocks = place(&rules, &ground(&height), 4);
+    let walls: Vec<&Piece> = rocks.pieces.iter().filter(|p| !p.roof).collect();
+    let lengths: Vec<f32> = walls.iter().map(|p| p.half).collect();
+    let (short, long) = lengths
+        .iter()
+        .fold((f32::INFINITY, 0.0f32), |(s, l), &h| (s.min(h), l.max(h)));
+    assert!(long - short > 0.5, "pieces from {short} to {long} m half");
+    // Every piece inside the line's ends has its roof at `overhang = 1`, at
+    // one height along a run, never under the band and its clearance
+    let roofs: Vec<&Piece> = rocks.pieces.iter().filter(|p| p.roof).collect();
+    assert_eq!(roofs.len(), walls.len() - 2, "a roof a piece but the ends");
+    for roof in &roofs {
+        let low = roof
+            .points()
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            low >= 10.0 + 2.5 + ROOF_CLEAR - 1e-3,
+            "a roof's underside at {low}"
+        );
+        assert!(inside_any(&walls, roof.centre()) || roof.faces.len() >= 6);
+    }
+    // A roof juts past the face (the line, z = 100; the rock is at z < 100)
+    // over the band, and no wall does
+    assert!(roofs
+        .iter()
+        .all(|r| r.points().iter().any(|p| p[2] > 100.0 + 0.3)));
+    assert!(walls
+        .iter()
+        .all(|w| w.points().iter().all(|p| p[2] <= 100.0 + 1e-3)));
+}
+
+fn inside_any(pieces: &[&Piece], p: V3) -> bool {
+    pieces.iter().any(|piece| inside(piece, p, 0.0))
+}
+
+#[test]
+fn snow_lies_on_what_looks_up_and_the_rock_is_textured_by_its_beds() {
+    let height = flat();
+    let rules = [rule(
+        "wall",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\nheight = 12\nsnow = 1",
+    )];
+    let rocks = place(&rules, &ground(&height), 9);
+    let (mut rock, mut snow) = (RockPart::default(), RockPart::default());
+    for piece in rocks.of_rule(0) {
+        piece.mesh(&rules[0], &mut rock, &mut snow);
+    }
+    assert!(rock.triangles() > 0 && snow.triangles() > 0);
+    assert_eq!(rock.positions.len() % 3, 0);
+    // Snow only on faces that look up, opaque, some of it deep (whitest)
+    assert!(snow.normals.iter().all(|n| n[1] > 0.4));
+    assert!(snow.colors.iter().all(|c| c[3] == 1.0));
+    assert!(snow.colors.iter().any(|c| c[2] > 0.99));
+    // Less of it than of the faces it lies on: it lies in patches
+    let area = |part: &RockPart, up: bool| -> f32 {
+        (0..part.triangles())
+            .filter(|&t| !up || part.normals[3 * t][1] > 0.4)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| part.positions[3 * t + k]);
+                0.5 * dot(cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(c, a))).sqrt()
+            })
+            .sum()
+    };
+    let (lying, under) = (area(&snow, false), area(&rock, true));
+    assert!(
+        lying > 0.1 * under && lying < 0.98 * under,
+        "{lying} m² of snow on {under}"
+    );
+    // A face that stands is unrolled with v down its height, so a bed is
+    // one height: two corners at one height on one face share their v
+    for tri in 0..rock.triangles() {
+        let n = rock.normals[3 * tri];
+        if n[1].abs() > 0.75 {
+            continue;
+        }
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let (pa, pb) = (rock.positions[3 * tri + a], rock.positions[3 * tri + b]);
+            if (pa[1] - pb[1]).abs() < 1e-4 {
+                let (va, vb) = (rock.uvs[3 * tri + a][1], rock.uvs[3 * tri + b][1]);
+                assert!((va - vb).abs() < 1e-3, "v {va} against {vb} at one height");
+            }
+        }
+    }
 }
 
 #[test]

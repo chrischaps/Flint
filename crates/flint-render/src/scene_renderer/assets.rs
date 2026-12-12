@@ -335,6 +335,46 @@ impl SceneRenderer {
         }
     }
 
+    /// [`load_texture_rgba`](Self::load_texture_rgba) with its whole mip
+    /// chain (box-filtered, colour in linear light), for a texture made on
+    /// the CPU that is seen far off and at grazing angles: terrain rock's
+    /// (#2281). Returns whether it was uploaded now (`false`: cached
+    /// already, kept as it is, or no texture cache).
+    #[allow(clippy::too_many_arguments)]
+    pub fn load_texture_rgba_mipmapped(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        name: &str,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        is_normal_map: bool,
+    ) -> bool {
+        let Some(cache) = &mut self.texture_cache else {
+            return false;
+        };
+        if cache.contains(name) {
+            return false;
+        }
+        let texture = flint_import::ImportedTexture {
+            name: name.to_string(),
+            width,
+            height,
+            format: "rgba8".to_string(),
+            data,
+        };
+        cache.upload(device, queue, name, &texture, is_normal_map);
+        true
+    }
+
+    /// Whether the texture `name` is loaded.
+    pub fn has_texture(&self, name: &str) -> bool {
+        self.texture_cache
+            .as_ref()
+            .is_some_and(|cache| cache.contains(name))
+    }
+
     /// Create or replace the named mesh from raw vertex/index data.
     ///
     /// Any entity whose `model.asset` is `name` draws it from the next

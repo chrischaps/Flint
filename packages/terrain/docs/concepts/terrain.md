@@ -528,7 +528,10 @@ piece = 6.0                      # each piece's length along the line
 straight = 2.5                   # the face is one plane to here, over its foot
 bank = 0.4                       # snow banked this high against its foot...
 bank_width = 3.0                 # ...easing out over this much
-color = [0.50, 0.48, 0.47]       # sRGB
+color = [0.50, 0.48, 0.47]       # sRGB: what the textured face averages to
+strata = 1.0                     # the beds' thickness, a scale
+dip = 0.0                        # their tilt along the line, degrees
+overhang = 0.4                   # the share of runs with a roof over the face
 
 # A lip flush with the bench's edge, its far side the cliff below
 [[rock]]
@@ -550,15 +553,21 @@ height = 6.0
 
 **Which side.** A rule's rock stands on the left of its line, going from its first point to its last, facing the line; `side = "right"` the other side, `"both"` a slot between two walls, and `"fin"` a blade astride the line with a face each side, `2 * offset` thick. `offset` is how far each face stands from the line, so a slot's walls are `2 * offset` apart: the Cliffs' slot measures 6.999 to 7.001 m between its colliders at every place its gauge casts across it.
 
-**The pieces.** A line is cut into pieces of about `piece` metres, a segment at a time, each a block cut by a few planes: its top sloped, its edges chamfered, its face falling back and breaking above `straight`, two fractures across its upper corners. So the faces are flat and crisp from a skier's height and from 500 m, and no two pieces are alike; the tops of a band undulate together along it, so it reads as one rock. A piece reaches `sink` metres under the lowest ground beneath it, and its colour is the rule's, varied a little a piece, with snow on the faces that look up (`snow`, 0 bare to 1 white). Every piece is the same every load: its draws come from the terrain's seed, the rule's name and its place along the line.
+**The pieces.** A line is cut into pieces a segment at a time, their lengths varied about `piece` metres, each a block cut by a few planes: its top sloped, its edges chamfered, its face falling back and breaking above `straight`, three or four fractures across its upper corners. So the faces are flat and crisp from a skier's height and from 500 m, and no two pieces are alike; the tops of a band undulate together along it, so it reads as one rock. A piece reaches `sink` metres under the lowest ground beneath it. Every piece is the same every load: its draws come from the terrain's seed, the rule's name and its place along the line.
+
+**Roofs.** Over runs of a band's pieces (`overhang`, the share of runs, default 0.4) a roof juts out over the face: a slab of its own, a convex solid with its own collider, its underside at least 1.5 m above `straight`, so what is below it reads as rock weathered back under a harder bed. A fin has none, nor a line's end pieces, nor a `from = "line"` rule; a slot's roofs jut at most a quarter of `offset`.
+
+**The rock's face.** Each face is textured with bedded stone (Flint#2281): beds 0.25 to 2.2 m thick, their partings, joints, stains, streaks and lichen, and a normal map of the same, laid flat on the face itself, so a face at any angle shows the stone unstretched. A face that stands is unrolled along its level line, so a bed is one height all along a band, and the beds lie at the same heights in every rule: a slot's two walls, a wall and its lip, show one set of strata. `strata` scales the beds (2 twice as thick), `dip` tilts them along the line in degrees. `color` is what the face averages to, varied a little a piece.
+
+**Snow on its ledges.** Where a face looks up, snow lies on it (`snow`, 0 bare to 1 every ledge white): more the more the face looks up, toward the back of a ledge and high on a piece, in patches. It is a skin of its own a few centimetres proud of the rock, its edge ragged where the share runs out, so from 500 m a band reads as dark rock lined with white.
 
 **A face to slide along.** Below `straight` a face is one plane from piece to piece, and where the line turns into the rock the pieces either side are trimmed to each other's face: a crease, never a step. The ground meets it level: under a piece the terrain is lowered beneath the rock's top, so it never pokes through, and in front of a face it banks up against its foot (`bank`, `bank_width`), the bank running on into the rock for a cell and a half so the snow neither drops nor rises at the face. The Cliffs' playtest drives a ball along the wall's foot at 14 m/s, pressed into it, and it is never more than 1.6 cm off the snow.
 
-**Colliders.** Each piece is a static body whose collider is the hull of its own corners (`collider = { shape = "convex", points = [...] }`), so it stands in a playtest with no renderer as in the window; `collider = false` draws a rule's rock only. **Drawing** is one mesh a rule: the Cliffs' 91 pieces are 5 draws of 3,640 triangles in all.
+**Colliders.** Each piece is a static body whose collider is the hull of its own corners (`collider = { shape = "convex", points = [...] }`), so it stands in a playtest with no renderer as in the window; `collider = false` draws a rule's rock only. **Drawing** is one mesh a rule, the rock and its snow two parts of it: the Cliffs' 99 pieces are 5 meshes of 17,672 triangles (4,140 of rock, the rest snow), and cost its scene pass 0.02 ms at 1080p on a laptop RTX.
 
 **Placed after the bake**, as scatter is: `flint gen`'s heightmap is the land before rock, and a rule changes no bake key. Pieces are named `<terrain>__rock_<rule>_<n>` and a rule's mesh `<terrain>__rocks_<rule>`, children of the terrain; a saved recipe places them again. On a range of tiles each tile spawns the pieces standing on it, and carves its own samples and its neighbours' ring as the next does. **Not yet on a terrain that streams**: it says so, and stands no rock.
 
-**`flint check`** names a rule with fewer than two points, a piece, depth or bank width not over 0, a negative offset (a fin's must be over 0) and two rules of one name.
+**`flint check`** names a rule with fewer than two points, a piece, depth, bank width or `strata` not over 0, a negative offset (a fin's must be over 0), an `overhang` outside 0 to 1, a `dip` past 45 degrees and two rules of one name.
 
 ## Texture Tiling
 

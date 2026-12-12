@@ -73,14 +73,32 @@ pub struct RockRule {
     /// band a skier slides along. Above it the face falls back, broken.
     #[serde(default = "default_straight")]
     pub straight: f32,
-    /// The rock's colour, sRGB.
+    /// The rock's colour, sRGB: what its face averages to (#2281).
     #[serde(default = "default_color")]
     pub color: [f32; 3],
-    /// How white the faces that look up are with snow: 0 bare, 1 all.
+    /// How much snow its ledges hold: 0 bare, 1 every ledge white. The
+    /// snow lies by how much a face looks up, more toward the back of a
+    /// ledge than at its lip and more high on a piece, in patches.
     #[serde(default = "default_snow")]
     pub snow: f32,
     #[serde(default = "default_rock_roughness")]
     pub roughness: f32,
+    /// How thick the rock's beds are (#2281), a scale of the drawn
+    /// texture's: 1 is beds 0.25 to 2.2 m thick, 2 twice that. The beds
+    /// lie at the same heights in every rule, so a slot's two walls and a
+    /// wall and its lip show the same strata.
+    #[serde(default = "default_strata")]
+    pub strata: f32,
+    /// How steeply the beds tilt along the line, in degrees: rising going
+    /// from its first point to its last, falling if under 0.
+    #[serde(default)]
+    pub dip: f32,
+    /// The share of a band's runs of pieces with a roof jutting out over
+    /// the face, 0 to 1 (#2281): always above `straight` (and a metre and
+    /// a half more), so the band a skier slides along is one plane still.
+    /// A fin has none, nor a line's ends, nor a band with no room for one.
+    #[serde(default = "default_overhang")]
+    pub overhang: f32,
     /// A static collider on each piece: its hull. `false`: drawn only.
     #[serde(default = "default_true")]
     pub collider: bool,
@@ -147,6 +165,12 @@ fn default_rock_roughness() -> f32 {
 fn default_true() -> bool {
     true
 }
+fn default_strata() -> f32 {
+    1.0
+}
+fn default_overhang() -> f32 {
+    0.4
+}
 
 /// What's wrong with a rule, said before it is placed: an empty list is a
 /// rule that places.
@@ -166,6 +190,7 @@ pub fn rule_issues(rule: &RockRule) -> Vec<String> {
         ("piece", rule.piece),
         ("depth", rule.depth),
         ("bank_width", rule.bank_width),
+        ("strata", rule.strata),
     ] {
         if value.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
             issues.push(format!(
@@ -184,6 +209,18 @@ pub fn rule_issues(rule: &RockRule) -> Vec<String> {
             } else {
                 "under 0"
             }
+        ));
+    }
+    if !(0.0..=1.0).contains(&rule.overhang) {
+        issues.push(format!(
+            "rock '{}': `overhang` {} is a share, 0 to 1",
+            rule.name, rule.overhang
+        ));
+    }
+    if rule.dip.is_nan() || rule.dip.abs() > 45.0 {
+        issues.push(format!(
+            "rock '{}': `dip` {} is past 45 degrees either way",
+            rule.name, rule.dip
         ));
     }
     issues
@@ -237,9 +274,55 @@ pub struct Piece {
     bank_width: f32,
     /// A shade of its rule's colour, its own (linear).
     tint: V3,
+    /// How far along its rule's line its middle is, metres: what the beds'
+    /// dip is measured along.
+    arc: f32,
+    /// Its nominal top, metres: how high on the piece a ledge is.
+    top: f32,
+    /// A roof jutting over the face (#2281): it stands on the piece below
+    /// it, so the ground isn't carved for it.
+    roof: bool,
 }
 
+/// A run of triangles to draw, three corners each, flat: positions,
+/// normals, colours (linear RGB, and alpha) and texture coordinates in
+/// metres of the texture's ([`RockMesh`] says which).
+#[derive(Debug, Clone, Default)]
+pub struct RockPart {
+    pub positions: Vec<V3>,
+    pub normals: Vec<V3>,
+    pub colors: Vec<[f32; 4]>,
+    pub uvs: Vec<[f32; 2]>,
+}
+
+impl RockPart {
+    fn push(&mut self, p: V3, n: V3, c: [f32; 4], uv: [f32; 2]) {
+        self.positions.push(p);
+        self.normals.push(n);
+        self.colors.push(c);
+        self.uvs.push(uv);
+    }
+
+    /// Its triangles.
+    pub fn triangles(&self) -> usize {
+        self.positions.len() / 3
+    }
+}
+
+/// How far the snow lies proud of the rock it covers, metres.
+const SNOW_LIFT: f32 = 0.03;
+/// The snow's cells, metres a side: where its share is read again.
+const SNOW_CELL: f32 = 0.75;
+/// The share of snow its edge lies at.
+const SNOW_EDGE: f32 = 0.5;
+
 impl Piece {
+    /// Whether it is a roof over a face (#2281), standing on the pieces
+    /// below it, not on the ground.
+    pub fn is_roof(&self) -> bool {
+        self.roof
+    }
+
     /// Its corners, each once: the hull a collider is made of.
     pub fn points(&self) -> Vec<V3> {
         let mut points: Vec<V3> = Vec::new();
@@ -261,25 +344,106 @@ impl Piece {
         scale(sum, 1.0 / n)
     }
 
-    /// Its triangles as `(position, normal, colour)` corners, three a
-    /// triangle, each face flat: what its rule's mesh draws.
-    pub fn triangles(&self, rule: &RockRule, out: &mut Vec<(V3, V3, V3)>) {
-        let snow = srgb_to_linear([0.93, 0.95, 0.98]);
+    /// Its faces as its rule's mesh draws them (#2281): each into `rock`,
+    /// flat, its colour the piece's shade and its texture laid by the face
+    /// itself ([`Piece::face_uv`]); and where a face looks up, the snow on
+    /// it into `snow`, a skin lying [`SNOW_LIFT`] proud of it. The face is
+    /// cut in [`SNOW_CELL`] squares of the world's plan, its share of snow
+    /// ([`Piece::snow_at`]) read at each corner, and each triangle kept
+    /// where that share, straight across it, is past [`SNOW_EDGE`]: so the
+    /// snow's edge is ragged, and the mesh draws it opaque, with no texture
+    /// to cut it.
+    pub fn mesh(&self, rule: &RockRule, rock: &mut RockPart, snow: &mut RockPart) {
         for face in &self.faces {
             let n = newell(face);
-            // Up-facing faces whiten with snow; undersides sit in shade
-            let up = smoothstep(0.35, 0.8, n[1]) * rule.snow.clamp(0.0, 1.0);
+            // Undersides sit in shade; each face a grain of its own
             let shade = if n[1] < -0.2 { 0.75 } else { 1.0 };
-            let hash = face_hash(face);
-            let grain = 0.9 + 0.2 * hash;
-            let rock = scale(self.tint, grain * shade);
-            let colour = lerp3(rock, snow, up);
+            let c = scale(self.tint, (0.95 + 0.1 * face_hash(face)) * shade);
+            let colour = [c[0], c[1], c[2], 1.0];
             for i in 1..face.len() - 1 {
                 for p in [face[0], face[i], face[i + 1]] {
-                    out.push((p, n, colour));
+                    rock.push(p, n, colour, self.face_uv(rule, n, p));
+                }
+            }
+            if n[1] <= 0.3 || rule.snow <= 0.0 {
+                continue;
+            }
+            let (low, high) = face
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), p| {
+                    (l.min(p[1]), h.max(p[1]))
+                });
+            for cell in snow_cells(face) {
+                let shares: Vec<f32> = cell
+                    .iter()
+                    .map(|&p| self.snow_at(rule, p, n, low, high))
+                    .collect();
+                if shares.iter().all(|&s| s < SNOW_EDGE) {
+                    continue;
+                }
+                // Each triangle of the cell where its share, read straight
+                // across it, is past the edge: a ragged line a cell at a time
+                for i in 1..cell.len() - 1 {
+                    let tri = [
+                        (cell[0], shares[0]),
+                        (cell[i], shares[i]),
+                        (cell[i + 1], shares[i + 1]),
+                    ];
+                    let lying = over_edge(&tri);
+                    for k in 1..lying.len().saturating_sub(1) {
+                        for (p, s) in [lying[0], lying[k], lying[k + 1]] {
+                            // Deeper snow whiter; at its edge a little blue
+                            let deep = ((s - SNOW_EDGE) / 0.3).clamp(0.0, 1.0);
+                            let white = 0.82 + 0.18 * deep;
+                            snow.push(
+                                add(p, scale(n, SNOW_LIFT)),
+                                n,
+                                [0.9 * white, 0.93 * white, white, 1.0],
+                                [p[0], p[2]],
+                            );
+                        }
+                    }
                 }
             }
         }
+    }
+
+    /// Where on the rock's texture `p`, on a face with normal `n`, lies, in
+    /// metres of the texture at `strata = 1`: a face's own triplanar pick
+    /// (it is flat, so it needs no blend). A face that looks up or down
+    /// takes the plan; any other is unrolled along its level line, `v` down
+    /// its height, so a bed is one height all along a wall and in every
+    /// rule, tilted by `dip` along the line.
+    fn face_uv(&self, rule: &RockRule, n: V3, p: V3) -> [f32; 2] {
+        let strata = rule.strata.max(1e-3);
+        if n[1].abs() > 0.75 {
+            return [p[0] / strata, p[2] / strata];
+        }
+        let level = normalize([n[2], 0.0, -n[0]]);
+        let along = self.arc
+            + (p[0] - self.origin[0]) * self.along[0]
+            + (p[2] - self.origin[1]) * self.along[1];
+        let rise = rule.dip.to_radians().tan() * along;
+        [dot(p, level) / strata, -(p[1] - rise) / strata]
+    }
+
+    /// How much snow lies at `p` on a face with normal `n` reaching from
+    /// `low` to `high` metres, 0 to 1: as much as the face looks up, more
+    /// toward its upper edge (the back of a ledge, against the rock above)
+    /// than at its lip, more high on the piece than low, in patches a few
+    /// metres across that are the world's, so neighbours agree.
+    fn snow_at(&self, rule: &RockRule, p: V3, n: V3, low: f32, high: f32) -> f32 {
+        let up = smoothstep(0.4, 0.85, n[1]);
+        let foot = self.foot.iter().sum::<f32>() / FOOT_SAMPLES as f32;
+        let on_piece = ((p[1] - foot) / (self.top - foot).max(0.5)).clamp(0.0, 1.0);
+        let back = if high - low > 0.3 {
+            0.55 + 0.45 * (p[1] - low) / (high - low)
+        } else {
+            1.0
+        };
+        let patch = 0.45 * (patchy(p[0] / 3.0, p[2] / 3.0) - 0.5)
+            + 0.2 * (patchy(p[0] / 0.9 + 17.0, p[2] / 0.9) - 0.5);
+        (rule.snow.clamp(0.0, 1.0) * up * (0.8 + 0.3 * on_piece) * back + patch).clamp(0.0, 1.0)
     }
 
     /// (along, out) of world (x, z) in its frame.
@@ -411,18 +575,27 @@ impl Rocks {
 }
 
 /// One rule's rock as a mesh to draw: every piece a terrain spawned, in its
-/// frame, each face flat and coloured ([`Piece::triangles`]).
+/// frame, each face flat ([`Piece::mesh`]), in two parts.
 #[derive(Debug, Clone)]
 pub struct RockMesh {
     /// The runtime mesh's name, its entity's `model.asset`
     /// (`<terrain>__rocks_<rule>`).
     pub name: String,
-    pub positions: Vec<V3>,
-    pub normals: Vec<V3>,
-    /// Linear RGB.
-    pub colors: Vec<V3>,
-    pub indices: Vec<u32>,
+    /// The rock: its colour the rule's, shaded, alpha 1; its texture
+    /// coordinates in metres of a rock texture repeating every
+    /// `flint_pixels::rock::ROCK_METRES`.
+    pub rock: RockPart,
+    /// The snow on its ledges: opaque, white where it lies deep and a
+    /// little blue at its edge; its coordinates the plan's metres.
+    pub snow: RockPart,
     pub roughness: f32,
+}
+
+impl RockMesh {
+    /// Its triangles, both parts.
+    pub fn triangles(&self) -> usize {
+        self.rock.triangles() + self.snow.triangles()
+    }
 }
 
 /// What [`spawn`] made.
@@ -459,13 +632,13 @@ pub fn spawn(
     };
     let mut spawned = Spawned::default();
     for (r, rule) in rules.iter().enumerate() {
-        let mut corners = Vec::new();
+        let (mut rock, mut snow) = (RockPart::default(), RockPart::default());
         for piece in rocks.of_rule(r) {
             let centre = piece.centre();
             if !keep(centre) {
                 continue;
             }
-            piece.triangles(rule, &mut corners);
+            piece.mesh(rule, &mut rock, &mut snow);
             let name = format!("{terrain_name}__rock_{}_{}", rule.name, piece.index);
             let Ok(id) = world.spawn(&name) else {
                 spawned.taken_names.push(name);
@@ -500,7 +673,7 @@ pub fn spawn(
             }
             spawned.pieces += 1;
         }
-        if corners.is_empty() {
+        if rock.positions.is_empty() {
             continue;
         }
         let name = format!("{terrain_name}__rocks_{}", rule.name);
@@ -522,20 +695,12 @@ pub fn spawn(
                 ("runtime", toml::Value::Boolean(true)),
             ]),
         );
-        let mut mesh = RockMesh {
+        spawned.meshes.push(RockMesh {
             name,
-            positions: Vec::with_capacity(corners.len()),
-            normals: Vec::with_capacity(corners.len()),
-            colors: Vec::with_capacity(corners.len()),
-            indices: (0..corners.len() as u32).collect(),
+            rock,
+            snow,
             roughness: rule.roughness,
-        };
-        for (p, n, c) in corners {
-            mesh.positions.push(p);
-            mesh.normals.push(n);
-            mesh.colors.push(c);
-        }
-        spawned.meshes.push(mesh);
+        });
     }
     spawned
 }
@@ -627,8 +792,12 @@ pub fn place(rules: &[RockRule], ground: &Ground, seed: u64) -> Rocks {
             }
         }
     }
-    // The index: each piece in every square its solid or its bank reaches
+    // The index: each piece in every square its solid or its bank reaches.
+    // A roof stands on its piece, not the ground: it carves nothing
     for (i, piece) in rocks.pieces.iter().enumerate() {
+        if piece.roof {
+            continue;
+        }
         let reach = piece.bank_width + piece.half;
         let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
         for a in [-reach, reach] {
@@ -690,19 +859,35 @@ fn place_side(
         // towards the viewer looking down
         [along[1] * side, -along[0] * side]
     };
-    // Where each piece is: (its middle on the line, its segment, its length)
-    let mut spots: Vec<([f32; 2], usize, f32)> = Vec::new();
+    // Where each piece is: (its middle on the line, its segment, its
+    // length, how far along the line its middle is). A segment's pieces
+    // vary in length about `piece` (#2281), the same each load
+    let mut spots: Vec<([f32; 2], usize, f32, f32)> = Vec::new();
+    let mut walked = 0.0f32;
     for (k, &(start, along, length)) in segments.iter().enumerate() {
         let count = (length / rule.piece).round().max(1.0) as usize;
-        let len = length / count as f32;
-        for i in 0..count {
-            let s = (i as f32 + 0.5) * len;
-            spots.push(([start[0] + along[0] * s, start[1] + along[1] * s], k, len));
+        let mut lengths = Draws(
+            seed ^ fnv(&rule.name) ^ 0x1e9a_7c35 ^ ((side.to_bits() as u64) << 40) ^ k as u64,
+        );
+        let weights: Vec<f32> = (0..count).map(|_| 0.6 + 0.8 * lengths.unit()).collect();
+        let sum: f32 = weights.iter().sum();
+        let mut from = 0.0;
+        for w in weights {
+            let len = length * w / sum;
+            let s = from + 0.5 * len;
+            spots.push((
+                [start[0] + along[0] * s, start[1] + along[1] * s],
+                k,
+                len,
+                walked + s,
+            ));
+            from += len;
         }
+        walked += length;
     }
     let count = spots.len();
     let mut pieces = Vec::with_capacity(count);
-    for (i, &(p, k, len)) in spots.iter().enumerate() {
+    for (i, &(p, k, len, arc)) in spots.iter().enumerate() {
         let along = segments[k].1;
         let out = out_of(along);
         // Neighbours overlap, so a piece's chamfered ends are inside the next
@@ -791,7 +976,7 @@ fn place_side(
         // turns towards the rock, each end piece would stand out past the
         // next segment's face, a step a body sliding along would catch on
         for j in [i.wrapping_sub(1), i + 1] {
-            let Some(&(_, kj, _)) = spots.get(j) else {
+            let Some(&(_, kj, _, _)) = spots.get(j) else {
                 continue;
             };
             if kj == k {
@@ -847,8 +1032,10 @@ fn place_side(
             })
             .collect();
         let base = srgb_to_linear(rule.color);
-        let shade = 0.85 + 0.25 * draws.unit();
-        let warm = 0.97 + 0.06 * draws.unit();
+        // Near the rule's colour: the strata carry the rock's variety, and
+        // a piece much darker than the next reads as a post (#2281)
+        let shade = 0.93 + 0.12 * draws.unit();
+        let warm = 0.985 + 0.03 * draws.unit();
         let tint = [
             base[0] * shade * warm,
             base[1] * shade,
@@ -870,10 +1057,182 @@ fn place_side(
             bank: rule.bank,
             bank_width: rule.bank_width,
             tint,
+            arc,
+            top,
+            roof: false,
         });
         *index += 1;
+        // A roof over the face, where its run has one and there is room
+        let inside_segment = i > 0 && i + 1 < count && spots[i - 1].1 == k && spots[i + 1].1 == k;
+        if inside_segment && !fin && rule.from == RockFrom::Foot {
+            let run = i / ROOF_RUN;
+            let ends = [(i - 1) / ROOF_RUN != run, (i + 1) / ROOF_RUN != run];
+            let roof = roof_of(
+                rule,
+                Draws(
+                    seed ^ fnv(&rule.name)
+                        ^ 0x2007_f00f
+                        ^ ((side.to_bits() as u64) << 40)
+                        ^ run as u64,
+                ),
+                &mut draws,
+                half,
+                depth,
+                straight,
+                top,
+                ends,
+            );
+            if let Some((roof_planes, faces, back, roof_top)) = roof {
+                let faces = faces
+                    .into_iter()
+                    .map(|face| {
+                        let mut face: Vec<V3> = face
+                            .into_iter()
+                            .map(|[a, y, o]| {
+                                [
+                                    origin[0] + a * along[0] + o * out[0],
+                                    y,
+                                    origin[1] + a * along[1] + o * out[1],
+                                ]
+                            })
+                            .collect();
+                        if mirrored {
+                            face.reverse();
+                        }
+                        face
+                    })
+                    .collect();
+                pieces.push(Piece {
+                    rule: r,
+                    index: *index,
+                    faces,
+                    origin,
+                    along,
+                    out,
+                    half,
+                    depth: back,
+                    fin: false,
+                    planes: roof_planes,
+                    foot,
+                    back_foot,
+                    bank: 0.0,
+                    bank_width: rule.bank_width,
+                    tint,
+                    arc,
+                    top: roof_top,
+                    roof: true,
+                });
+                *index += 1;
+            }
+        }
     }
     pieces
+}
+
+/// Pieces a run of roofs is counted in: a run has one along all of it or
+/// none, at one height over its pieces' feet.
+const ROOF_RUN: usize = 4;
+/// How far a roof's underside stays over `straight`, metres: a skier's
+/// head under the lowest.
+const ROOF_CLEAR: f32 = 1.5;
+
+/// A roof jutting from the face of the piece cut by the rest (#2281): the
+/// share `overhang` of runs has one, each run's `run` draws its height,
+/// thickness and how far it juts, so its pieces' roofs meet. A slab in the
+/// piece's frame from `ROOF_CLEAR` over `straight` up, its underside
+/// rising outward, its top falling outward (a ledge that holds snow), its
+/// front edges chamfered, its ends too where the run ends, and broken once
+/// across its upper front. Its back reaches into the piece, which leans
+/// back above `straight`, so it reads as the rock above standing out over
+/// what has weathered back below it: an undercut. A convex solid of its
+/// own: the piece stays one. `None`: no roof here, or no room under the
+/// top. Returns its planes, its faces (in the frame), how far back it
+/// reaches and its top.
+/// A roof's planes, its faces (in the frame), how far back it reaches and
+/// its top.
+type Roof = (Vec<(V3, f32)>, Vec<Vec<V3>>, f32, f32);
+
+#[allow(clippy::too_many_arguments)]
+fn roof_of(
+    rule: &RockRule,
+    mut run: Draws,
+    draws: &mut Draws,
+    half: f32,
+    depth: f32,
+    straight: f32,
+    top: f32,
+    ends: [bool; 2],
+) -> Option<Roof> {
+    if run.unit() >= rule.overhang {
+        return None;
+    }
+    let (at, thick, jut) = (run.unit(), 1.0 + 1.4 * run.unit(), 0.5 + 0.8 * run.unit());
+    // Half a slot's width is a wall's own: a roof takes at most a quarter
+    let jut = if rule.side == RockSide::Both {
+        jut.min(0.25 * rule.offset)
+    } else {
+        jut
+    };
+    let low = straight + ROOF_CLEAR;
+    let high = top - 1.3;
+    let thick = thick.min(high - low);
+    if thick < 0.8 || jut < 0.2 {
+        return None;
+    }
+    let y0 = low + at * (high - low - thick);
+    let y1 = y0 + thick;
+    let back = ((y1 - straight) * 0.6 + 1.5).min(depth - 0.2);
+    let mut planes: Vec<(V3, f32)> = Vec::new();
+    let unit = |n: V3, d: f32| {
+        let l = dot(n, n).sqrt();
+        (scale(n, 1.0 / l), d / l)
+    };
+    // Underside rising outward (out is -z), top falling outward
+    planes.push(unit([0.0, -1.0, -0.15], -y0));
+    planes.push(unit([0.0, 1.0, -0.2], y1));
+    // Its front edges chamfered
+    let under_front = y0 + 0.15 * jut;
+    let top_front = y1 - 0.2 * jut;
+    let c = 0.15 + 0.25 * draws.unit();
+    planes.push(unit([0.0, -1.0, -1.0], -(under_front + c) + jut));
+    let c = 0.2 + 0.4 * draws.unit();
+    planes.push(unit([0.0, 1.0, -1.0], top_front - c + jut));
+    // Its front corners: a little where the next roof carries on, back to
+    // the face where the run ends
+    for (e, &last) in ends.iter().enumerate() {
+        let sign = if e == 0 { -1.0 } else { 1.0 };
+        let c = if last {
+            (jut + 0.4).min(0.6 * half)
+        } else {
+            0.1
+        };
+        planes.push(unit([sign, 0.0, -1.0], half - c + jut));
+    }
+    // Broken once across its upper front
+    let dir = normalize([
+        2.0 * draws.unit() - 1.0,
+        0.4 + 0.8 * draws.unit(),
+        -(0.3 + 0.7 * draws.unit()),
+    ]);
+    let solid = |planes: &[(V3, f32)]| {
+        let mut faces = box_faces([-half, y0, -jut], [half, y1, back]);
+        for (n, d) in planes {
+            faces = clip(faces, *n, *d);
+        }
+        faces
+    };
+    let corners: Vec<V3> = solid(&planes).into_iter().flatten().collect();
+    let most = corners
+        .iter()
+        .map(|p| dot(dir, *p))
+        .fold(f32::MIN, f32::max);
+    let least = corners
+        .iter()
+        .map(|p| dot(dir, *p))
+        .fold(f32::MAX, f32::min);
+    planes.push((dir, most - (0.08 + 0.15 * draws.unit()) * (most - least)));
+    let faces = solid(&planes);
+    Some((planes, faces, back, y1))
 }
 
 /// The planes a piece is cut by, in its frame (x along, y up, z out from
@@ -963,7 +1322,6 @@ fn cut_planes(
             ));
         }
     }
-    // Two fractures across the upper corners
     let solid = solid_of(half, depth, bottom, top + 2.0 + half, &planes);
     let corners: Vec<V3> = solid.iter().flatten().copied().collect();
     let guard: Vec<V3> = {
@@ -979,7 +1337,10 @@ fn cut_planes(
         }
         g
     };
-    for _ in 0..2 {
+    // Two to four fractures across the upper corners (#2281: two read as
+    // a block's chamfers)
+    let fractures = 3 + usize::from(draws.unit() < 0.5);
+    for _ in 0..fractures {
         let dir = normalize([
             2.0 * draws.unit() - 1.0,
             0.3 + 0.9 * draws.unit(),
@@ -1216,12 +1577,90 @@ fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn lerp3(a: V3, b: V3, t: f32) -> V3 {
-    [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-    ]
+/// A face cut in [`SNOW_CELL`] squares of the world's plan, each piece a
+/// convex polygon wound as the face is.
+fn snow_cells(face: &[V3]) -> Vec<Vec<V3>> {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for p in face {
+        lo = [lo[0].min(p[0]), lo[1].min(p[2])];
+        hi = [hi[0].max(p[0]), hi[1].max(p[2])];
+    }
+    let mut cells = Vec::new();
+    let span = |lo: f32, hi: f32| (lo / SNOW_CELL).floor() as i32..=(hi / SNOW_CELL).floor() as i32;
+    for gx in span(lo[0], hi[0]) {
+        let x0 = gx as f32 * SNOW_CELL;
+        let strip = clip_poly(
+            &clip_poly(face, [1.0, 0.0, 0.0], x0 + SNOW_CELL),
+            [-1.0, 0.0, 0.0],
+            -x0,
+        );
+        if strip.len() < 3 {
+            continue;
+        }
+        for gz in span(lo[1], hi[1]) {
+            let z0 = gz as f32 * SNOW_CELL;
+            let cell = clip_poly(
+                &clip_poly(&strip, [0.0, 0.0, 1.0], z0 + SNOW_CELL),
+                [0.0, 0.0, -1.0],
+                -z0,
+            );
+            if cell.len() >= 3 && area(&cell) > 1e-4 {
+                cells.push(cell);
+            }
+        }
+    }
+    cells
+}
+
+/// The part of a triangle, each corner with its share of snow, where the
+/// share read straight across it is at least [`SNOW_EDGE`]: a convex
+/// polygon, its new corners on the edge.
+fn over_edge(tri: &[(V3, f32); 3]) -> Vec<(V3, f32)> {
+    let mut out = Vec::with_capacity(4);
+    for i in 0..3 {
+        let (a, sa) = tri[i];
+        let (b, sb) = tri[(i + 1) % 3];
+        if sa >= SNOW_EDGE {
+            out.push((a, sa));
+        }
+        if (sa >= SNOW_EDGE) != (sb >= SNOW_EDGE) {
+            let t = (SNOW_EDGE - sa) / (sb - sa);
+            out.push((add(a, scale(sub(b, a), t)), SNOW_EDGE));
+        }
+    }
+    out
+}
+
+/// The part of a convex polygon where n . p <= d.
+fn clip_poly(poly: &[V3], n: V3, d: f32) -> Vec<V3> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        let (da, db) = (dot(n, a) - d, dot(n, b) - d);
+        if da <= 0.0 {
+            out.push(a);
+        }
+        if (da < 0.0 && db > 0.0) || (da > 0.0 && db < 0.0) {
+            out.push(add(a, scale(sub(b, a), da / (da - db))));
+        }
+    }
+    dedupe(&mut out);
+    out
+}
+
+/// Value noise over the world's plan, a lattice point a unit, 0 to 1: the
+/// same wherever it is asked, so neighbouring pieces' snow lies alike.
+fn patchy(x: f32, z: f32) -> f32 {
+    let (x0, z0) = (x.floor(), z.floor());
+    let at = |i: f32, j: f32| {
+        Draws((i as i64 as u64).wrapping_mul(0x9E37_79B9) ^ ((j as i64 as u64) << 32) ^ 0x5a0e)
+            .unit()
+    };
+    let (tx, tz) = (smoothstep(0.0, 1.0, x - x0), smoothstep(0.0, 1.0, z - z0));
+    let top = at(x0, z0) + (at(x0 + 1.0, z0) - at(x0, z0)) * tx;
+    let bottom = at(x0, z0 + 1.0) + (at(x0 + 1.0, z0 + 1.0) - at(x0, z0 + 1.0)) * tx;
+    top + (bottom - top) * tz
 }
 
 fn add(a: V3, b: V3) -> V3 {
