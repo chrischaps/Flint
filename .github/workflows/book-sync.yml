@@ -1,0 +1,36 @@
+# Tell the book a change landed here (chrischaps/flint-book's sync workflow).
+#
+# On every push to main (a merged PR), this dispatches `flint-merged` to
+# flint-book. Its sync workflow then rewrites the book's generated parts
+# from this main and lands the book branch each merged PR names on a
+# `Book-branch: <name>` line of its body (docs/CLAUDE.md). The dispatch
+# needs FLINT_BOOK_TOKEN: a fine-grained token for chrischaps/flint-book
+# with Contents read and write. Without it this says so and passes, and
+# the book's nightly sync does the same work by morning.
+
+name: book-sync
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: tell flint-book
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch flint-merged
+        env:
+          GH_TOKEN: ${{ secrets.FLINT_BOOK_TOKEN }}
+          SHA: ${{ github.sha }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::FLINT_BOOK_TOKEN isn't set: the book syncs at its nightly run instead"
+            exit 0
+          fi
+          printf '{"event_type":"flint-merged","client_payload":{"sha":"%s"}}' "$SHA" |
+            gh api repos/chrischaps/flint-book/dispatches --input -
+          echo "flint-book's sync started for $SHA"
