@@ -35,14 +35,37 @@
 #     of five taken apart, the old way, put 12 past it (GPU passes 10 to 20%
 #     "slower");
 #   - the floor that held was that machine's own: each set's runs spread 7
-#     to 28% there, so a change under about 7% isn't seen on it either way.
-#     A quiet machine's runs agree to 0.04 ms (#1093), and there the 2%
-#     default is what's left (not yet measured there);
+#     to 28% there, so a change under about 7% isn't seen on it either way;
 #   - the laptop's GPU slows as it warms (p50 1.1 ms at a session's start,
 #     2.2 by its end): with the base always first, the pairs' median read
 #     +1.9% and +1.6%; swapping who goes first cancels that, and the first
 #     pair, on a machine that had idled cool, was each session's outlier
 #     (-25.7, +33.4, -13.1%), which the warm-up run is for.
+#
+# The same, quiet (#2010): that laptop on its Best performance mode, on
+# mains, no build running (each session started after a minute with no
+# rustc, cargo or link, and was sampled every 5 s for one: three of seven
+# were touched and set aside), GPU 54 to 67 C. Frame p50 about 2.25 ms,
+# GPU frame about 2.2 ms. Four A/A sessions in turns, one binary against a
+# copy of itself:
+#
+#   - each set's least read the copies -3.4, -1.8, +0.8, +1.1% apart for
+#     frame p50, and the pairs' median -1.8, -1.4, +0.2, +0.6%;
+#   - no metric of 114 past the floor in any of them. Three pairs of quiet
+#     sets taken minutes apart put 6, 5 and 2 past it (GPU passes, worst
+#     frames, the HUD phase);
+#   - but the floor that held for frame p50 was 4.9, 5.3, 5.6 and 8.6%, and
+#     for GPU frame p50 3.0 to 12.4%, from each set's own runs, which spread
+#     5 to 11% with nothing else running. That laptop's floor is its
+#     run-to-run spread, quiet or not: the 2% default is never the one that
+#     holds there, and a change under about 5% isn't seen on it. #1093's
+#     runs agreeing to 0.04 ms were an RTX 4070 laptop's CPU-bound frame
+#     (1.25 ms); this one's is the GPU's. Nor does a quiet GPU only ever
+#     add time: one session's sets read GPU frame p50 -9.9% apart by their
+#     least, from one run (1.98 ms) 9 to 14% under its set's others, while
+#     its pairs' median read +1.9%;
+#   - 30 s runs (--exit-after 30) didn't narrow it: one quiet session's runs
+#     spread 9 and 15%, and its worst frames read 10 metrics past the floor.
 #
 # Each run is a fresh process (`FLINT_VSYNC=0`, `--exit-after`, `--no-activate`,
 # `--quiet`, sound muted), so a run's warm caches don't flatter the next. The
