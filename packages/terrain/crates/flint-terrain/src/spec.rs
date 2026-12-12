@@ -117,6 +117,12 @@ pub struct ScatterRule {
     /// it), or `false` (the default) for none.
     #[serde(default)]
     pub collider: ScatterCollider,
+    /// Metres of snow kept between a trunk (its collider's radius, when it
+    /// has one) and the recipe's `[[rock]]` (#2280): no placement stands in
+    /// a piece, in the way between a wall's line and its face (a slot, a
+    /// shelf), or within this of either. 0 lets a tree stand against a face.
+    #[serde(default = "default_rock_clearance")]
+    pub rock_clearance: f32,
     /// At most this many placements: the rest are left out (a terrain
     /// places at most [`crate::scatter::SCATTER_LIMIT`], warned).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +279,11 @@ fn default_spacing() -> f32 {
 }
 fn default_height_fade() -> f32 {
     0.1
+}
+/// A skier's width of snow along a face: a traverse at a wall's foot stays
+/// open.
+fn default_rock_clearance() -> f32 {
+    2.0
 }
 fn default_layer_min() -> f32 {
     0.5
@@ -1170,6 +1181,16 @@ fn scatter_issues(rules: &[ScatterRule], issues: &mut Vec<SpecIssue>) {
                     "a rule whose trees are only cards (`impostor.mesh = false`) spawns no entity, so no collider".into(),
                 );
             }
+        }
+        if rule.rock_clearance < 0.0 || rule.rock_clearance.is_nan() {
+            push(
+                i,
+                "rock_clearance",
+                format!(
+                    "rock_clearance {} is under 0; 0 lets a tree stand against a face",
+                    rule.rock_clearance
+                ),
+            );
         }
         if !over_zero(rule.spacing) {
             push(
