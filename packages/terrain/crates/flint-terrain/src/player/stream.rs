@@ -101,6 +101,10 @@ enum State {
     /// Drawn and stood on; its trees spawned by patch near the camera.
     In {
         forest: Box<Forest>,
+        /// Its rock's pieces (#2279): spawned whole when it comes in,
+        /// despawned when it goes. Its rock's meshes are drawn whatever it
+        /// is, from the bind, and are not among them.
+        rock: Vec<EntityId>,
     },
     /// Its work failed (said once): nothing of it is in, and it isn't
     /// tried again until it leaves and is wanted again.
@@ -225,14 +229,16 @@ impl Streamer {
                     .and_then(|path| path.ok())
                     .and_then(|path| crate::source::SpecSource::read(&path).ok());
                 let trees = crate::scatter::scattered_children(ctx.world, entity.id, &entity.name);
+                let spec = spec.as_ref().map(|s| &s.spec);
                 State::In {
                     forest: Box::new(Forest::adopt(
                         ctx.world,
                         &entity.name,
-                        spec.as_ref().map(|s| &s.spec),
+                        spec,
                         position,
                         &trees,
                     )),
+                    rock: rock_pieces(ctx.world, &entity.name, spec, &trees),
                 }
             } else {
                 State::Out
@@ -547,10 +553,32 @@ impl Streamer {
             }
             _ => Forest::adopt(ctx.world, &tile.name, None, origin, &[]),
         };
+        // Its rock's pieces, whole (#2279): a few dozen colliders, so a
+        // body meets the whole wall from the frame its ground is drawn.
+        // The meshes the bind put up stay; a host that put none (no
+        // renderer then) gets them now
+        let rock = {
+            flint_core::scope!("terrain::stream::rock");
+            let draw = match (ctx.renderer.as_deref_mut(), ctx.gpu) {
+                (Some(renderer), Some((device, _))) => Some((renderer, device)),
+                _ => None,
+            };
+            crate::scene::rock_parts(
+                ctx.world,
+                tile.entity,
+                &tile.name,
+                &arrival.bake.made,
+                draw,
+                true,
+            )
+            .map(|(_, piece_ids)| piece_ids)
+            .unwrap_or_default()
+        };
         let State::Arriving(arrival) = std::mem::replace(
             &mut tile.state,
             State::In {
                 forest: Box::new(forest),
+                rock,
             },
         ) else {
             unreachable!("arriving above");
@@ -606,7 +634,7 @@ impl Streamer {
         spec: Option<&crate::spec::TerrainSpec>,
     ) {
         if let Some(tile) = self.tiles.iter_mut().find(|t| t.entity == entity) {
-            if let State::In { forest } = &mut tile.state {
+            if let State::In { forest, rock } = &mut tile.state {
                 let trees = crate::scatter::scattered_children(world, entity, &tile.name);
                 let origin = world
                     .view(entity, comp::TRANSFORM)
@@ -616,6 +644,7 @@ impl Streamer {
                     Box::new(Forest::adopt(world, &tile.name, spec, origin, &trees)),
                 );
                 self.retire.send(old);
+                *rock = rock_pieces(world, &tile.name, spec, &trees);
             }
         }
     }
@@ -635,7 +664,7 @@ impl Streamer {
             .map_or(1.0, |r| r.lod_settings().draw_distance_scale);
         let mut wanted = Vec::new();
         for (i, tile) in self.tiles.iter_mut().enumerate() {
-            if let State::In { forest } = &mut tile.state {
+            if let State::In { forest, .. } = &mut tile.state {
                 let underfoot = tile.footprint.holds(eye.x, eye.z);
                 forest.weigh(
                     i,
@@ -655,7 +684,7 @@ impl Streamer {
         let mut spawned = 0;
         for w in wanted {
             let tile = &mut self.tiles[w.tile];
-            let State::In { forest } = &mut tile.state else {
+            let State::In { forest, .. } = &mut tile.state else {
                 continue;
             };
             let budget = if w.late { None } else { budget_ms };
@@ -704,9 +733,20 @@ impl Streamer {
                 self.retire.send(arrival);
                 Vec::new()
             }
-            State::In { mut forest } => {
+            State::In { mut forest, rock } => {
                 let trees = forest.take_ids();
                 self.retire.send(forest);
+                // Its rock's pieces go with it at once (#2279), so a tile
+                // back before a slow despawn finished finds their names
+                // free; their bodies are named for physics below
+                let gone: Vec<EntityId> = rock
+                    .into_iter()
+                    .flat_map(|id| ctx.world.despawn(id).unwrap_or_default())
+                    .collect();
+                ctx.resources
+                    .get_or_insert_with(Surfaces::default)
+                    .gone
+                    .extend(gone);
                 trees
             }
         };
@@ -762,6 +802,32 @@ impl Streamer {
             .gone
             .extend(gone);
     }
+}
+
+/// The pieces of a tile's rock among `children` (its scattered children,
+/// named `<name>__...`): by its recipe's `[[rock]]` rules (#2279), so a
+/// tree is never taken for one. None without a recipe.
+pub(super) fn rock_pieces(
+    world: &flint_ecs::FlintWorld,
+    name: &str,
+    spec: Option<&crate::spec::TerrainSpec>,
+    children: &[EntityId],
+) -> Vec<EntityId> {
+    let Some(spec) = spec.filter(|s| !s.rock.is_empty()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}__");
+    children
+        .iter()
+        .copied()
+        .filter(|&id| {
+            world
+                .get_name(id)
+                .and_then(|n| n.strip_prefix(&prefix))
+                .and_then(|suffix| crate::rock::part_of(&spec.rock, suffix))
+                == Some(crate::rock::RockPart::Piece)
+        })
+        .collect()
 }
 
 /// Whether a tile in `state` has its ground in: in, or arriving (its ground

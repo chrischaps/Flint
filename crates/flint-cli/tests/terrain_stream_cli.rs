@@ -685,3 +685,88 @@ fn on_update() {
     assert_eq!(depth("away"), home, "read with the tile out");
     assert_eq!(depth("back"), home, "read with the tile back");
 }
+
+/// #2279: a streamed tile's rock goes and comes back with it. Stream Rock
+/// (`tests/fixtures/scenes/terrain/stream_rock.scene.toml`): four 128 m
+/// tiles, in within 50 m, and a red fin across the south-west one, which
+/// the camera looks at, flies away from to the far corner (where the
+/// fin's tile is out) and comes back to. Measured (2026-12-12): before,
+/// a ray across the fin's line meets its face 18.508 m on and its 13
+/// pieces stand; away, nothing meets the ray and no piece stands, but the
+/// rule's mesh entity is there (drawn past the load radius); back, the
+/// same as before, to the bit; two runs read alike.
+#[test]
+fn a_tiles_rock_and_its_colliders_go_and_come_back_with_it() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/stream_rock.scene.toml");
+    let first = playtest_report(scene);
+    assert!(first == playtest_report(scene), "two runs differ");
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let [near, away, back] = ["near", "away", "back"].map(|k| log[k].clone());
+    assert!(
+        near[0].as_f64().unwrap() > 0.0,
+        "no fin across the ray: {log}"
+    );
+    assert!(near[1].as_i64().unwrap() > 0, "no piece stands: {log}");
+    assert_eq!(near[2], true, "{log}");
+    assert_eq!(
+        away,
+        serde_json::json!([-1.0, 0, true]),
+        "the rock stayed: {log}"
+    );
+    assert_eq!(back, near, "not the rock it was: {log}");
+}
+
+/// #2279: a tile left out draws its rock, as its stand-in stands. Stream
+/// Rock from 220 m south-west of the fin, past every tile's load radius:
+/// the bind leaves all four out, and the fin's red is in the picture.
+#[test]
+fn a_tile_left_out_still_draws_its_rock() {
+    let out_png = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_rock_far.png");
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .env("RUST_LOG", "flint_terrain=info")
+        .args([
+            "render",
+            "tests/fixtures/scenes/terrain/stream_rock.scene.toml",
+            "--output",
+            out_png.to_str().unwrap(),
+            "--width",
+            "320",
+            "--height",
+            "180",
+            "--target",
+            "64,4,64",
+            "--distance",
+            "220",
+            "--pitch",
+            "20",
+            "--yaw",
+            "225",
+            "--no-grid",
+        ])
+        .output()
+        .expect("run flint");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{text}");
+    assert!(
+        text.contains("4 terrain tiles left to stream in drawn as stand-ins"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Terrain 'rock_0_0' rock: wall 13 (0 spawned here, 1 meshes"),
+        "its pieces aren't spawned, its mesh is: {text}"
+    );
+    let image = image::open(&out_png).unwrap().to_rgb8();
+    let red = image
+        .pixels()
+        .filter(|p| p[0] > 100 && p[1] < 50 && p[2] < 50)
+        .count();
+    // Measured: 219 of the 57,600 (the fin's 76 m, 220 m off)
+    assert!(red > 100, "the fin isn't drawn: {red} red pixels");
+}
