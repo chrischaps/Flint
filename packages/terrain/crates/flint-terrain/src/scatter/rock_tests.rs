@@ -29,7 +29,7 @@ struct Cliffs {
 const SEED: u64 = 1988;
 
 fn cliffs() -> Cliffs {
-    let text = include_str!("../../../../examples/cliffs/cliffs.terrain.toml");
+    let text = include_str!("../../../../../terrain/examples/cliffs/cliffs.terrain.toml");
     let spec: TerrainSpec = toml::from_str(text).unwrap();
     let maps = crate::bake(&spec, SEED);
     let heights = maps.png_heights();
