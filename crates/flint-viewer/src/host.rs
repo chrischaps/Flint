@@ -501,6 +501,9 @@ pub struct SpecEdit {
     pub height: u32,
     pub no_grid: bool,
     pub auto_orbit: bool,
+    /// `--show-scatter`: the terrain editor draws where each scatter rule
+    /// grows over the ground (#2277)
+    pub show_scatter: bool,
 }
 
 /// The editors a package opens a procgen spec in (#1557): a registration
