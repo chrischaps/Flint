@@ -387,14 +387,17 @@ impl PlayerApp {
         self.core.script.set_current_look(look);
     }
 
+    /// Every look the scene can see: its project's look files and the
+    /// built-ins, sorted by name. `enter_scene` reads it once and hands it
+    /// to both readers (#2032): F4's picker and scripts' `list_looks()`.
+    pub(super) fn scene_looks(&self) -> Vec<flint_render::look::Look> {
+        flint_render::look::list_in(&self.kept_asset_scope())
+    }
+
     /// Tell scripts' `list_looks()` every look the scene can see (#497):
-    /// its project's look files and the built-ins, as F4's picker lists
-    /// them. At each scene's entry, before its scripts' `on_init`.
-    pub(super) fn publish_looks(&mut self) {
-        let names = flint_render::look::list_in(&self.kept_asset_scope())
-            .into_iter()
-            .map(|look| look.name)
-            .collect();
+    /// the [names](Self::scene_looks) F4's picker was given. At each
+    /// scene's entry, before its scripts' `on_init`.
+    pub(super) fn publish_looks(&mut self, names: Vec<String>) {
         self.core.script.set_looks(names);
         self.publish_look();
     }

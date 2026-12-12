@@ -69,13 +69,14 @@ impl PlayerApp {
     /// and the game's own belong to the player and are kept, open or closed
     /// as they were. Before #268 a transition dropped them and never made
     /// them again. Then the game's panels (ADR 0107), after the engine's.
-    pub(super) fn create_scene_debug_panels(&mut self) {
+    /// `looks` is F4's Look picker: [`scene_looks`](Self::scene_looks), the
+    /// list `enter_scene` read once and gave `list_looks()` too (#2032).
+    pub(super) fn create_scene_debug_panels(&mut self, looks: Vec<flint_render::look::Look>) {
         if self.hud.debug.is_none() || panels_mut_of(&mut self.core.resources).is_none() {
             return;
         }
         let authored = self.authored_styles();
         let assets = self.kept_asset_scope();
-        let looks = flint_render::look::list_in(&assets);
         let current = self.current_look().map(str::to_string);
         let scene_file = self.styles_scene_file();
         let schemas = self
@@ -311,7 +312,7 @@ mod tests {
         let doc: toml::Table = "[post_process.styles.ascii]\ncell = 12\n".parse().unwrap();
         styled.scene.post_process = Some(doc["post_process"].clone().try_into().unwrap());
         assert_eq!(styled.authored_styles().param("ascii", "cell"), Some(12.0));
-        styled.create_scene_debug_panels();
+        styled.create_scene_debug_panels(Vec::new());
         if crate::packages::lacks("debug-hud") {
             assert!(names(&styled).is_empty(), "no HUD, no panels");
             return;
