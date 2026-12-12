@@ -156,10 +156,17 @@ pub fn read_ground(
 ) -> Option<SceneGround> {
     flint_core::scope!("read_terrain_ground");
     let mut tiles = Vec::new();
+    let mut stand_ins = Vec::new();
     for (entity, name, made, far) in scene_terrains(world, project, scene_dir, focus) {
         // A far ring is nobody's ground (#1890)
         if far.is_some() {
             continue;
+        }
+        // A tile that streams answers by its stand-in once it goes (#2287)
+        if streams(world, entity) {
+            stand_ins.push(stand_in_ground(
+                world, entity, &name, &made, project, scene_dir,
+            ));
         }
         // What grows on it, as the bind spawns it (#1825): its trunks stand
         // in a playtest as in a window
@@ -183,7 +190,82 @@ pub fn read_ground(
         });
         tiles.push(terrain.ground(entity, &name, &made.config, pos, splat));
     }
-    SceneGround::new(tiles)
+    // ...and those left to stream in answer by theirs from the start
+    let left = left_to_stream(world, project, scene_dir, focus);
+    let start = web_time::Instant::now();
+    for (entity, name) in &left {
+        let view = world.view(*entity, crate::components::TERRAIN);
+        match make_terrain(&view, project, scene_dir) {
+            Ok(made) => stand_ins.push(stand_in_ground(
+                world, *entity, name, &made, project, scene_dir,
+            )),
+            Err(e) => tracing::warn!("Terrain entity '{name}': {e}"),
+        }
+    }
+    if !left.is_empty() {
+        tracing::info!(
+            "{} terrain tiles left to stream in read as their stand-ins, made in {:.0} ms",
+            left.len(),
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    ground_with(tiles, stand_ins)
+}
+
+/// The ground of `tiles` with `stand_ins` (#2287): `None` for neither. A
+/// streamed range whose every tile is out is stand-ins alone.
+pub fn ground_with(
+    tiles: impl IntoIterator<Item = GroundTile>,
+    stand_ins: Vec<GroundTile>,
+) -> Option<SceneGround> {
+    let ground = SceneGround {
+        tiles: tiles.into_iter().map(std::sync::Arc::new).collect(),
+        stand_ins: Vec::new(),
+    }
+    .with_stand_ins(stand_ins);
+    (!ground.is_empty()).then_some(ground)
+}
+
+/// The streamed terrains (#1889) that `focus` leaves out of the scene's
+/// bind: past their load radius. None with no focus, which makes all.
+fn left_to_stream(
+    world: &FlintWorld,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
+) -> Vec<(EntityId, String)> {
+    if focus.is_none() {
+        return Vec::new();
+    }
+    world
+        .all_entities()
+        .into_iter()
+        .filter(|e| streams(world, e.id) && !streams_in_at(world, e.id, project, scene_dir, focus))
+        .map(|e| (e.id, e.name))
+        .collect()
+}
+
+/// `entity`'s stand-in as ground (#2287, [`crate::stand_in::ground`]): what
+/// a point on its tile reads while the tile is out.
+fn stand_in_ground(
+    world: &FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+) -> GroundTile {
+    // Said already where the tile's own splat is read
+    let splat = made.splat.weights(project, scene_dir).ok().flatten();
+    crate::stand_in::ground(
+        &made.heightmap,
+        &made.config,
+        made.tile.as_ref().map(|t| &t.range),
+        entity,
+        name,
+        position_of(world, entity, made),
+        splat,
+    )
 }
 
 /// A terrain's `[[scatter]]` placed and spawned as its children
@@ -662,13 +744,29 @@ pub fn bind_terrain(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     world: &mut FlintWorld,
-    _bound: &mut BoundScene,
+    bound: &mut BoundScene,
     focus: Option<[f32; 3]>,
 ) -> Vec<LoadedTerrain> {
+    bind_terrains(renderer, device, queue, world, bound, focus).0
+}
+
+/// [`bind_terrain`], with every streamed tile's stand-in as ground (#2287,
+/// [`crate::stand_in::ground`]), in or out: what the scene binder hands the
+/// host with the tiles' ground, so a point on a tile that is out reads the
+/// shape drawn there.
+pub fn bind_terrains(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    _bound: &mut BoundScene,
+    focus: Option<[f32; 3]>,
+) -> (Vec<LoadedTerrain>, Vec<GroundTile>) {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let mut loaded = Vec::new();
     let mut rings = Vec::new();
+    let mut stand_ins = Vec::new();
     for (entity, name, made, far) in scene_terrains(world, &scope.project, &scope.scene_dir, focus)
     {
         if let Some(far) = far {
@@ -700,9 +798,18 @@ pub fn bind_terrain(
             &scope,
             None,
         );
-        // A tile that streams keeps its stand-in for when it goes (#1893)
+        // A tile that streams keeps its stand-in for when it goes (#1893),
+        // drawn and as ground (#2287)
         if streams(world, entity) {
             put_stand_in(renderer, device, queue, world, entity, &made);
+            stand_ins.push(stand_in_ground(
+                world,
+                entity,
+                &name,
+                &made,
+                &scope.project,
+                &scope.scene_dir,
+            ));
         }
         loaded.push(build_terrain(
             renderer, device, queue, world, entity, &name, made,
@@ -711,7 +818,7 @@ pub fn bind_terrain(
     // The tiles left to stream in (#1893): their stand-ins and their far
     // trees from now, so the range is whole wherever the camera is, and the
     // ground they would be for the far rings to stand round
-    let outside = streamed_out(
+    let (outside, theirs) = streamed_out(
         renderer,
         device,
         queue,
@@ -720,10 +827,11 @@ pub fn bind_terrain(
         focus,
         !rings.is_empty(),
     );
+    stand_ins.extend(theirs);
     // The far rings, around the ground just built and the tiles to come
     // (#1890), its rim kept for a ring rebuilt in play (#1945)
     if rings.is_empty() {
-        return loaded;
+        return (loaded, stand_ins);
     }
     let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
     let rim = ground.as_ref().and_then(Rim::of);
@@ -743,7 +851,7 @@ pub fn bind_terrain(
     if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
         feature.keep_rim(rim);
     }
-    loaded
+    (loaded, stand_ins)
 }
 
 /// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is
@@ -798,7 +906,9 @@ fn put_stand_in(
 /// trees' cards handed over (its range's placements made once, each tile
 /// taking its share). With `rims`, each one's ground as a far ring stands
 /// round it ([`grid_of`](crate::stand_in::grid_of): its drawn heights, no
-/// chunk made), which is returned; nothing of it is anyone's ground.
+/// chunk made), which is returned first; nothing of it is a collider.
+/// Returned second: each one's stand-in as ground (#2287), what a point on
+/// it reads until it is in.
 #[allow(clippy::too_many_arguments)]
 fn streamed_out(
     renderer: &mut SceneRenderer,
@@ -808,22 +918,11 @@ fn streamed_out(
     scope: &flint_core::project::AssetScope,
     focus: Option<[f32; 3]>,
     rims: bool,
-) -> Vec<GroundTile> {
+) -> (Vec<GroundTile>, Vec<GroundTile>) {
     // With no focus every tile was made
-    if focus.is_none() {
-        return Vec::new();
-    }
-    let left: Vec<(EntityId, String)> = world
-        .all_entities()
-        .into_iter()
-        .filter(|e| {
-            streams(world, e.id)
-                && !streams_in_at(world, e.id, &scope.project, &scope.scene_dir, focus)
-        })
-        .map(|e| (e.id, e.name))
-        .collect();
+    let left = left_to_stream(world, &scope.project, &scope.scene_dir, focus);
     if left.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     flint_core::scope!("terrain::stand_ins");
     let start = web_time::Instant::now();
@@ -831,6 +930,7 @@ fn streamed_out(
     type RangeKey = (PathBuf, [u32; 3]);
     let mut ranges: Vec<(RangeKey, Option<crate::scatter::Scattered>)> = Vec::new();
     let mut out = Vec::new();
+    let mut stand_ins = Vec::new();
     for (entity, name) in &left {
         let made = {
             let view = world.view(*entity, crate::components::TERRAIN);
@@ -844,6 +944,14 @@ fn streamed_out(
             }
         };
         put_stand_in(renderer, device, queue, world, *entity, &made);
+        stand_ins.push(stand_in_ground(
+            world,
+            *entity,
+            name,
+            &made,
+            &scope.project,
+            &scope.scene_dir,
+        ));
         let key = made.recipe.as_ref().map(|r| {
             let c = &made.config;
             (
@@ -901,7 +1009,7 @@ fn streamed_out(
         left.len(),
         start.elapsed().as_secs_f64() * 1000.0
     );
-    out
+    (out, stand_ins)
 }
 
 /// Build a far ring (#1890, [`crate::far`]) made of `made` into `renderer`

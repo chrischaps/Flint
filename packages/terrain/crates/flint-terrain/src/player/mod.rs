@@ -24,7 +24,7 @@ mod stream;
 mod watch;
 
 use crate::components as comp;
-use crate::scene::bind_terrain;
+use crate::scene::{bind_terrains, LoadedTerrain};
 use flint_geometry::tracks::{TrackSettings, DEFAULT_DEPTH, DEFAULT_PAGES, DEFAULT_TEXEL};
 use flint_package::bind::{BindCtx, GroundCtx, GroundTracks, SceneGround};
 use flint_package::surfaces::GroundGaps;
@@ -74,7 +74,7 @@ impl Package for TerrainPackage {
 /// scene was just bound into (#1888: a range's tiles side by side), and
 /// their ground for the host.
 pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
-    let loaded = bind_terrain(
+    let (loaded, stand_ins) = bind_terrains(
         ctx.gpu.renderer,
         ctx.gpu.device,
         ctx.gpu.queue,
@@ -82,7 +82,8 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
         ctx.bound,
         ctx.focus,
     );
-    crate::scene::ground_of(&loaded)
+    // A streamed tile that is out answers by its stand-in (#2287)
+    crate::scene::ground_with(loaded.iter().map(LoadedTerrain::ground), stand_ins)
 }
 
 /// The ground reader (#1343): the ground [`bind`] would hand back, for a
