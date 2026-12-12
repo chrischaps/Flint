@@ -263,7 +263,7 @@ pub fn rocks(
     entity: EntityId,
     name: &str,
     made: &MadeTerrain,
-    draw: Option<(&mut SceneRenderer, &wgpu::Device)>,
+    draw: Option<(&mut SceneRenderer, &wgpu::Device, &wgpu::Queue)>,
 ) -> Option<crate::rock::Spawned> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
@@ -306,36 +306,122 @@ pub fn rocks(
         .rock
         .iter()
         .enumerate()
-        .map(|(r, rule)| format!("{} {}", rule.name, rocks.of_rule(r).count()))
+        .map(|(r, rule)| {
+            let roofs = rocks.of_rule(r).filter(|p| p.is_roof()).count();
+            match roofs {
+                0 => format!("{} {}", rule.name, rocks.of_rule(r).count()),
+                n => format!("{} {} ({n} roofs)", rule.name, rocks.of_rule(r).count()),
+            }
+        })
         .collect();
-    let triangles: usize = spawned.meshes.iter().map(|m| m.indices.len() / 3).sum();
+    let triangles: usize = spawned.meshes.iter().map(|m| m.triangles()).sum();
+    let snow: usize = spawned.meshes.iter().map(|m| m.snow.triangles()).sum();
     tracing::info!(
-        "Terrain '{name}' rock: {} ({} spawned here, {} meshes, {triangles} triangles)",
+        "Terrain '{name}' rock: {} ({} spawned here, {} meshes, {triangles} triangles, {snow} of them snow)",
         counts.join(", "),
         spawned.pieces,
         spawned.meshes.len()
     );
-    if let Some((renderer, device)) = draw {
-        for mesh in &spawned.meshes {
-            let vertices: Vec<flint_render::Vertex> = (0..mesh.positions.len())
-                .map(|i| flint_render::Vertex {
-                    position: mesh.positions[i],
-                    normal: mesh.normals[i],
-                    color: [mesh.colors[i][0], mesh.colors[i][1], mesh.colors[i][2], 1.0],
-                    uv: [0.0, 0.0],
-                })
-                .collect();
-            let material = flint_import::ImportedMaterial {
-                name: mesh.name.clone(),
-                roughness: mesh.roughness,
-                metallic: 0.0,
-                use_vertex_color: true,
-                ..Default::default()
-            };
-            renderer.load_procedural_mesh(device, &mesh.name, &vertices, &mesh.indices, material);
+    if let Some((renderer, device, queue)) = draw {
+        if !spawned.meshes.is_empty() {
+            let mean = rock_textures(renderer, device, queue);
+            for mesh in &spawned.meshes {
+                upload_rock(renderer, device, mesh, mean);
+            }
         }
     }
     Some(spawned)
+}
+
+/// The rock's textures (#2281), by name: its face's colour and normal map.
+const ROCK_FACE: &str = "terrain_rock#face";
+const ROCK_NORMAL: &str = "terrain_rock#face_normal";
+
+/// What the face's colour averages to, once it has been made.
+static ROCK_MEAN: std::sync::OnceLock<[f32; 3]> = std::sync::OnceLock::new();
+
+/// The rock's textures in the renderer's cache, every mip level: made on
+/// the CPU the first time a renderer draws rock (about a tenth of a second)
+/// and found there by a rebake. The face's colour is a multiplier, so this
+/// returns what it averages to (linear RGB), which a rule's colour is
+/// divided by: the colour is what the rock reads as from afar.
+fn rock_textures(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> [f32; 3] {
+    use flint_pixels::rock;
+    let cached = [ROCK_FACE, ROCK_NORMAL]
+        .iter()
+        .all(|name| renderer.has_texture(name));
+    if let (true, Some(mean)) = (cached, ROCK_MEAN.get()) {
+        return *mean;
+    }
+    flint_core::scope!("terrain::rock_textures");
+    let face = rock::rock_face();
+    let n = rock::ROCK_TEXELS;
+    renderer.remove_texture(ROCK_FACE);
+    renderer.remove_texture(ROCK_NORMAL);
+    renderer.load_texture_rgba_mipmapped(device, queue, ROCK_FACE, n, n, face.albedo, false);
+    renderer.load_texture_rgba_mipmapped(device, queue, ROCK_NORMAL, n, n, face.normal, true);
+    *ROCK_MEAN.get_or_init(|| face.mean)
+}
+
+/// A rule's rock mesh uploaded under its name: the rock textured, its
+/// colour divided by the face's `mean`; the snow on its ledges opaque and
+/// untextured, its edge its own geometry's.
+fn upload_rock(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    mesh: &crate::rock::RockMesh,
+    mean: [f32; 3],
+) {
+    use flint_pixels::rock::ROCK_METRES;
+    let vertices = |part: &crate::rock::RockPart,
+                    metres: f32,
+                    divide: [f32; 3]|
+     -> Vec<flint_render::Vertex> {
+        (0..part.positions.len())
+            .map(|i| {
+                let c = part.colors[i];
+                flint_render::Vertex {
+                    position: part.positions[i],
+                    normal: part.normals[i],
+                    color: [c[0] / divide[0], c[1] / divide[1], c[2] / divide[2], c[3]],
+                    uv: [part.uvs[i][0] / metres, part.uvs[i][1] / metres],
+                }
+            })
+            .collect()
+    };
+    let indices =
+        |part: &crate::rock::RockPart| (0..part.positions.len() as u32).collect::<Vec<u32>>();
+    let mut parts = vec![(
+        vertices(&mesh.rock, ROCK_METRES, mean.map(|m| m.max(1e-3))),
+        indices(&mesh.rock),
+        flint_import::ImportedMaterial {
+            name: format!("{}#rock", mesh.name),
+            roughness: mesh.roughness,
+            metallic: 0.0,
+            use_vertex_color: true,
+            base_color_texture: Some(ROCK_FACE.to_string()),
+            normal_texture: Some(ROCK_NORMAL.to_string()),
+            ..Default::default()
+        },
+    )];
+    if !mesh.snow.positions.is_empty() {
+        parts.push((
+            vertices(&mesh.snow, 1.0, [1.0; 3]),
+            indices(&mesh.snow),
+            flint_import::ImportedMaterial {
+                name: format!("{}#snow", mesh.name),
+                roughness: 0.75,
+                metallic: 0.0,
+                use_vertex_color: true,
+                ..Default::default()
+            },
+        ));
+    }
+    renderer.load_procedural_mesh_parts(device, &mesh.name, parts);
 }
 
 /// The far trees of a terrain's scatter (#1892): each model a rule with an
@@ -687,7 +773,7 @@ pub fn bind_terrain(
             &scope.scene_dir,
         );
         // Its rock (#1988): pieces that stand, a mesh a rule drawn
-        rocks(world, entity, &name, &made, Some((renderer, device)));
+        rocks(world, entity, &name, &made, Some((renderer, device, queue)));
         impostors(
             renderer,
             device,

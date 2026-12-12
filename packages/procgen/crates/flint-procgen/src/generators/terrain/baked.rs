@@ -513,8 +513,11 @@ fn rock_rule() -> Json {
             "bank": { "type": "number", "minimum": 0.0, "default": 0.3, "description": "How far up the face the snow banks against it, in metres. 0: none" },
             "bank_width": { "type": "number", "exclusiveMinimum": 0.0, "default": 2.5, "description": "How far out from the face the bank reaches, in metres" },
             "straight": { "type": "number", "minimum": 0.0, "default": 2.0, "description": "How high the face stays one plane over its foot, in metres: the band a skier slides along meets no edge. Above it the face falls back, broken" },
-            "color": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 3, "maxItems": 3, "default": [0.42, 0.42, 0.45], "description": "The rock's colour, sRGB" },
-            "snow": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": "How white the faces that look up are with snow: 0 bare, 1 all" },
+            "color": { "type": "array", "items": { "type": "number", "minimum": 0.0, "maximum": 1.0 }, "minItems": 3, "maxItems": 3, "default": [0.42, 0.42, 0.45], "description": "The rock's colour, sRGB: what its textured face averages to" },
+            "snow": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.7, "description": "How much snow its ledges hold: 0 bare, 1 every ledge white. It lies by how much a face looks up, toward the back of a ledge and high on a piece, in patches" },
+            "strata": { "type": "number", "exclusiveMinimum": 0.0, "default": 1.0, "description": "How thick the rock's beds are, a scale: 1 is beds 0.25 to 2.2 m thick. The beds lie at the same heights in every rule, so neighbouring pieces read as one face" },
+            "dip": { "type": "number", "minimum": -45.0, "maximum": 45.0, "default": 0.0, "description": "How steeply the beds tilt along the line, in degrees: rising from its first point to its last, falling if under 0" },
+            "overhang": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.4, "description": "The share of a band's runs of pieces with a roof jutting over the face, always a metre and a half above `straight`. A fin has none, nor a line's ends" },
             "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.85, "description": "The rock's roughness" },
             "collider": { "type": "boolean", "default": true, "description": "A static collider on each piece, its hull. false: drawn only" }
         }),

@@ -104,3 +104,21 @@ keep too, because they never draw the floor.
   PR). A triplanar rock material is a later look.
 - A rule's line is in map coordinates, so the recipe author places rock
   exactly where a `line` falloff carves its gully: the two share points.
+
+## As built (#2281)
+
+The later look the consequences name: rock textured and shaped so it reads
+as rock, with no change to the decision. Each face is laid with a tiling
+texture of bedded stone and its normal map (`flint_pixels::rock`), in its
+own plane's coordinates, a standing face unrolled along its level line so a
+bed is one world height in every rule: on a flat face that is what a
+triplanar blend would draw, with no shader change (an unexecuted branch has
+moved golden pixels, #879). Snow is geometry on the faces that look up,
+clipped where its share runs out; alpha cut against a texture drew it as
+square tiles. A piece's length varies, it breaks in three or four
+fractures, and runs of a band's pieces carry a roof: a convex piece of its
+own over the face, at least 1.5 m above `straight`, so the face is still
+one plane to `straight` and every piece convex. Decision 5's cost is now 5
+meshes of 17,672 triangles for the example's 99 pieces (13,532 of them
+snow), about two of its terrain's 64 x 64 chunks (8,192 each): the scene
+pass 0.503 to 0.523 ms at 1080p (RTX 5070 Laptop).

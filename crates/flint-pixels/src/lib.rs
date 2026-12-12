@@ -19,6 +19,7 @@
 //! too, for the same reason.
 
 pub mod impostor;
+pub mod rock;
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -179,6 +179,15 @@ straight = 2.5
 bank = 0.4
 bank_width = 3.0
 color = [0.50, 0.48, 0.47]
+# The rock's look (#2281), each at its default: beds as the drawn texture
+# lays them (`strata`, 1: 0.25 to 2.2 m thick, at the same heights in every
+# rule, so the wall, the lip and the slot show one set of strata), level
+# along the line (`dip`, degrees), and a roof over two runs of pieces in five
+# (`overhang`), always 1.5 m above `straight`, so the band the ball slides
+# along is one plane still.
+strata = 1.0
+dip = 0.0
+overhang = 0.4
 
 # The lip: rock flush with the bench's edge at v 0.47, going +X so its left
 # is the drop. Its top is the bench's own height (`from = "line"`,

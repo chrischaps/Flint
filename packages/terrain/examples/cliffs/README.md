@@ -17,7 +17,12 @@ half metre, its corner at (-160, 0, -160)):
 | **Slot** | `slot` (`side = "both"`, `offset = 3.5`) | x = 0, z -46 to -122 | 7 m between two walls, down the fall line |
 | **Fins** | `fin_west`, `fin_east` (`side = "fin"`) | x = -61 and 64 | blades 2 and 2.4 m thick, alone in the snow |
 
-91 pieces in all, drawn as 5 meshes (one a rule) of 3,640 triangles.
+99 pieces in all (8 of them roofs over the wall), drawn as 5 meshes (one a
+rule) of 17,672 triangles: 4,140 of rock (91 pieces were 3,640 before
+#2281) and 13,532 of the snow on its ledges, each ledge cut in 0.75 m cells
+so the snow's edge is ragged. The rock is textured with bedded stone and a
+normal map made on the CPU at the load (#2281), its beds at the same heights
+in every rule.
 
 ## Files
 
@@ -50,15 +55,21 @@ python3 packages/terrain/examples/cliffs/playtests/cliffs_check.py --flint targe
 
 ## The numbers
 
-Measured on 2026-12-11 (debug build, Windows):
+Measured on 2026-12-11, the traverse again on 2026-12-12 (Windows):
 
 - **The slot** is 6.999 to 7.001 m between its colliders at all 28 places
   the gauge measures, 1.2 m over the snow.
 - **The traverse**: the red ball runs the wall's foot at 13.8 m/s, pressed
-  into it with 260 N, along 15 of its pieces, and is at most 0.016 m off the
-  snow (the blue ball on the open bench: 0.001). It rises at most 0.36 m/s,
+  into it with 260 N, along 17 of its pieces, and is at most 0.016 m off the
+  snow (the blue ball on the open bench: 0.001). It rises at most 0.25 m/s,
   which is it climbing back up the bank after drifting off the face (the
-  blue ball: 0.11).
+  blue ball: 0.11). Before #2281 varied the pieces' lengths it passed 15
+  and rose 0.36 m/s.
+- **The look's cost** (#2281; release, RTX 5070 Laptop, Vulkan, 1080p,
+  `--gpu-time 300` from the scene's camera, three runs alternated with the
+  untextured rock): the scene pass 0.503 to 0.523 ms at p50, the frame 2.34
+  to 2.49 ms at best, inside the runs' spread. Its textures take 0.14 s of
+  the first load (rows on every core; the web makes them in turn).
 - Before the fixes it was 0.17 m off the snow and rising 1.9 m/s: the bank
   dropped 0.4 m at the face, since the ground inside the rock wasn't
   banked, and a piece cut as a chord across the line's bend sat 2 cm
