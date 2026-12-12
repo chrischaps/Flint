@@ -160,12 +160,24 @@ impl GroundField {
 /// [`at`](Self::at), answered by whichever tile the point is on: a package
 /// reads it from the run's resources, the `terrain` script module from its
 /// own copy.
+///
+/// A streamed range's tile that is out (#1889) has no tile here, but it has
+/// a stand-in (#2287): the coarse ground its stand-in draws (#1893), which
+/// answers a point on it until the tile is in. Stand-ins are never anyone's
+/// collider, so a body there still waits for the tile (#1975's `GroundGaps`
+/// says where; #1990's holds bring it in).
 #[derive(Debug, Clone)]
 pub struct SceneGround {
     /// Its terrains, in the order the scene names them (a streamed range,
-    /// #1889: in the order they came in); never empty. Each is shared, so a
-    /// copy of the ground (the `terrain` module's) costs no heights.
+    /// #1889: in the order they came in); never empty, but on a streamed
+    /// range whose every tile is out, where [`stand_ins`](Self::stand_ins)
+    /// answer alone. Each is shared, so a copy of the ground (the `terrain`
+    /// module's) costs no heights.
     pub tiles: Vec<std::sync::Arc<GroundTile>>,
+    /// Each streamed tile's stand-in as ground (#2287), in or out: what a
+    /// point on a tile that is out reads, the shape drawn there. Empty for
+    /// a ground that doesn't stream.
+    pub stand_ins: Vec<std::sync::Arc<GroundTile>>,
 }
 
 /// One terrain of a scene's ground: its heights, where it lies, and what
@@ -333,7 +345,20 @@ impl SceneGround {
     fn of(tiles: impl IntoIterator<Item = GroundTile>) -> Self {
         Self {
             tiles: tiles.into_iter().map(std::sync::Arc::new).collect(),
+            stand_ins: Vec::new(),
         }
+    }
+
+    /// The same ground with `stand_ins` (#2287): each streamed tile's
+    /// coarse ground, read where its tile is out.
+    pub fn with_stand_ins(mut self, stand_ins: impl IntoIterator<Item = GroundTile>) -> Self {
+        self.stand_ins = stand_ins.into_iter().map(std::sync::Arc::new).collect();
+        self
+    }
+
+    /// Whether nothing is left to answer: no tile and no stand-in.
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty() && self.stand_ins.is_empty()
     }
 
     /// `tile` in place of the one of its entity, else after the others
@@ -355,6 +380,8 @@ impl SceneGround {
     }
 
     /// Its first terrain: the scene's only one, unless it lays a range.
+    /// Panics on a ground of stand-ins alone, which only a streamed range
+    /// whose every tile went out is.
     pub fn first(&self) -> &GroundTile {
         &self.tiles[0]
     }
@@ -365,25 +392,46 @@ impl SceneGround {
     }
 
     /// The tile world (x, z) is on: the first whose map holds it (two that
-    /// share an edge agree on it), else the nearest, whose edge answers.
+    /// share an edge agree on it); else, on a streamed range, the stand-in
+    /// of the tile that is out there (#2287); else the nearest tile, whose
+    /// edge answers.
     pub fn tile_at(&self, x: f32, z: f32) -> &GroundTile {
+        if let Some(tile) = self.tiles.iter().find(|t| t.distance(x, z) <= 0.0) {
+            return tile;
+        }
+        if let Some(stand_in) = self.stand_ins.iter().find(|t| t.distance(x, z) <= 0.0) {
+            return stand_in;
+        }
+        // Off every map: the nearest edge, a tile's while any is in
+        let nearest = if self.tiles.is_empty() {
+            &self.stand_ins
+        } else {
+            &self.tiles
+        };
         let mut best = (f32::INFINITY, 0);
-        for (i, tile) in self.tiles.iter().enumerate() {
+        for (i, tile) in nearest.iter().enumerate() {
             let away = tile.distance(x, z);
-            if away <= 0.0 {
-                return tile;
-            }
             if away < best.0 {
                 best = (away, i);
             }
         }
-        &self.tiles[best.1]
+        &nearest[best.1]
+    }
+
+    /// Whether world (x, z) is answered by a stand-in (#2287): on a
+    /// streamed tile that is out, so its height is the coarse shape drawn
+    /// there, and nothing stands on it yet.
+    pub fn stands_in(&self, x: f32, z: f32) -> bool {
+        !self.tiles.iter().any(|t| t.distance(x, z) <= 0.0)
+            && self.stand_ins.iter().any(|t| t.distance(x, z) <= 0.0)
     }
 
     /// Height, normal and layer weights at world (x, z), in one call: what a
     /// package asks from its fixed step (`ctx.resources.get::<SceneGround>()`),
-    /// answered by the tile the point is on. A point off every map reads the
-    /// nearest edge's.
+    /// answered by the tile the point is on. On a streamed tile that is out,
+    /// its stand-in's (#2287: the coarse shape drawn there, within the
+    /// stand-in's error of the tile's; [`stands_in`](Self::stands_in) says
+    /// so). A point off every map reads the nearest edge's.
     pub fn at(&self, x: f32, z: f32) -> GroundPoint {
         self.tile_at(x, z).at(x, z)
     }
@@ -737,6 +785,53 @@ mod tests {
             (hit[0] - 100.0).abs() < 1e-3 && (hit[1] - 25.0).abs() < 1e-3,
             "{hit:?}"
         );
+    }
+
+    /// A flat tile `size` metres a side at `x`, its ground at `y`.
+    fn flat(entity: u64, x: f32, y: f32, size: f32) -> GroundTile {
+        GroundTile {
+            entity: EntityId(entity),
+            name: format!("t{entity}"),
+            grid: HeightGrid {
+                columns: 2,
+                rows: 2,
+                heights: vec![0.0; 4],
+                width: size,
+                depth: size,
+            },
+            origin: [x, y, 0.0],
+            heightmap: Heightmap::from_raw(vec![0.0; 4], 2, 2),
+            size: [size, size],
+            height_scale: 1.0,
+            chunks: 1,
+            splat: None,
+            range: None,
+        }
+    }
+
+    /// #2287: a tile in answers on its map, a stand-in where no tile in
+    /// does, and off every map the nearest tile in's edge (a stand-in's
+    /// with none in).
+    #[test]
+    fn a_stand_in_answers_where_its_tile_is_out() {
+        let ground = SceneGround::one(flat(1, 0.0, 10.0, 100.0))
+            .with_stand_ins([flat(1, 0.0, 12.0, 100.0), flat(2, 100.0, 300.0, 100.0)]);
+        assert_eq!(ground.height(50.0, 50.0), 10.0);
+        assert!(!ground.stands_in(50.0, 50.0));
+        assert_eq!(ground.height(150.0, 50.0), 300.0);
+        assert!(ground.stands_in(150.0, 50.0));
+        // Off every map: the tile in's edge, as before
+        assert_eq!(ground.height(400.0, 50.0), 10.0);
+        assert!(!ground.stands_in(400.0, 50.0));
+        // Every tile out: the stand-ins answer alone
+        let out = SceneGround {
+            tiles: Vec::new(),
+            stand_ins: Vec::new(),
+        }
+        .with_stand_ins([flat(2, 100.0, 300.0, 100.0)]);
+        assert!(!out.is_empty());
+        assert_eq!(out.height(400.0, 50.0), 300.0);
+        assert_eq!(out.at(150.0, 50.0).normal, [0.0, 1.0, 0.0]);
     }
 
     #[test]

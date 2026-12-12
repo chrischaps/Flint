@@ -505,7 +505,10 @@ def check_package_line(line, where, packages, problems, allow, toml_table):
 class Owners:
     """Who provides what (#1535): each component, scene table and script
     module to the package whose manifest lists it, from `flint package list
-    --json`, and each script function to its module."""
+    --json`, and each script function to its module. A style's
+    `[post_process.styles.<name>]` table (#1998) is a field of the kernel's
+    `post_process` that a style package gives its meaning: the package whose
+    `fields` list it is the style's."""
 
     KINDS = {"components": "component", "scene_tables": "table", "script_modules": "module"}
 
@@ -518,6 +521,9 @@ class Owners:
             for key, kind in self.KINDS.items():
                 for item in p.get(key) or []:
                     self.of[(kind, item)] = p["name"]
+            for field in p.get("fields") or []:
+                if field.startswith(STYLE_FIELD):
+                    self.of[("style", field[len(STYLE_FIELD):])] = p["name"]
         self.functions = functions
 
     def owner(self, kind, item):
@@ -525,6 +531,8 @@ class Owners:
 
     @staticmethod
     def shown(kind, item):
+        if kind == "style":
+            return f"`[{STYLE_FIELD}{item}]`"
         return f"`[{item}]`" if kind == "table" else f"the `{item}` module" if kind == "module" else f"`{item}`"
 
 
@@ -536,6 +544,10 @@ SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 SPAN_POS_RE = re.compile(r"`([^`]+)`")
 SPAN_JOIN_RE = re.compile(r"^(?:,\s*|\s+and\s+|,\s+and\s+|\s+or\s+)$")
 MODULE_AFTER_RE = re.compile(r"^\s+(?:script\s+)?modules?\b")
+# A style's table, `[post_process.styles.<name>]` (#1998): the style
+# package's, though `post_process` is the kernel's
+STYLE_FIELD = "post_process.styles."
+STYLE_SPAN_RE = re.compile(r"^\[\s*post_process\.styles\.([a-z][a-z0-9_]*)\s*\]$")
 TABLE_SPAN_RE = re.compile(r"^\[+\s*([a-z][a-z0-9_]*)(?:\.[^\]]*)?\s*\]+$")
 # What a TOML block documents: `[entities.<e>.<component>]`, a prefab
 # override's `[prefabs.<p>.overrides.<e>.<component>]`, else the table its
@@ -570,9 +582,12 @@ def line_claims(text, owners):
                 run = []
         for k, s in enumerate(spans):
             word = s.group(1).strip()
+            sm = STYLE_SPAN_RE.match(word)
             tm = TABLE_SPAN_RE.match(word)
             if k in modules:
                 kind = "module"
+            elif sm:
+                kind, word = "style", sm.group(1)
             elif tm:
                 kind, word = "table", tm.group(1)
             elif owners.owner("component", word):
@@ -611,6 +626,8 @@ def documented(lines, owners):
                         out.append((n, "component", parts[4]))
                     elif parts[0] not in ("entities", "prefabs"):
                         out.append((n, "table", parts[0]))
+                        if parts[:2] == ["post_process", "styles"] and len(parts) >= 3:
+                            out.append((n, "style", parts[2]))
             continue
         for selectors in REGION_RE.findall(line):
             for sel in selectors.split():
@@ -790,6 +807,36 @@ def self_test():
     ]:
         if got != want:
             failed.append(f"check_page_owners: got {got}, want {want}")
+    # A style's table is its package's, though `post_process` is the kernel's
+    # (#1998): a section showing it under the kernel's line alone fails, a
+    # style no manifest names (a user style a page makes up) passes
+    def styled(kuwahara_fields):
+        listed = [pkg("engine", "kernel", scene_tables=["post_process"]),
+                  pkg("kuwahara", "standard", fields=kuwahara_fields),
+                  pkg("contour", "standard", fields=["post_process.styles.contour"])]
+        return Owners(listed, {})
+
+    s = styled(["post_process.styles.kuwahara", "post_process.kuwahara_enabled"])
+    kuwahara = "`kuwahara`, a standard package: its `[post_process.styles.kuwahara]` table."
+    styles_page = "\n".join([
+        "# P", "", "> **Package:** `engine`, the kernel.", "",
+        "## Paint", "", "{line}", "", "```toml", "[post_process.styles.kuwahara]", "radius = 4",
+        "[post_process.styles.greyscale]", "[post_process]", "```",
+    ])
+    if line_claims(kuwahara, s) != ([("kuwahara", "style", "kuwahara")], ["kuwahara"]):
+        failed.append(f"line_claims: got {line_claims(kuwahara, s)} for a style's table")
+    for got, want in [
+        (run(styles_page.replace("{line}", "Prose."), s),
+         [(10, "`[post_process.styles.kuwahara]` is the `kuwahara` package's, but the Package lines over it say `engine`")]),
+        (run(styles_page.replace("{line}", "> **Package:** " + kuwahara), s), []),
+        (run("# K\n\n> **Package:** " + kuwahara + "\n", styled(["post_process.kuwahara_enabled"])), []),
+        (run("# K\n\n> **Package:** " + kuwahara + "\n",
+             Owners([pkg("engine", "kernel"), pkg("kuwahara", "standard"),
+                     pkg("contour", "standard", fields=["post_process.styles.kuwahara"])], {})),
+         [(3, "the Package line gives `[post_process.styles.kuwahara]` to `kuwahara`, but the `contour` package provides it")]),
+    ]:
+        if got != want:
+            failed.append(f"check_page_owners (styles): got {got}, want {want}")
     # Where a page lives (#1563): a music page whose title line says another
     # package fails; so does a book page naming a feature package
     global _PACKAGE_PAGES

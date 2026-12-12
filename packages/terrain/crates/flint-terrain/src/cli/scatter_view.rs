@@ -3,7 +3,7 @@
 //! The editor draws no trees, so a stand's radius or a route's gap moved in
 //! the Scatter section changed nothing on screen until a scene loaded the
 //! recipe. This overlay is the rule's placements as a scene plants them
-//! ([`scatter::place`] over the editor's bake at its seed), a dot a tree in
+//! ([`scatter::place_beside_rock`] over the editor's bake at its seed), a dot a tree in
 //! the rule's colour, painted over the view through the host's
 //! [`Editor::overlay`](flint_viewer::host::Editor::overlay). A dot the
 //! ground hides from the camera isn't painted, so a ridge's far side reads
@@ -79,7 +79,7 @@ pub(super) struct Placed {
     pub scattered: Scattered,
     /// Each rule's count, by index.
     pub counts: Vec<usize>,
-    /// How long [`scatter::place`] took, ms.
+    /// How long [`scatter::place_beside_rock`] took, ms.
     pub took_ms: f64,
 }
 
@@ -157,9 +157,9 @@ impl ScatterView {
 }
 
 /// Every rule's placements over the bake `maps` at `seed`, standing on
-/// `heights` (the drawn heights, `resolution`² of them): `scatter::place`,
+/// `heights` (the drawn heights, `resolution`² of them): `scatter::place_beside_rock`,
 /// as a scene made from the recipe alone calls it (`scatter::placed`:
-/// `Tested::bake`, the PNG-quantized heights, the recipe's size).
+/// `Tested::bake`, the PNG-quantized heights, the recipe's size, its rock).
 pub(super) fn place(
     spec: &TerrainSpec,
     maps: &TerrainMaps,
@@ -171,7 +171,26 @@ pub(super) fn place(
     let res = maps.resolution;
     let scattered = if heights.len() == (res * res) as usize {
         let drawn = Heightmap::from_raw(heights.to_vec(), res, res);
-        scatter::place(spec, &Tested::bake(maps), &drawn, config, seed)
+        // The recipe's rock, placed as a scene places it (`source::rocks_of`
+        // over the PNG heights at the recipe's size), so the dots keep off
+        // it as the scene's trees do (#2280)
+        let rocks = (!spec.rock.is_empty()).then(|| {
+            crate::rock::Grid {
+                samples: res,
+                width: config.width,
+                depth: config.depth,
+                scale: config.height_scale,
+            }
+            .place(&spec.rock, seed, &|i| heights[i])
+        });
+        scatter::place_beside_rock(
+            spec,
+            &Tested::bake(maps),
+            &drawn,
+            config,
+            seed,
+            rocks.as_ref(),
+        )
     } else {
         Scattered::default()
     };
@@ -423,4 +442,62 @@ pub(super) fn note(spec: &TerrainSpec, placed: &Placed) -> String {
         },
         placed.took_ms
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rock::Grid;
+
+    /// The Cliffs example (#1988) with #2280's close-out forest rule: the
+    /// overlay's dots keep off the rock as a scene's trees do, so no dot
+    /// stands where the scene plants no tree.
+    #[test]
+    fn the_overlays_trees_keep_off_the_rock_as_a_scenes_do() {
+        const SEED: u64 = 1988;
+        let text = include_str!("../../../../../terrain/examples/cliffs/cliffs.terrain.toml");
+        let mut spec: TerrainSpec = toml::from_str(text).unwrap();
+        spec.scatter = vec![toml::from_str(
+            "name = \"forest\"\nmodel = \"pine\"\ndensity = 0.02\nspacing = 4.0\n\
+                 slope_max = 1.2\nscale = [0.8, 1.2]\n\
+                 collider = { radius = 0.25, height = 6.0 }\n",
+        )
+        .unwrap()];
+        let maps = crate::bake(&spec, SEED);
+        let heights = maps.png_heights();
+        let config = TerrainConfig {
+            width: spec.geometry.width,
+            depth: spec.geometry.depth,
+            height_scale: spec.geometry.height_scale,
+            ..Default::default()
+        };
+        let placed = place(&spec, &maps, &heights, &config, SEED);
+        let rocks = Grid {
+            samples: maps.resolution,
+            width: config.width,
+            depth: config.depth,
+            scale: config.height_scale,
+        }
+        .place(&spec.rock, SEED, &|i| heights[i]);
+        let drawn = Heightmap::from_raw(heights.clone(), maps.resolution, maps.resolution);
+        let blind = scatter::place(&spec, &Tested::bake(&maps), &drawn, &config, SEED);
+
+        let near = |p: &scatter::Placement| rocks.keeps(p.position[0], p.position[2], 2.0);
+        assert!(
+            blind.placements.iter().filter(|p| near(p)).count() > 10,
+            "the recipe plants trees in its rock when blind to it"
+        );
+        let inside = placed
+            .scattered
+            .placements
+            .iter()
+            .filter(|p| near(p))
+            .count();
+        assert_eq!(inside, 0, "{inside} dots stand within 2 m of a rock piece");
+        assert!(
+            placed.counts[0] > 500,
+            "the forest still grows: {:?}",
+            placed.counts
+        );
+    }
 }

@@ -431,6 +431,121 @@ mod tests {
         }
     }
 
+    /// #2287: on a 2 x 2 range with only its first tile in, a point on each
+    /// tile that is out reads that tile's stand-in: within what the coarse
+    /// level leaves out of the tile's own ground (the most at any of the
+    /// tile's vertices bounds it everywhere, both surfaces being bilinear
+    /// over the tile's cells), with near the tile's own weights. Until #2287
+    /// it read the tile in's nearest edge.
+    #[test]
+    fn a_point_on_a_tile_that_is_out_reads_its_stand_in() {
+        use crate::Terrain;
+        use flint_geometry::ground::{GroundTile, SceneGround};
+        let (dir, project, world, ids) = range_world(false);
+        let made: Vec<_> = ids
+            .iter()
+            .map(|&id| made(&world, id, &project, &dir))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        let corner = |i: usize| {
+            let o = made[i].tile.as_ref().unwrap().offset;
+            [-128.0 + o[0], 5.0, -128.0 + o[1]]
+        };
+        let splat = |i: usize| made[i].splat.weights(&project, &dir).unwrap();
+        let tiles: Vec<GroundTile> = (0..4)
+            .map(|i| {
+                let m = &made[i];
+                let range = m.tile.as_ref().map(|t| t.range.clone());
+                Terrain::generate_tile(&m.heightmap, &m.config, range).ground(
+                    ids[i],
+                    "tile",
+                    &m.config,
+                    corner(i),
+                    splat(i),
+                )
+            })
+            .collect();
+        let stand_ins = (0..4).map(|i| {
+            let m = &made[i];
+            crate::stand_in::ground(
+                &m.heightmap,
+                &m.config,
+                m.tile.as_ref().map(|t| &t.range),
+                ids[i],
+                "tile",
+                corner(i),
+                splat(i),
+            )
+        });
+        let ground = SceneGround::one(tiles[0].clone()).with_stand_ins(stand_ins);
+        let before = SceneGround::one(tiles[0].clone());
+
+        // Each tile's coarse error: the most its stand-in parts from one
+        // of its own vertices
+        let error: Vec<f32> = (0..4)
+            .map(|k| {
+                let (t, s) = (&tiles[k], &ground.stand_ins[k]);
+                let g = &t.grid;
+                let mut most = 0f32;
+                for r in 0..g.rows {
+                    for c in 0..g.columns {
+                        let x = t.origin[0] + c as f32 * g.width / (g.columns - 1) as f32;
+                        let z = t.origin[2] + r as f32 * g.depth / (g.rows - 1) as f32;
+                        most = most.max((s.height(x, z) - t.height(x, z)).abs());
+                    }
+                }
+                most
+            })
+            .collect();
+
+        let (mut sum, mut sum_before, mut n) = (0f32, 0f32, 0);
+        let (mut agree, mut agree_before) = (0u32, 0u32);
+        for i in 0..64 {
+            for j in 0..64 {
+                let (x, z) = (-128.0 + i as f32 * 4.0 + 1.3, -128.0 + j as f32 * 4.0 + 1.7);
+                let k = tiles.iter().position(|t| t.distance(x, z) <= 0.0).unwrap();
+                let (truth, read) = (tiles[k].at(x, z), ground.at(x, z));
+                if k == 0 {
+                    assert_eq!(read, truth, "({x}, {z}) on the tile in");
+                    assert!(!ground.stands_in(x, z));
+                    continue;
+                }
+                assert!(ground.stands_in(x, z), "({x}, {z})");
+                let off = (read.height - truth.height).abs();
+                assert!(
+                    off <= error[k] + 1e-3,
+                    "({x}, {z}) on tile {k}: {off} m off, its stand-in {} at most",
+                    error[k]
+                );
+                // The surface's kind, against the tile's
+                agree += (read.layer() == truth.layer()) as u32;
+                agree_before += (before.at(x, z).layer() == truth.layer()) as u32;
+                assert!(read.normal[1] > 0.3, "({x}, {z}): {read:?}");
+                sum += off;
+                sum_before += (before.height(x, z) - truth.height).abs();
+                n += 1;
+            }
+        }
+        // On this 60 m ridged, eroded relief of 128 m tiles a ridge parts
+        // up to 19 m from its 32 m stand-in cells; on the mean (measured
+        // 2026-12-12) 3.1 m off, where the nearest edge read 10.7
+        let (mean, mean_before) = (sum / n as f32, sum_before / n as f32);
+        assert!(
+            mean_before > 3.0 * mean,
+            "stand-ins {mean} m, nearest edge {mean_before} m"
+        );
+        // Its weights are the tile's averaged over 4 x 4 texels: on this
+        // speckled map (slope rules on eroded ridges at 4 m) they part by
+        // 0.33 a point summed over the four layers, but the surface's kind
+        // is the tile's at 86% of the points (measured 2026-12-12), where
+        // the nearest edge's was right at 63%
+        let (agree, agree_before) = (agree as f32 / n as f32, agree_before as f32 / n as f32);
+        assert!(
+            agree > 0.8 && agree > agree_before + 0.1,
+            "the layer agrees at {agree} of the points, the edge's at {agree_before}"
+        );
+    }
+
     /// A tile's scatter keeps to its own area: the four tiles' trees are the
     /// range's, each on one tile, none twice.
     #[test]

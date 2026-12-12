@@ -141,7 +141,7 @@ A bullet below that names a feature in a line or two has its full text in one of
 
 ## Documentation Pipeline
 
-A change a game can notice (a scene or schema key, a script function, a CLI flag, a format, a look) gets a changelog fragment, `bash scripts/changelog.sh new <issue> <slug>`, never an edit to `CHANGELOG.md` (#788). A change the book describes gets a flint-book PR too, checked against the code.
+A change a game can notice (a scene or schema key, a script function, a CLI flag, a format, a look) gets a changelog fragment, `bash scripts/changelog.sh new <issue> <slug>`, never an edit to `CHANGELOG.md` (#788). A change the book describes gets a flint-book branch too, named on the PR's `Book-branch:` line and landed when the PR merges (`docs/CLAUDE.md`), checked against the code.
 
 ## Project Structure
 
