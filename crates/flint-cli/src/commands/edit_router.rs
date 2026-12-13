@@ -180,6 +180,11 @@ pub struct EditArgs {
     #[arg(long)]
     pub show_skeleton: bool,
 
+    /// Terrain: draw where each scatter rule grows, a dot a tree in its
+    /// rule's colour (G in the window)
+    #[arg(long)]
+    pub show_scatter: bool,
+
     /// Loop the --sequence regardless of its `loop` setting (model)
     #[arg(long)]
     pub sequence_loop: bool,
@@ -350,6 +355,7 @@ fn flag_kinds(args: &EditArgs) -> Vec<(&'static str, &'static [EditorKind])> {
     flag(args.sequence_loop, "--sequence-loop", MODEL);
     flag(!args.pose_bones.is_empty(), "--pose-bone", MODEL);
     flag(args.show_skeleton, "--show-skeleton", MODEL);
+    flag(args.show_scatter, "--show-scatter", &[K::Terrain]);
     flag(
         args.anim_time.is_some(),
         "--anim-time",
@@ -549,6 +555,7 @@ pub(crate) fn run_in(args: EditArgs, points: &Points) -> Result<()> {
                     height: options.height,
                     no_grid: args.no_grid,
                     auto_orbit: args.auto_orbit,
+                    show_scatter: false,
                 },
             )?)
         }
@@ -561,6 +568,7 @@ pub(crate) fn run_in(args: EditArgs, points: &Points) -> Result<()> {
                 height: options.height,
                 no_grid: args.no_grid,
                 auto_orbit: false,
+                show_scatter: args.show_scatter,
             })?)
         }
         K::Particles => {

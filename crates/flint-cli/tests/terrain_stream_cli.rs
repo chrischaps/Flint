@@ -268,6 +268,59 @@ fn a_held_point_a_kilometre_from_the_camera_has_ground_a_body_stands_on() {
     );
 }
 
+/// #2287: a point on a streamed tile that is out reads its stand-in's
+/// ground, not the nearest tile in's edge. Stand-in Ground
+/// (`tests/fixtures/scenes/terrain/stand_in_ground.scene.toml`): a 2 x 2
+/// range of 512 m tiles on a 400 m slope, the camera on the south-west
+/// tile. The script puts a crate 1 m over `terrain_height` at (800, 900)
+/// on the north-east tile with no hold, as SkiMountain's restart put its
+/// skier, then holds the point in.
+/// Measured (2026-12-12): out, the point reads 395.37 m; in, 395.68 (the
+/// stand-in steps 32 m); the in tile's corner, which it read before, is
+/// 201.73. The crate waits where it was put, lands once the tile is in and
+/// rests 1.04 m over the snow, 0.21 m above where it was put. Headless
+/// (the ground reader) and rendered (the scene binder) read alike.
+#[test]
+fn a_point_on_a_tile_that_is_out_reads_its_stand_in_not_another_tiles_edge() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/stand_in_ground.scene.toml");
+    let headless = playtest_report(scene);
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["--json", "playtest"])
+        .arg(scene)
+        .args(["--render", "--timeout", "60"])
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&headless).expect("one JSON document");
+    let rendered: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    assert_eq!(*log, rendered["log"], "the binder and the reader differ");
+    let num = |key: &str| {
+        log[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {report:#}"))
+    };
+
+    // Out at first, in once held
+    assert_eq!(log["ready_before"], false, "{report:#}");
+    assert_eq!(log["ready_after"], true, "{report:#}");
+    // Out, within a stand-in's error of the tile's ground; what it read
+    // before was the in tile's corner, 190 m down the slope
+    let (read_out, read_in) = (num("read_out"), num("read_in"));
+    assert!((read_out - read_in).abs() < 1.0, "{report:#}");
+    assert!((num("corner") - read_in).abs() > 100.0, "{report:#}");
+    // Put there, the crate waited (no ground), then landed and rests on it
+    assert_eq!(num("waited"), num("put"), "{report:#}");
+    assert!((num("rest") - num("put")).abs() < 1.0, "{report:#}");
+    assert!((num("over_ground") - 1.0).abs() < 0.1, "{report:#}");
+}
+
 /// A still binds the tiles within their load radius of its camera and no
 /// others: Stream Flight's camera stands over the west tile of the middle
 /// row, 216 m from the next.
@@ -632,6 +685,64 @@ fn a_tiles_tracks_are_drawn_again_when_it_streams_back_in() {
         .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
         .count();
     assert!(marked > 500, "only {marked} pixels show the tracks");
+}
+
+/// Stream Tracks' first frame as `flint playtest --render` draws it, as RGB.
+fn tracks_played(name: &str) -> image::RgbImage {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["playtest", TRACKS, "--render", "--screenshot"])
+        .arg(&out_png)
+        .args(["--width", "320", "--height", "180"])
+        .args(["--screenshot-at", "0", "--exit-after", "0.5"])
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    image::open(&out_png).unwrap().to_rgb8()
+}
+
+/// Pixels of `a` and `b` more than 8 levels apart in any channel.
+fn pixels_apart(a: &image::RgbImage, b: &image::RgbImage) -> usize {
+    a.pixels()
+        .zip(b.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
+        .count()
+}
+
+/// #2288: a rendered playtest draws a script's stamps, as `flint render
+/// --scripts` does. Its stages are lent the offscreen GPU, so the terrain
+/// uploads the pages the skier's grooves dirtied; they were lent the
+/// window's, which a playtest hasn't, and the snow stayed untouched. Its
+/// first frame is `flint render`'s at 0, and the same flight with no
+/// tracks is another frame.
+#[test]
+fn a_rendered_playtest_draws_the_tracks_flint_render_draws() {
+    let Some([rendered, _]) = tracks_moments("rendered", &[]) else {
+        return;
+    };
+    let Some([bare, _]) = tracks_moments("rendered_bare", &["--set", "skier.script.enabled=false"])
+    else {
+        return;
+    };
+    let rendered = image::load_from_memory(&rendered).unwrap().to_rgb8();
+    let bare = image::load_from_memory(&bare).unwrap().to_rgb8();
+    let played = tracks_played("played");
+    let marked = pixels_apart(&played, &bare);
+    assert!(marked > 500, "only {marked} pixels show the tracks");
+    // Its first frame, as flint render's at 0: the stamps of the scripts'
+    // on_init drawn in the frame after them, not one later (the tracked
+    // pipelines are built at the sync, which the player runs after its
+    // renderer's prepare)
+    let apart = pixels_apart(&played, &rendered);
+    assert_eq!(
+        apart, 0,
+        "pixels apart from flint render's frame ({marked} mark the tracks)"
+    );
 }
 
 /// #1987: a playtest reads a track where it was pressed whether its tile

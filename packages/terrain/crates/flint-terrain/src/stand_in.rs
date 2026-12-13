@@ -183,6 +183,118 @@ fn grid_uv(g: u32, res: u32, chunks: u32) -> f32 {
     (chunk as f32 + k as f32 / res as f32) / chunks as f32
 }
 
+/// The stand-in as ground (#2287): what `terrain_height` and
+/// `SceneGround::at` read on the tile while it is out. Its heights are the
+/// stand-in's vertices (the tile's every `step`th drawn vertex), so a point
+/// reads the shape drawn there, within what the coarse level leaves out of
+/// the tile (bilinear between them, where the stand-in draws two
+/// triangles: the same at every vertex). Its normals are central
+/// differences of those, one-sided at its edges. Its weights are a range
+/// tile's splat window averaged over `step` texels a side, its window
+/// moved to match ([`coarse_splat`]): a range's splat is as fine as its
+/// heights (the Range's, 4 MB a tile). About `1 / step²` of the tile's
+/// heights and weights.
+pub fn ground(
+    heightmap: &Heightmap,
+    config: &TerrainConfig,
+    range: Option<&RangeTile>,
+    entity: flint_core::EntityId,
+    name: &str,
+    origin: [f32; 3],
+    splat: Option<flint_geometry::ground::SplatWeights>,
+) -> flint_geometry::ground::GroundTile {
+    let res = config.chunk_resolution.max(2);
+    let chunks_x = ((heightmap.width - 1) as f32 / res as f32).ceil().max(1.0) as u32;
+    let chunks_z = ((heightmap.depth - 1) as f32 / res as f32).ceil().max(1.0) as u32;
+    let step = step_of(res);
+    let (wx, wz) = (chunks_x * res / step + 1, chunks_z * res / step + 1);
+    let mut samples = Vec::with_capacity((wx * wz) as usize);
+    for b in 0..wz {
+        let v = grid_uv(b * step, res, chunks_z);
+        for a in 0..wx {
+            samples.push(heightmap.sample(grid_uv(a * step, res, chunks_x), v));
+        }
+    }
+    let coarse = Heightmap::from_raw(samples, wx, wz);
+    let grid = HeightGrid {
+        columns: wx as usize,
+        rows: wz as usize,
+        heights: coarse
+            .heights()
+            .iter()
+            .map(|h| h * config.height_scale)
+            .collect(),
+        width: config.width,
+        depth: config.depth,
+    };
+    // Its edges read its own samples again, not the neighbours' fine ones
+    let mut range = range.map(|r| RangeTile {
+        ring: flint_geometry::heightmap::HeightRing::of_edges(&coarse),
+        ..r.clone()
+    });
+    // A range's window, coarse as its heights; a terrain of its own keeps
+    // its map, which it reads with no window to move
+    let splat = match (splat, range.as_mut()) {
+        (Some(splat), Some(range)) => Some(coarse_splat(&splat, step, &mut range.splat_window)),
+        (splat, _) => splat,
+    };
+    flint_geometry::ground::GroundTile {
+        entity,
+        name: name.to_string(),
+        grid,
+        origin,
+        heightmap: coarse,
+        size: [config.width, config.depth],
+        height_scale: config.height_scale,
+        chunks: 0,
+        splat,
+        range,
+    }
+}
+
+/// `splat` averaged over blocks of `step` texels a side (the last ones
+/// what is left), and `window` (a range tile's `[u scale, u offset, v
+/// scale, v offset]` into it) moved so a point reads the block its texel
+/// is in at the block's centre, as the fine map reads a texel at its own.
+pub fn coarse_splat(
+    splat: &flint_geometry::ground::SplatWeights,
+    step: u32,
+    window: &mut [f32; 4],
+) -> flint_geometry::ground::SplatWeights {
+    let step = step.max(1);
+    let (w, h) = (splat.width.div_ceil(step), splat.height.div_ceil(step));
+    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+    for bz in 0..h {
+        for bx in 0..w {
+            let mut sum = [0u32; 4];
+            let mut n = 0;
+            for z in bz * step..((bz + 1) * step).min(splat.height) {
+                for x in bx * step..((bx + 1) * step).min(splat.width) {
+                    let at = (z * splat.width + x) as usize * 4;
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += splat.rgba[at + k] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            rgba.extend(sum.map(|s| ((s + n / 2) / n) as u8));
+        }
+    }
+    // A texel's place in blocks: the fine map's coordinate times its
+    // texels, over `step` and the coarse map's texels
+    let (ku, kv) = (
+        splat.width as f32 / (step * w) as f32,
+        splat.height as f32 / (step * h) as f32,
+    );
+    *window = [
+        window[0] * ku,
+        window[1] * ku,
+        window[2] * kv,
+        window[3] * kv,
+    ];
+    flint_geometry::ground::SplatWeights::new(w, h, rgba).expect("whole blocks")
+}
+
 /// `heightmap`'s drawn vertex grid at `config`'s size: every vertex's
 /// height as its chunk draws it, which is
 /// [`Terrain::height_grid`](crate::Terrain::height_grid)'s answer with no
@@ -298,6 +410,62 @@ mod tests {
         assert_eq!((ours.columns, ours.rows), (theirs.columns, theirs.rows));
         assert_eq!(ours.heights, theirs.heights);
         assert_eq!((ours.width, ours.depth), (theirs.width, theirs.depth));
+    }
+
+    /// Its ground (#2287) stands exactly at the stand-in's every vertex:
+    /// a point on a tile that is out reads the shape drawn there.
+    #[test]
+    fn its_ground_meets_every_vertex_it_draws() {
+        let (hm, config) = bumpy();
+        let one = stand_in(&hm, &config, None);
+        let origin = [10.0, -3.0, 20.0];
+        let ground = ground(
+            &hm,
+            &config,
+            None,
+            flint_core::EntityId(1),
+            "t",
+            origin,
+            None,
+        );
+        let grid = 5 * 5;
+        assert_eq!((ground.grid.columns, ground.grid.rows), (5, 5));
+        for p in &one.positions[..grid] {
+            let at = ground.height(p[0] + origin[0], p[2] + origin[2]);
+            assert!((at - (p[1] + origin[1])).abs() < 1e-4, "{p:?}: {at}");
+        }
+        assert_eq!(ground.size, [config.width, config.depth]);
+    }
+
+    /// A coarse splat (#2287) reads a ramp where the fine map does, through
+    /// its moved window: a block's mean is the ramp at the block's centre.
+    /// Even with a last block cut short (66 texels in blocks of 4).
+    #[test]
+    fn a_coarse_splat_reads_a_ramp_where_the_fine_one_does() {
+        for (width, window) in [
+            (64u32, [1.0f32, 0.0, 1.0, 0.0]),
+            (66, [0.9, 0.04, 0.8, 0.1]),
+        ] {
+            let rgba: Vec<u8> = (0..width * 8)
+                .flat_map(|i| {
+                    let x = (i % width) as f32;
+                    [(x * 255.0 / width as f32) as u8, 0, 0, 255]
+                })
+                .collect();
+            let fine = flint_geometry::ground::SplatWeights::new(width, 8, rgba).unwrap();
+            let mut moved = window;
+            let coarse = coarse_splat(&fine, 4, &mut moved);
+            assert_eq!((coarse.width, coarse.height), (width.div_ceil(4), 2));
+            let read = |s: &flint_geometry::ground::SplatWeights, w: [f32; 4], u: f32| {
+                s.sample(u * w[0] + w[1], 0.5 * w[2] + w[3])[0]
+            };
+            // Away from the ends, where the two clamp differently
+            for k in 2..=18 {
+                let u = k as f32 / 20.0;
+                let (a, b) = (read(&fine, window, u), read(&coarse, moved, u));
+                assert!((a - b).abs() < 0.02, "{width} u {u}: {a} {b}");
+            }
+        }
     }
 
     #[test]

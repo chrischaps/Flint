@@ -481,6 +481,7 @@ fn scatter_rule() -> Json {
                     "height": { "type": "number", "exclusiveMinimum": 0.0, "description": "The capsule's height, from the ground up" }
                 }))
             ], "default": false, "description": "A static collider on each placement: `{ radius, height }`, or `false` (the default) for none" },
+            "rock_clearance": { "type": "number", "minimum": 0.0, "default": 2.0, "description": "Metres of snow kept between a trunk (its collider's radius, when it has one) and the recipe's rock (#2280): no placement in a piece, in the way between a wall's line and its face, or within this of either. 0 lets a tree stand against a face" },
             "max": { "type": "integer", "minimum": 0, "description": "At most this many placements; the rest are left out. A terrain places at most 100,000, with a warning past it" },
             "impostor": table("impostor", "Past a distance each placement draws as its impostor (#1892): a card baked from the model, all of a kind in one draw. Unset: a mesh at every distance", json!({
                 "distance": { "type": "number", "exclusiveMinimum": 0.0, "default": 250.0, "description": "Metres from the camera to a tree where its card starts to take over from its mesh (times the draw-distance scale)" },

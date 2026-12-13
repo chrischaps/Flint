@@ -11,6 +11,7 @@
 pub mod check;
 mod editor;
 mod save;
+mod scatter_view;
 
 pub use editor::TerrainEditApp;
 

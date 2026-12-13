@@ -36,7 +36,7 @@ impl ScriptModule for TerrainModule {
     fn declare(&self, m: &mut Module<'_>) {
         m.func(
             "terrain_height",
-            "The world-space height of the terrain's drawn surface at world (x, z), wherever its transform puts it.",
+            "The world-space height of the terrain's drawn surface at world (x, z), wherever its transform puts it. On a streamed tile that isn't in, its stand-in's: the coarse shape drawn there (terrain_ready_at says when the tile is in).",
         )
         .arg("x", Num)
         .arg("z", Num)

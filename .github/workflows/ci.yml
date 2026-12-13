@@ -187,7 +187,8 @@ jobs:
       # environment page (`flint env --check-book`), the crate table
       # (`flint-arch-analyzer --check-book`) and docs-check over its pages,
       # on every push there and nightly. A change here the book describes
-      # gets a companion PR there.
+      # names a book branch on its PR's `Book-branch:` line, which the
+      # book's sync lands when the PR merges (book-sync.yml, docs/CLAUDE.md).
       #
       # What stays here is docs-check over this repository's own prose
       # (#375): every `--flag` on a `flint` command line in the CLAUDE.md

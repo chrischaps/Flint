@@ -832,7 +832,24 @@ impl TerrainFeature {
         let gpu = self
             .tracks
             .get_or_insert_with(|| tracks::TrackGpu::new(device));
-        gpu.sync(device, queue, &mut self.terrains, field)
+        let synced = gpu.sync(device, queue, &mut self.terrains, field);
+        // Their pipelines now, not at the next prepare (#2288): the player
+        // prepares its renderer before the stage that calls this, so the
+        // first stamps would wait a frame to be drawn
+        self.build_tracked(device);
+        synced
+    }
+
+    /// The tracked lit pipelines (#1987), the first time a terrain has
+    /// tracks over it: at the sync that put them there, or the prepare
+    /// after the lit pipeline is built.
+    fn build_tracked(&mut self, device: &wgpu::Device) {
+        if self.tracked.is_some() || self.tracked_count() == 0 {
+            return;
+        }
+        if let (Some(lit), Some(tracks)) = (&self.pipeline, &self.tracks) {
+            self.tracked = Some(Arc::new(lit.tracked_pipelines(device, tracks.layout())));
+        }
     }
 
     /// How many drawn terrains have tracks over them (#1987).
@@ -1133,12 +1150,8 @@ impl RenderFeature for TerrainFeature {
                 self.layered = Some(Self::layered_pipeline(cx.device, lit, key));
             }
         }
-        // Tracks over a terrain (#1987): their pipelines, the first frame
-        if self.tracked.is_none() && self.tracked_count() > 0 {
-            if let (Some(lit), Some(tracks)) = (&self.pipeline, &self.tracks) {
-                self.tracked = Some(Arc::new(lit.tracked_pipelines(cx.device, tracks.layout())));
-            }
-        }
+        // Tracks over a terrain (#1987): their pipelines, if no sync built them
+        self.build_tracked(cx.device);
         // A debug view of a terrain (#1692): its pipelines and, for the two
         // wireframes, each chunk shape's edges, made the first frame one draws
         let lines = wireframe(cx.debug);

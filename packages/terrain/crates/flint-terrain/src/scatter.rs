@@ -616,6 +616,7 @@ fn range_placements(
         recipe.seed,
         limit,
         None,
+        made.rocks.as_deref(),
     )
 }
 
@@ -673,7 +674,40 @@ pub fn place(
     config: &TerrainConfig,
     seed: u64,
 ) -> Scattered {
-    place_up_to(spec, tested, heightmap, config, seed, SCATTER_LIMIT, None)
+    place_up_to(
+        spec,
+        tested,
+        heightmap,
+        config,
+        seed,
+        SCATTER_LIMIT,
+        None,
+        None,
+    )
+}
+
+/// [`place`] beside the recipe's placed `rocks` (#2280): a dart whose
+/// trunk would stand in a piece, in the way between a wall's line and its
+/// face, or within its rule's `rock_clearance` of either is dropped, as one
+/// its tests refuse. No rock, or none near, places what [`place`] does.
+pub fn place_beside_rock(
+    spec: &TerrainSpec,
+    tested: &Tested<'_>,
+    heightmap: &Heightmap,
+    config: &TerrainConfig,
+    seed: u64,
+    rocks: Option<&crate::rock::Rocks>,
+) -> Scattered {
+    place_up_to(
+        spec,
+        tested,
+        heightmap,
+        config,
+        seed,
+        SCATTER_LIMIT,
+        None,
+        rocks,
+    )
 }
 
 /// What a far ring's `[[scatter]]` places (#1944): every rule's trees as
@@ -704,12 +738,15 @@ pub fn far_placed(
         seed,
         SCATTER_LIMIT,
         Some(far),
+        None,
     )
 }
 
 /// [`place`] with `limit` in place of [`SCATTER_LIMIT`]: a range's, which
 /// is the limit once a tile (#1888). With `far`, a far ring's
-/// ([`far_placed`]): every rule cards alone.
+/// ([`far_placed`]): every rule cards alone. With `rocks`, beside them
+/// ([`place_beside_rock`]).
+#[allow(clippy::too_many_arguments)]
 fn place_up_to(
     spec: &TerrainSpec,
     tested: &Tested<'_>,
@@ -718,6 +755,7 @@ fn place_up_to(
     seed: u64,
     limit: usize,
     far: Option<&FarGround<'_>>,
+    rocks: Option<&crate::rock::Rocks>,
 ) -> Scattered {
     let mut out = Scattered::default();
     // Spawned placements and cards alone count toward their own limits
@@ -742,6 +780,7 @@ fn place_up_to(
             seed,
             cap,
             far,
+            rocks.filter(|r| !r.is_empty()),
             &mut out.placements,
         );
         let n = kept.unwrap_or(0);
@@ -773,6 +812,7 @@ fn place_rule(
     seed: u64,
     cap: usize,
     far: Option<&FarGround<'_>>,
+    rocks: Option<&crate::rock::Rocks>,
     out: &mut Vec<Placement>,
 ) -> Option<usize> {
     let choices = rule.choices();
@@ -824,6 +864,11 @@ fn place_rule(
     let mut taken: Vec<Option<[f32; 2]>> = vec![None; window.0 * window.1];
     let reach = (rule.spacing / cell).ceil() as i64;
     let thin = rule.impostor.map_or(0.0, |i| i.thin);
+    let [lo, hi] = rule.scale;
+    // How far a trunk keeps off rock (#2280): its rule's clearance and its
+    // collider's radius at its scale
+    let trunk = rule.collider.capsule().map_or(0.0, |(radius, _)| radius);
+    let clearance = rule.rock_clearance.max(0.0);
     let mut kept = 0;
 
     for row in rws {
@@ -873,6 +918,12 @@ fn place_rule(
             if keep >= (chance * weight).min(1.0) {
                 continue;
             }
+            // Off the rock (#2280): it draws nothing, so with none near the
+            // forest is the one it always was
+            let scale = lo + (hi - lo) * size;
+            if rocks.is_some_and(|rocks| rocks.keeps(x, z, clearance + trunk * scale)) {
+                continue;
+            }
             let (wc, wr) = ((column - c0) as i64, (row - r0) as i64);
             let crowded = (-reach..=reach).any(|dz| {
                 (-reach..=reach).any(|dx| {
@@ -907,8 +958,6 @@ fn place_rule(
                 })
                 .unwrap_or(choices.last().expect("not empty"))
                 .0;
-            let [lo, hi] = rule.scale;
-            let scale = lo + (hi - lo) * size;
             let ground = match far {
                 None => heightmap.sample(u, v) * config.height_scale,
                 Some(_) => h * config.height_scale,
@@ -1191,12 +1240,13 @@ pub fn placed(
     }
     flint_core::scope!("terrain::scatter");
     Some(match &made.tile {
-        None => place(
+        None => place_beside_rock(
             spec,
             &Tested::of(&recipe.maps, &made.heightmap, &made.config, drawn_splat),
             &made.heightmap,
             &made.config,
             recipe.seed,
+            made.rocks.as_deref(),
         ),
         Some(tile) => tile_placements(spec, recipe, made, tile),
     })
@@ -1232,6 +1282,10 @@ pub fn scatter_made(
         ms: start.elapsed().as_secs_f64() * 1000.0,
     })
 }
+
+#[cfg(test)]
+#[path = "scatter/rock_tests.rs"]
+mod rock_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1320,6 +1374,17 @@ mod tests {
             (forest.len(), fingerprint(&forest)),
             (FOREST_COUNT, FOREST_PRINT)
         );
+        // #2280's second done-when: a recipe with no rock, or rock that
+        // placed nothing, scatters tree for tree as before
+        for rocks in [None, Some(&crate::rock::Rocks::default())] {
+            let tested = Tested::bake(&maps);
+            let beside = place_beside_rock(&spec, &tested, &heightmap, &config, 11, rocks);
+            let beside = beside.placements;
+            assert_eq!(
+                (beside.len(), fingerprint(&beside)),
+                (FOREST_COUNT, FOREST_PRINT)
+            );
+        }
 
         let (mut spec, maps, hm, config) = ramp(129);
         let mut rule = pines(0.3);
