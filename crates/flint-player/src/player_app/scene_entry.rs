@@ -100,6 +100,8 @@ impl PlayerApp {
             // sounds load and its scripts start, so the first note and
             // on_init both have them. Placed by the same id as the saves.
             self.load_user_audio();
+            // The debug panels' opacity, as the last run left it (#2300)
+            self.load_panel_opacity();
         }
 
         self.start_scene_systems(entry, look_names)?;

@@ -624,6 +624,8 @@ pub(super) struct Saves {
     pub(super) loaded: Option<flint_runtime::Loaded>,
     /// The player's own bus volumes' file and its write (#1217).
     pub(super) audio: super::user_audio::UserAudio,
+    /// The debug panels' opacity's file and its write (#2300).
+    pub(super) panel_opacity: super::panel_opacity::PanelOpacity,
 }
 
 impl Default for Saves {
@@ -634,6 +636,7 @@ impl Default for Saves {
             user_config_dir: crate::user_files::config_dir(),
             loaded: None,
             audio: Default::default(),
+            panel_opacity: Default::default(),
         }
     }
 }

@@ -120,6 +120,8 @@ pub mod playtest;
 pub mod playtest_warnings;
 #[cfg(test)]
 mod procgen_extension_tests;
+// The debug panels' opacity between runs (#2300)
+mod panel_opacity;
 mod quality;
 // A rebind captures a whole stick for an axis2d action (#1828)
 #[cfg(test)]
