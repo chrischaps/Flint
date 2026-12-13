@@ -34,11 +34,15 @@
 //! them when it goes (replaced, or not seen by a frame's walk).
 //!
 //! What extraction reads beyond the entity turns the shortcut off for the
-//! frame (`update_from_world`'s `keeps`): the wireframe overlay and normal
-//! arrows (made per draw) and motion holds (the drawn matrix is the held
-//! one). The style mask, selection, instancing and shallow wooze read the
-//! items after extraction, so they need nothing here.
+//! frame (`update_from_world`'s `keeps`): normal arrows (made per draw) and
+//! motion holds (the drawn matrix is the held one). The style mask,
+//! selection, instancing and shallow wooze read the items after extraction,
+//! so they need nothing here. Under the wireframe views each kept item
+//! brings its lines (#2297, `wire_overlay.rs`) from the edges its mesh
+//! already has; an entity with a mesh whose edges aren't made is read
+//! afresh, since its record holds no triangles to make them from.
 
+use super::wire_overlay::WireEdges;
 use super::{Blend, Draw, DrawBindCache, DrawCall, DrawItem, DrawList};
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
@@ -122,6 +126,11 @@ pub(super) struct KeptEntity {
 }
 
 impl KeptEntity {
+    /// Its items' bind cache keys and draws, in the order they're pushed.
+    pub fn items(&self) -> impl Iterator<Item = ((EntityId, u32), &DrawCall)> {
+        self.items.iter().map(|item| (item.bind_key, &item.draw))
+    }
+
     /// Pin (or unpin) the bind cache entries its items hold.
     fn pin(&self, cache: &mut DrawBindCache, kept: bool) {
         for item in &self.items {
@@ -154,7 +163,9 @@ impl KeptDraws {
     /// is made from now (its chain in `world`, the caches' stamps),
     /// touching their shared materials for `frame`. The entity's kept
     /// record, or `None`, having pushed nothing, when it must be read
-    /// afresh. An entity never kept costs one map lookup.
+    /// afresh. An entity never kept costs one map lookup. With `wires`
+    /// (the wireframe views are on), only when every item's mesh has its
+    /// edges there.
     #[allow(clippy::too_many_arguments)]
     pub fn reuse(
         &mut self,
@@ -165,10 +176,20 @@ impl KeptDraws {
         frame: u64,
         cache: &mut DrawBindCache,
         draws: &mut DrawList,
+        wires: Option<&WireEdges>,
     ) -> Option<&KeptEntity> {
         let kept = self.entities.get_mut(&id)?;
         if kept.binds != cache.stamp || Some(kept.made) != Made::of(world, id, meshes, textures) {
             return None;
+        }
+        if let Some(wires) = wires {
+            if !kept
+                .items
+                .iter()
+                .all(|item| wires.has(&item.draw.index_buffer))
+            {
+                return None;
+            }
         }
         for item in &kept.items {
             // A few materials shared by the whole forest: these stay in

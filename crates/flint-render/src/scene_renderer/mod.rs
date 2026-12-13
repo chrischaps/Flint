@@ -30,6 +30,7 @@ mod stats;
 mod style_mask;
 mod style_stages;
 mod views;
+mod wire_overlay;
 
 pub use binding::{BoundScene, SceneBinding};
 pub use capture::HeldFrameCapture;
@@ -501,7 +502,8 @@ pub struct SceneRenderer {
     /// particle draws, culled per camera by flags.
     draws: DrawList,
     debug_state: DebugState,
-    wireframe_overlay_draws: Vec<DrawCall>,
+    /// The wireframe views' lines and the edges they're drawn from (#2297).
+    wire_overlay: wire_overlay::WireEdges,
     normal_arrow_draws: Vec<DrawCall>,
     skeleton_overlay_draws: Vec<DrawCall>,
     tonemapping_enabled: bool,
@@ -764,7 +766,7 @@ impl SceneRenderer {
             grid_draw,
             draws,
             debug_state: DebugState::default(),
-            wireframe_overlay_draws: Vec::new(),
+            wire_overlay: wire_overlay::WireEdges::default(),
             normal_arrow_draws: Vec::new(),
             skeleton_overlay_draws: Vec::new(),
             tonemapping_enabled: true,
@@ -1009,7 +1011,7 @@ impl SceneRenderer {
             return;
         }
         self.draws.clear_extracted();
-        self.wireframe_overlay_draws.clear();
+        self.wire_overlay.draws.clear();
         self.normal_arrow_draws.clear();
         self.extract_frame = self.extract_frame.wrapping_add(1);
 
@@ -1089,9 +1091,10 @@ impl SceneRenderer {
         let hidden = world.hidden_entities();
 
         // A still model entity pushes its items of the frame before (#1831),
-        // unless the frame reads more than the entity: debug views made per
-        // draw, or motion holds (the drawn matrix is the held one)
-        let keeps = !need_overlay && !need_normals && !self.motion_hold.any();
+        // unless the frame reads more than the entity: normal arrows (made
+        // per draw), or motion holds (the drawn matrix is the held one). The
+        // wireframe views' lines come with its items (#2297)
+        let keeps = !need_normals && !self.motion_hold.any();
         if !keeps {
             self.kept_draws.clear(&mut self.draw_bind_cache);
         }
@@ -1107,6 +1110,9 @@ impl SceneRenderer {
                     continue;
                 }
                 if keeps {
+                    // Under the wireframe views, only an entity whose
+                    // meshes' edges are made (its triangles aren't kept)
+                    let wires = need_overlay.then_some(&self.wire_overlay);
                     if let Some(kept) = self.kept_draws.reuse(
                         id,
                         world,
@@ -1115,7 +1121,22 @@ impl SceneRenderer {
                         self.extract_frame,
                         &mut self.draw_bind_cache,
                         &mut self.draws,
+                        wires,
                     ) {
+                        if need_overlay {
+                            for (key, draw) in kept.items() {
+                                self.wire_overlay.push(
+                                    device,
+                                    &self.layouts,
+                                    &mut self.draw_bind_cache,
+                                    tex_cache_ref,
+                                    self.extract_frame,
+                                    key,
+                                    wire_overlay::Lined::of(draw),
+                                    || None,
+                                );
+                            }
+                        }
                         if let Some(mesh) = self.ray_meshes.get(&kept.asset) {
                             ray_scene.add(id, mesh.clone(), kept.matrix);
                         }
@@ -1236,6 +1257,7 @@ impl SceneRenderer {
         self.kept_draws
             .retain_frame(frame, &mut self.draw_bind_cache);
         self.draw_bind_cache.retain_frame(frame);
+        self.wire_overlay.retain_frame(frame);
         self.ray_scene = Arc::new(ray_scene);
 
         // Who each draw is, for a GPU debugger's draw markers (#1083)

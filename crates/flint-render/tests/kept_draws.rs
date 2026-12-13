@@ -3,7 +3,8 @@
 //! read afresh, and the frame is the one a renderer reading everything
 //! draws, pixel for pixel. Every change that could alter an entity's items
 //! makes it read again: its own write, an ancestor's, a reparent, a mesh
-//! replaced, a debug view that reads per draw.
+//! replaced, a debug view that reads per draw. The wireframe views keep
+//! them too (#2297), their lines made once a mesh.
 //!
 //! "Fresh" is a new renderer's first frame of the same world: it has kept
 //! nothing, so it reads every entity.
@@ -33,7 +34,16 @@ struct Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
-    let lease = shared_gpu::lease()?;
+    gpu_from(shared_gpu::lease()?)
+}
+
+/// The device with no other test beside: for one that counts the GPU
+/// objects frames make, which are the process's.
+fn gpu_alone() -> Option<Gpu> {
+    gpu_from(shared_gpu::lease_alone()?)
+}
+
+fn gpu_from(lease: shared_gpu::Lease) -> Option<Gpu> {
     let shared = lease.gpu;
     let target = |format, usage| {
         shared.device.create_texture(&wgpu::TextureDescriptor {
@@ -68,6 +78,15 @@ fn gpu() -> Option<Gpu> {
 }
 
 macro_rules! gpu_or_skip {
+    (alone) => {
+        match gpu_alone() {
+            Some(g) => g,
+            None => {
+                flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+                return;
+            }
+        }
+    };
     () => {
         match gpu() {
             Some(g) => g,
@@ -435,21 +454,90 @@ fn a_debug_view_made_per_draw_reads_every_entity() {
     gpu.frame(&mut renderer, &world);
     gpu.frame(&mut renderer, &world);
 
-    renderer.set_debug_mode(DebugMode::WireframeOverlay);
-    let (overlay, stats) = gpu.frame(&mut renderer, &world);
-    assert_eq!(
-        stats.kept_entities, 0,
-        "the overlay's lines are made per draw"
-    );
+    // Normal arrows are made per draw (the wireframe views aren't: #2297)
+    assert!(renderer.toggle_normal_arrows());
+    let (arrows, stats) = gpu.frame(&mut renderer, &world);
+    assert_eq!(stats.kept_entities, 0, "the arrows are made per draw");
     let mut fresh = gpu.renderer(1.5);
-    fresh.set_debug_mode(DebugMode::WireframeOverlay);
-    let (fresh_overlay, _) = gpu.frame(&mut fresh, &world);
-    assert_eq!(differing(&overlay, &fresh_overlay), 0);
+    assert!(fresh.toggle_normal_arrows());
+    let (fresh_arrows, _) = gpu.frame(&mut fresh, &world);
+    assert_eq!(differing(&arrows, &fresh_arrows), 0);
 
-    renderer.set_debug_mode(DebugMode::Pbr);
+    assert!(!renderer.toggle_normal_arrows());
     let (back, stats) = gpu.frame(&mut renderer, &world);
     assert_eq!(stats.read_entities, MODELS);
     assert_eq!(differing(&back, &gpu.fresh(&world, 1.5)), 0);
+}
+
+/// The wireframe views (#2297) drew every mesh's lines from nothing each
+/// frame: its edges found again, its vertices copied black, four buffers
+/// and two bind groups a mesh, and no entity kept. Now a still entity is
+/// kept under them, a steady frame makes no GPU object, and the picture is
+/// a fresh renderer's.
+#[test]
+fn the_wireframe_views_keep_still_entities_and_make_nothing_a_steady_frame() {
+    // Alone: the counts are the process's
+    let gpu = gpu_or_skip!(alone);
+    for mode in [DebugMode::WireframeOverlay, DebugMode::WireframeOnly] {
+        let mut world = grove();
+        let mut renderer = gpu.renderer(1.5);
+        let (shaded, _) = gpu.frame(&mut renderer, &world);
+        gpu.frame(&mut renderer, &world);
+
+        // The first frame of the view reads the first post afresh (a kept
+        // record has no triangles to make its mesh's edges from); every
+        // other post shares its mesh, so is kept with the edges it made
+        renderer.set_debug_mode(mode);
+        let (first, stats) = gpu.frame(&mut renderer, &world);
+        assert_eq!(
+            (stats.kept_entities, stats.read_entities),
+            (MODELS - 1, 1),
+            "{mode:?}"
+        );
+        assert!(differing(&shaded, &first) > 0, "{mode:?}: the lines show");
+        for _ in 0..3 {
+            gpu.frame(&mut renderer, &world);
+        }
+        renderer.frame_gpu_calls();
+        for n in 0..5 {
+            let (kept, stats) = gpu.frame(&mut renderer, &world);
+            assert_eq!(
+                (stats.kept_entities, stats.read_entities),
+                (MODELS, 0),
+                "{mode:?}: kept under the view"
+            );
+            let calls = renderer.frame_gpu_calls();
+            assert_eq!(
+                calls.created(),
+                0,
+                "{mode:?}: steady frame {n} made {}",
+                calls.created_line()
+            );
+            assert_eq!(differing(&first, &kept), 0, "{mode:?}: a kept frame");
+        }
+
+        // A post moved: its lines move with it, the rest stay kept
+        let post = world.get_id("post_1_1").unwrap();
+        world
+            .set_field(
+                post,
+                "transform",
+                "position",
+                toml::Value::try_from([0.75, 0.0, 0.75]).unwrap(),
+            )
+            .unwrap();
+        let (moved, stats) = gpu.frame(&mut renderer, &world);
+        assert_eq!((stats.kept_entities, stats.read_entities), (MODELS - 1, 1));
+        assert!(differing(&first, &moved) > 0, "{mode:?}: the move shows");
+        let mut fresh = gpu.renderer(1.5);
+        fresh.set_debug_mode(mode);
+        let (fresh_moved, _) = gpu.frame(&mut fresh, &world);
+        assert_eq!(differing(&moved, &fresh_moved), 0, "{mode:?}");
+
+        renderer.set_debug_mode(DebugMode::Pbr);
+        let (back, _) = gpu.frame(&mut renderer, &world);
+        assert_eq!(differing(&back, &gpu.fresh(&world, 1.5)), 0, "{mode:?}");
+    }
 }
 
 /// What `prepare` costs the frame `per_frame` model entities arrive among
