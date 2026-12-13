@@ -1,0 +1,48 @@
+# Rock on a range that streams (#2279): 256 m of gentle slope cut 2 x 2
+# into 128 m tiles at 2 m texels, small enough to bake in a debug test,
+# and one `[[rock]]` rule: a red fin 4 m thick across the south-west tile.
+# The tiles of `stream_rock.scene.toml` say `load_radius`, so the fin's
+# tile goes when the camera flies to the far corner and comes back with
+# it; its pieces (the colliders) go and come with the tile, its mesh is
+# drawn all the while.
+
+[meta]
+name = "stream_rock"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 2279
+
+[geometry]
+width = 256.0
+depth = 256.0
+height_scale = 20.0
+resolution = 129
+chunk_resolution = 16
+tiles = 2
+
+# A slope rising north, 20 m over the range
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 1.0
+blend = "add"
+amplitude = 1.0
+
+[[splat_rules]]
+layer = 0
+
+# The fin: astride z = 64 from x = 26 to x = 102, all on tile [0, 0], 8 m
+# over its foot; red and bare, so a still finds it
+[[rock]]
+name = "wall"
+points = [[0.1, 0.25], [0.4, 0.25]]
+side = "fin"
+offset = 2.0
+height = 8.0
+piece = 6.0
+color = [0.85, 0.08, 0.06]
+snow = 0.0

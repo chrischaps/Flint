@@ -34,7 +34,10 @@ half metre, its corner at (-160, 0, -160)):
   (`traverse_done`, `open_traverse_done`).
 - `playtests/cliffs.input`: the playtest's checks; `playtests/cliffs_check.py`
   plays it twice, as CI does, and fails unless both pass with byte-identical
-  reports.
+  reports; then plays it twice again on the Cliffs as a range that streams
+  (#2279: the recipe with `tiles = 2`, the terrain four tiles each with a
+  `load_radius`, written into a scratch project), and fails unless the
+  streamed slot reads as the whole Cliffs' to the bit.
 
 ## Run it
 
@@ -65,3 +68,10 @@ Measured on 2026-12-11 (debug build, Windows):
   behind the next, whose end kicked the ball 2.45 m/s off the face.
 - The whole playtest (10.6 s, 640 frames, the recipe baked first) runs in
   1.2 s.
+- **As a streamed range** (#2279, 2026-12-12): cut 2 x 2, the same 91
+  pieces stand in the same places (the slot's two walls on two tiles), the
+  slot reads 6.999 to 7.001 m at the same 28 places to the bit, and the
+  traverse runs along 15 pieces across the tiles' border, 0.016 m off the
+  snow (rising 0.359 m/s against 0.356). From 500 m with every tile out the
+  rock stands on the stand-ins: the still differs from the whole Cliffs'
+  only where the stand-ins' coarser ground meets the rock's foot.
