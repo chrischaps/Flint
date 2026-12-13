@@ -1,0 +1,4 @@
+### An Opacity slider for the debug panels: F2, F3 and F4 see-through together (#2300)
+**Package.** engine
+**What changed.** The rightmost debug column (F3/F4) now opens with an **Opacity** slider, 20% to 100%. It sets one value that F2's stats overlay, every column and every bottom strip all use, so you can watch the scene change behind the numbers you are tuning. Only the panels' backgrounds fade; as they thin, the grey labels lighten toward white so they stay readable over a bright scene. The value stays when a panel is closed and opened again, and the player saves it between runs in `<config>/flint/debug_panels.toml` (`debug_panels.user.toml` under `--save-dir`; a playtest saves nothing). For a host that draws its own panels: `flint_package::hud::panel_opacity` / `set_panel_opacity` / `panel_fill` / `see_through_text` / `see_through`.
+**What to do.** Nothing. The panels stay opaque until you move the slider.
