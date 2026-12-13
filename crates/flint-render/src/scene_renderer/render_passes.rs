@@ -1124,7 +1124,7 @@ impl SceneRenderer {
         }
 
         // Update wireframe overlay transforms
-        for draw in &self.wireframe_overlay_draws {
+        for draw in &self.wire_overlay.draws {
             let uniforms = TransformUniforms {
                 view_proj,
                 model: draw.model,
@@ -1340,7 +1340,7 @@ impl SceneRenderer {
 
         // Wireframe lines: the overlay pipeline (LessEqual, unbiased since #944)
         render_pass.set_pipeline(&self.pipelines.main.overlay_line_pipeline);
-        for draw in &self.wireframe_overlay_draws {
+        for draw in &self.wire_overlay.draws {
             render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
             render_pass.set_bind_group(1, &*draw.material_bind_group, &[]);
             render_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));
@@ -1418,7 +1418,7 @@ impl SceneRenderer {
         if self.debug_state.mode == DebugMode::WireframeOverlay && twins.is_none() {
             let group = PassGroup::open(render_pass, "Wireframe overlay");
             render_pass.set_pipeline(&self.pipelines.main.overlay_line_pipeline);
-            for draw in &self.wireframe_overlay_draws {
+            for draw in &self.wire_overlay.draws {
                 render_pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                 render_pass.set_bind_group(1, &*draw.material_bind_group, &[]);
                 render_pass.set_vertex_buffer(0, draw.vertex_buffer.slice(..));

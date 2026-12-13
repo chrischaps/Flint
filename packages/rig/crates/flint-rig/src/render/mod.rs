@@ -124,8 +124,54 @@ struct RigDraw {
     /// Translucent only for its soft edge (#582).
     soft_edge_only: bool,
     /// Unique-edge index buffer for the wireframe views (shares the skinned
-    /// vertex buffer, so the lines follow the pose).
-    wire: Option<(CountedBuffer, u32)>,
+    /// vertex buffer, so the lines follow the pose), kept in [`Wires`].
+    wire: Option<(Arc<CountedBuffer>, u32)>,
+}
+
+/// Each skinned mesh's unique edges while the wireframe views draw it
+/// (#2297): made once from its triangles, not every frame, and dropped the
+/// first prepare that draws none of them. Keyed by the mesh's index buffer,
+/// which each entry holds so its address keys no other.
+#[derive(Default)]
+struct Wires {
+    edges: std::collections::HashMap<usize, WireEdges>,
+}
+
+struct WireEdges {
+    _source: Arc<CountedBuffer>,
+    /// `None`: the mesh has no triangle.
+    lines: Option<(Arc<CountedBuffer>, u32)>,
+    touched: u64,
+}
+
+impl Wires {
+    /// `skinned`'s edges, made the first frame a view draws it.
+    fn of(
+        &mut self,
+        device: &wgpu::Device,
+        skinned: &GpuSkinnedMesh,
+        frame: u64,
+    ) -> Option<(Arc<CountedBuffer>, u32)> {
+        let key = Arc::as_ptr(&skinned.index_buffer) as usize;
+        let entry = self.edges.entry(key).or_insert_with(|| {
+            let indices = mesh::triangles_to_wireframe_indices(&skinned.triangle_indices());
+            let lines = (!indices.is_empty()).then(|| {
+                let buffer = device.create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Skinned Wireframe Index Buffer"),
+                    contents: bytemuck::cast_slice(&indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                (Arc::new(buffer), indices.len() as u32)
+            });
+            WireEdges {
+                _source: skinned.index_buffer.clone(),
+                lines,
+                touched: frame,
+            }
+        });
+        entry.touched = frame;
+        entry.lines.clone()
+    }
 }
 
 /// GPU skinning's render feature.
@@ -146,6 +192,8 @@ pub struct RigFeature {
     draws: Vec<RigDraw>,
     /// Counts prepares, for the bone binds' eviction.
     frame: u64,
+    /// The wireframe views' edges (#2297).
+    wires: Wires,
 }
 
 impl RigFeature {
@@ -531,18 +579,7 @@ impl RigFeature {
             // list, indexed into the same skinned vertex buffer so the lines
             // are posed by the bone matrices exactly like the surface.
             let wire = if need_overlay {
-                let wire_indices =
-                    mesh::triangles_to_wireframe_indices(&gpu_mesh.triangle_indices());
-                (!wire_indices.is_empty()).then(|| {
-                    let buf =
-                        cx.device
-                            .create_buffer_init_counted(&wgpu::util::BufferInitDescriptor {
-                                label: Some("Skinned Wireframe Index Buffer"),
-                                contents: bytemuck::cast_slice(&wire_indices),
-                                usage: wgpu::BufferUsages::INDEX,
-                            });
-                    (buf, wire_indices.len() as u32)
-                })
+                self.wires.of(cx.device, gpu_mesh, self.frame)
             } else {
                 None
             };
@@ -840,6 +877,7 @@ impl RenderFeature for RigFeature {
         // Drop the bone binds no draw used this frame
         let frame = self.frame;
         self.skinning.bone_binds.retain(|_, b| b.touched == frame);
+        self.wires.edges.retain(|_, e| e.touched == frame);
     }
 
     fn camera(&mut self, _: &CameraCx<'_>) {
