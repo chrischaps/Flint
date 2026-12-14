@@ -43,8 +43,24 @@ pub const CACHE_EXTENSION: &str = "terrain-maps";
 /// Bakes a process keeps in memory.
 const MEMORY_BAKES: usize = 4;
 
-/// Bakes the disk tier keeps (the most recently made or used).
-const DISK_BAKES: usize = 16;
+/// What the disk tier keeps: the newest bakes (the most recently made or
+/// used) while there are at most 16 of them and they come to at most 1 GB
+/// (#2144). A bake's file is 8 bytes a texel, so that is the last 14 of the
+/// Range's (3073², 72 MB), 7 at 4097² (a hair over 128 MB each) and 3 at 6145².
+#[cfg(not(target_arch = "wasm32"))]
+const DISK: DiskLimits = DiskLimits {
+    bakes: 16,
+    bytes: 1 << 30,
+};
+
+/// How much the disk tier keeps. The newest bake is kept whatever its
+/// size: one over the bytes is written, and kept alone.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone, Copy)]
+struct DiskLimits {
+    bakes: usize,
+    bytes: u64,
+}
 
 /// A recipe as a scene's terrain reads it: the spec, what in it nothing
 /// reads, and where it is.
@@ -213,21 +229,42 @@ fn cache_file(dir: &Path, key: &ContentHash) -> PathBuf {
 /// covered, then the heights as little-endian f32s and the splat as it is.
 pub fn encode_maps(maps: &TerrainMaps) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER + maps.heights.len() * 4 + maps.splat.len());
-    out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&FORMAT.to_le_bytes());
-    out.extend_from_slice(&maps.resolution.to_le_bytes());
-    out.extend_from_slice(&maps.seed.to_le_bytes());
-    out.extend_from_slice(&(maps.uncovered as u64).to_le_bytes());
-    for h in &maps.heights {
-        out.extend_from_slice(&h.to_le_bytes());
-    }
-    out.extend_from_slice(&maps.splat);
+    write_maps(&mut out, maps).expect("a Vec takes every write");
     out
+}
+
+/// The heights are written and read this many at a time, through a buffer
+/// of their bytes: a copy of the whole file is never made (#2144).
+const HEIGHTS_AT_ONCE: usize = 16 * 1024;
+
+/// [`encode_maps`]'s bytes written to `out` as they are made.
+pub fn write_maps(out: &mut impl std::io::Write, maps: &TerrainMaps) -> std::io::Result<()> {
+    out.write_all(MAGIC)?;
+    out.write_all(&FORMAT.to_le_bytes())?;
+    out.write_all(&maps.resolution.to_le_bytes())?;
+    out.write_all(&maps.seed.to_le_bytes())?;
+    out.write_all(&(maps.uncovered as u64).to_le_bytes())?;
+    let mut bytes = Vec::with_capacity(HEIGHTS_AT_ONCE * 4);
+    for some in maps.heights.chunks(HEIGHTS_AT_ONCE) {
+        bytes.clear();
+        bytes.extend(some.iter().flat_map(|h| h.to_le_bytes()));
+        out.write_all(&bytes)?;
+    }
+    out.write_all(&maps.splat)
 }
 
 /// [`encode_maps`] read back; `None` for anything else.
 pub fn decode_maps(bytes: &[u8]) -> Option<TerrainMaps> {
-    let (head, rest) = bytes.split_at_checked(HEADER)?;
+    read_maps(&mut &bytes[..], bytes.len() as u64)
+}
+
+/// A bake of `len` bytes read from `from` ([`write_maps`]'s); `None` for
+/// anything else. The heights and the splat are read into their own
+/// vectors, so the read holds the maps and no copy of the file beside them
+/// (#2144: it held both, twice the maps at its peak).
+pub fn read_maps(from: &mut impl std::io::Read, len: u64) -> Option<TerrainMaps> {
+    let mut head = [0u8; HEADER];
+    from.read_exact(&mut head).ok()?;
     if &head[..4] != MAGIC || u32::from_le_bytes(head[4..8].try_into().ok()?) != FORMAT {
         return None;
     }
@@ -235,33 +272,67 @@ pub fn decode_maps(bytes: &[u8]) -> Option<TerrainMaps> {
     let seed = u64::from_le_bytes(head[12..20].try_into().ok()?);
     let uncovered = u64::from_le_bytes(head[20..28].try_into().ok()?) as usize;
     let texels = resolution as usize * resolution as usize;
-    if rest.len() != texels * 8 {
+    // Before anything is made of the header's word
+    if len != HEADER as u64 + texels as u64 * 8 {
         return None;
     }
-    let (heights, splat) = rest.split_at(texels * 4);
-    let heights = heights
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| f32::from_le_bytes(*b))
-        .collect();
+    let mut heights = Vec::with_capacity(texels);
+    let mut bytes = vec![0u8; HEIGHTS_AT_ONCE.min(texels) * 4];
+    while heights.len() < texels {
+        let some = &mut bytes[..(texels - heights.len()).min(HEIGHTS_AT_ONCE) * 4];
+        from.read_exact(some).ok()?;
+        heights.extend(
+            some.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b)),
+        );
+    }
+    drop(bytes);
+    let mut splat = vec![0u8; texels * 4];
+    from.read_exact(&mut splat).ok()?;
+    // And nothing after it
+    if from.read(&mut [0u8; 1]).ok()? != 0 {
+        return None;
+    }
     Some(TerrainMaps {
         heights,
-        splat: splat.to_vec(),
+        splat,
         resolution,
         uncovered,
         seed,
     })
 }
 
+/// A cached bake, read from the disk a piece at a time ([`read_maps`]): the
+/// vfs reads a file whole, and this folder is the engine's own on the disk,
+/// which no bundle holds.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::disallowed_methods)] // the engine's own cache folder on the disk, which no bundle holds
 fn read_cached(dir: &Path, key: &ContentHash) -> Option<TerrainMaps> {
     let path = cache_file(dir, key);
-    let bytes = flint_core::vfs::read(&path).ok()?;
-    let maps = decode_maps(&bytes);
+    let maps = {
+        let mut file = std::fs::File::open(&path).ok()?;
+        let len = file.metadata().ok()?.len();
+        read_maps(&mut file, len)
+        // Closed here, before it is touched or removed
+    };
+    kept_or_removed(&path, maps)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn read_cached(dir: &Path, key: &ContentHash) -> Option<TerrainMaps> {
+    let path = cache_file(dir, key);
+    let maps = decode_maps(&flint_core::vfs::read(&path).ok()?);
+    kept_or_removed(&path, maps)
+}
+
+/// A bake read is touched (the newest now), one that didn't read removed.
+fn kept_or_removed(path: &Path, maps: Option<TerrainMaps>) -> Option<TerrainMaps> {
     if maps.is_some() {
-        touch(&path);
+        touch(path);
     } else {
-        remove(&path);
+        remove(path);
     }
     maps
 }
@@ -286,15 +357,26 @@ fn remove(path: &Path) {
 #[cfg(target_arch = "wasm32")]
 fn remove(_path: &Path) {}
 
-/// Write beside the final name, rename into place, then keep the newest
-/// [`DISK_BAKES`]. A failure is a cache that didn't fill, nothing more.
+/// Write beside the final name, rename into place, then trim the folder to
+/// [`DISK`]. A failure is a cache that didn't fill, nothing more.
+#[cfg(not(target_arch = "wasm32"))]
+fn write_cached(dir: &Path, key: &ContentHash, maps: &TerrainMaps) {
+    write_cached_within(dir, key, maps, DISK);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::disallowed_methods)] // writes and lists the engine's own cache folder on the disk
-fn write_cached(dir: &Path, key: &ContentHash, maps: &TerrainMaps) {
+fn write_cached_within(dir: &Path, key: &ContentHash, maps: &TerrainMaps, limits: DiskLimits) {
+    use std::io::Write;
     let path = cache_file(dir, key);
     let tmp = path.with_extension(format!("{CACHE_EXTENSION}.{}.tmp", std::process::id()));
     let written = std::fs::create_dir_all(dir)
-        .and_then(|_| std::fs::write(&tmp, encode_maps(maps)))
+        .and_then(|_| {
+            let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+            write_maps(&mut out, maps)?;
+            out.flush()
+            // Closed here, before the rename
+        })
         .and_then(|_| std::fs::rename(&tmp, &path));
     if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -303,19 +385,60 @@ fn write_cached(dir: &Path, key: &ContentHash, maps: &TerrainMaps) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut bakes: Vec<(web_time::SystemTime, PathBuf)> = entries
+    let bakes: Vec<CachedBake> = entries
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == CACHE_EXTENSION))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            Some(CachedBake {
+                used: meta.modified().ok()?,
+                bytes: meta.len(),
+                path: e.path(),
+            })
+        })
         .collect();
-    if bakes.len() > DISK_BAKES {
-        bakes.sort();
-        for (_, old) in &bakes[..bakes.len() - DISK_BAKES] {
-            if *old != path {
-                let _ = std::fs::remove_file(old);
-            }
+    for old in past_limits(bakes, &path, limits) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// A bake's file in the disk tier: when it was last made or used, its size.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+struct CachedBake {
+    used: web_time::SystemTime,
+    bytes: u64,
+    path: PathBuf,
+}
+
+/// The bakes past `limits`: newest first (`newest`, the one just written,
+/// before all), a bake is kept while the kept are no more than
+/// `limits.bakes` and their bytes no more than `limits.bytes`; the first
+/// that doesn't fit and every older one go. `newest` is always kept.
+#[cfg(not(target_arch = "wasm32"))]
+fn past_limits(mut bakes: Vec<CachedBake>, newest: &Path, limits: DiskLimits) -> Vec<PathBuf> {
+    bakes.sort_by(|a, b| {
+        (b.path == newest)
+            .cmp(&(a.path == newest))
+            .then(b.used.cmp(&a.used))
+            .then(a.path.cmp(&b.path))
+    });
+    let (mut kept, mut bytes) = (0usize, 0u64);
+    let mut full = false;
+    let mut gone = Vec::new();
+    for bake in bakes {
+        let first = kept == 0 && bake.path == newest;
+        full = full
+            || !first
+                && (kept + 1 > limits.bakes || bytes.saturating_add(bake.bytes) > limits.bytes);
+        if full {
+            gone.push(bake.path);
+        } else {
+            kept += 1;
+            bytes = bytes.saturating_add(bake.bytes);
         }
     }
+    gone
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -878,6 +1001,103 @@ height_min = 0.5
         let mut bytes = encode_maps(&maps);
         bytes.pop();
         assert_eq!(decode_maps(&bytes), None);
+        // A byte past the splat is not a bake either
+        let mut longer = encode_maps(&maps);
+        longer.push(0);
+        assert_eq!(decode_maps(&longer), None);
+        // Written a piece at a time, the same bytes
+        let mut written = Vec::new();
+        write_maps(&mut written, &maps).unwrap();
+        assert_eq!(written, encode_maps(&maps));
+    }
+
+    /// #2144: the disk tier trims by bytes as well as by count, the oldest
+    /// first, and the bake just written is kept even alone over the bytes.
+    #[test]
+    fn the_disk_tier_keeps_the_newest_bakes_within_its_bytes() {
+        let dir = std::env::temp_dir().join(format!("flint-terrain-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let maps = crate::bake(&spec(SMALL), 9);
+        let size = encode_maps(&maps).len() as u64;
+        let key = |i: usize| ContentHash::from_str(&format!("bake {i}"));
+        let on_disk = |i: usize| std::fs::metadata(cache_file(&dir, &key(i))).is_ok();
+        // Room for two and a half bakes, and a count that never binds
+        let limits = DiskLimits {
+            bakes: 16,
+            bytes: size * 5 / 2,
+        };
+        let long_ago = web_time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        for i in 0..5 {
+            write_cached_within(&dir, &key(i), &maps, limits);
+            // Each older than the next, whatever the clock's grain
+            let file = std::fs::File::options()
+                .append(true)
+                .open(cache_file(&dir, &key(i)))
+                .unwrap();
+            file.set_modified(long_ago + std::time::Duration::from_secs(i as u64))
+                .unwrap();
+        }
+        let kept: Vec<usize> = (0..5).filter(|&i| on_disk(i)).collect();
+        assert_eq!(kept, [3, 4], "the newest two kept, the oldest gone");
+        // A read makes a bake the newest: the next write trims the other
+        forget_bakes();
+        assert!(read_cached(&dir, &key(3)).is_some());
+        write_cached_within(&dir, &key(5), &maps, limits);
+        let kept: Vec<usize> = (0..6).filter(|&i| on_disk(i)).collect();
+        assert_eq!(kept, [3, 5]);
+        // A bake over the bytes on its own is written, and kept alone
+        let tight = DiskLimits {
+            bakes: 16,
+            bytes: size / 2,
+        };
+        write_cached_within(&dir, &key(6), &maps, tight);
+        let kept: Vec<usize> = (0..7).filter(|&i| on_disk(i)).collect();
+        assert_eq!(kept, [6]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_disk_tier_still_keeps_no_more_than_its_count() {
+        let at = |s: u64| web_time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        let bake = |name: &str, used: u64, bytes: u64| CachedBake {
+            used: at(used),
+            bytes,
+            path: PathBuf::from(name),
+        };
+        let bakes = vec![
+            bake("a", 1, 10),
+            bake("b", 2, 10),
+            bake("c", 3, 10),
+            // Just written, its clock behind the others': still the newest
+            bake("new", 0, 10),
+        ];
+        let limits = DiskLimits {
+            bakes: 3,
+            bytes: u64::MAX,
+        };
+        assert_eq!(
+            past_limits(bakes.clone(), Path::new("new"), limits),
+            [PathBuf::from("a")]
+        );
+        // Bytes bind first: a big old bake goes and so does all past it
+        let mut big = bakes;
+        big[1].bytes = 1000;
+        let limits = DiskLimits {
+            bakes: 16,
+            bytes: 100,
+        };
+        assert_eq!(
+            past_limits(big, Path::new("new"), limits),
+            [PathBuf::from("b"), PathBuf::from("a")]
+        );
+        // The tier's own limits keep 14 of the Range's bakes (3073²), 7 at
+        // 4097² and 3 at 6145² (#1925's sizes), of 20 each
+        for (resolution, kept) in [(3073u64, 14), (4097, 7), (6145, 3)] {
+            let bytes = HEADER as u64 + resolution * resolution * 8;
+            let bakes: Vec<CachedBake> = (0..20).map(|i| bake(&format!("{i}"), i, bytes)).collect();
+            let gone = past_limits(bakes, Path::new("19"), DISK);
+            assert_eq!(20 - gone.len(), kept, "at {resolution}²");
+        }
     }
 
     #[test]
