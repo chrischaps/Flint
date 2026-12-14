@@ -70,11 +70,21 @@ baseline, or whose package is already a minor ahead, is skipped. Without
 `cargo semver-checks` installed (as on this machine: `cargo install` is
 refused) it says so and passes.
 
+**The kernel crates package crates name** (#2141, ADR 0145 section 2):
+flint-core, flint-ecs, flint-render, flint-runtime and flint-script, each
+one the branch touched held to the branch's base the same way, but every
+finding is a `note` line, never a failure, naming the package source that
+uses the item, or that none does. `--measure <n> [--upto <rev>]` asks the
+same of the last n commits on `<rev>`'s first-parent line that touched one,
+each against its parent, and prints a table: findings a package crate
+names (what a failure would have needed) and those nobody names (noise).
+
   python3 scripts/package-api-check.py [--flint <exe>] [--base <rev>] [--package <name>]...
   python3 scripts/package-api-check.py --record [<name>...] [--flint <exe>]
   python3 scripts/package-api-check.py --bump <name> [--flint <exe>]
   python3 scripts/package-api-check.py --show <name> [--flint <exe>]
   python3 scripts/package-api-check.py --rust [--base <rev>]
+  python3 scripts/package-api-check.py --measure <n> [--upto <rev>]
   python3 scripts/package-api-check.py --self-test
 """
 
@@ -735,6 +745,115 @@ def rustdoc_json(crate, workdir, target_dir):
     return out
 
 
+# The kernel crates a package crate names (#2141, ADR 0145 section 2): their
+# public items are the kernel's `api` too, but #2118's risk table expected
+# them to be noisy (a renderer refactor reading as an API break), so they are
+# held as notes until a measurement says which findings a real break needs.
+KERNEL_NOTED = ("flint-core", "flint-ecs", "flint-render", "flint-runtime", "flint-script")
+
+# Words cargo semver-checks writes around an item's path in a "Failed in"
+# line ("field depth of struct Fog", "function flint_core::vfs::read now
+# takes 2 parameters instead of 1"), which name no item
+FILLER = set("""
+a an and at became by changed enum exhaustive export exported field fields file fn for from function
+generic generics has impl in inherent instead is it its item items longer macro method methods mod module
+mut no non_exhaustive not now of on parameter parameters plain previously pub re receiver ref repr self
+Self static struct takes the to trait tuple type union unit unsafe variant was which with const
+associated sealed marker bound bounds argument arguments lifetime added removed missing
+""".split())
+
+
+def semver_findings(text):
+    """[(level, lint, item)] from cargo semver-checks' human output: each
+    `--- failure <lint>: ... ---` (or `--- warning`) heading, then each
+    indented line under its `Failed in:`."""
+    out, level, lint, listing = [], None, None, False
+    for line in text.splitlines():
+        m = re.match(r"^--- (failure|warning) ([\w-]+):", line)
+        if m:
+            level, lint, listing = m.group(1), m.group(2), False
+            continue
+        if line.strip() == "Failed in:":
+            listing = lint is not None
+            continue
+        if listing:
+            if line.startswith((" ", "\t")) and line.strip():
+                out.append((level, lint, line.strip()))
+            else:
+                listing = False  # a blank line ends the list (the summary is indented too)
+    return out
+
+
+def item_words(item):
+    """The identifiers of a finding's item: its text before the file it was
+    in, less semver-checks' own words and the crates' names."""
+    head = re.split(r",? (?:previously )?in (?:file )?\S*[/\\]", item)[0]
+    return [w for w in dict.fromkeys(re.findall(r"[A-Za-z_]\w*", head))
+            if w not in FILLER and not w.startswith("flint_")]
+
+
+def kernel_reach(crate_ident, text):
+    """Each identifier a file reaches through `<crate_ident>::`: the whole of
+    a `use` tree (braces and all), or an inline path up to its call."""
+    words = set()
+    for m in re.finditer(rf"\b{crate_ident}::([\w:{{}}, \t\r\n*]*)", text):
+        words.update(re.findall(r"[A-Za-z_]\w*", m.group(1)))
+    return words
+
+
+def package_sources():
+    """[(path, text)] of every package crate's `src/` here: what a change to
+    a kernel crate could break. An outside package's (rhythm's) isn't."""
+    out = []
+    for path in sorted((REPO / "packages").glob("*/crates/*/src/**/*.rs")):
+        out.append((path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
+def named_by(crate, item, sources):
+    """The first package source that names a finding's item, or None: one
+    that reaches some identifier of the item through the crate and holds
+    every identifier of it but its modules as a word. Loose (a `read` anywhere counts once
+    `flint_core::vfs` is reached), so "nobody names it" is the sure side."""
+    ident = crate.replace("-", "_")
+    words = item_words(item)
+    # A module on the item's path needn't be written: a re-export
+    # (`flint_render::SceneRenderer`) reaches the item without it
+    modules = set(re.findall(r"\b([a-z_][a-z0-9_]*)::", item))
+    needed = [w for w in words if w not in modules]
+    for path, text in sources:
+        if f"{ident}::" not in text:
+            continue
+        reach = kernel_reach(ident, text)
+        if words and not reach.intersection(words):
+            continue
+        if all(re.search(rf"\b{re.escape(w)}\b", text) for w in needed):
+            return path
+    return None
+
+
+def semver_check(old, new):
+    """(exit code, output) of one comparison."""
+    p = subprocess.run(["cargo", "semver-checks", "check-release", "--baseline-rustdoc", str(old),
+                        "--current-rustdoc", str(new), "--release-type", "minor"],
+                       cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    return p.returncode, p.stdout + p.stderr
+
+
+def note_findings(crate, output, sources):
+    """Print each finding of a noted crate as a `note` line, naming who uses
+    the item; returns (findings, named)."""
+    found = semver_findings(output)
+    named = 0
+    for level, lint, item in found:
+        by = named_by(crate, item, sources)
+        named += by is not None
+        where = f"named in {by}" if by else "no package crate names it"
+        item = re.sub(r"previously in file \S*?((?:crates|src)/)", r"previously in \1", item)
+        print(f"note  {crate}: {lint}: {item} ({where})")
+    return found, named
+
+
 def cmd_rust(base_rev):
     probe = subprocess.run(["cargo", "semver-checks", "--version"], cwd=REPO, capture_output=True, text=True)
     if probe.returncode != 0:
@@ -744,8 +863,18 @@ def cmd_rust(base_rev):
     print(f"package-api-check --rust: {probe.stdout.strip()}")
     failed = False
     trees = {}  # baseline rev -> a worktree of it
+
+    def tree_of(rev):
+        if rev not in trees:
+            tree = REPO / "target" / "semver-base" / git("rev-parse", "--short=10", rev).stdout.strip()
+            if not tree.is_dir():
+                git("worktree", "add", "--detach", str(tree), rev, check=True)
+            trees[rev] = tree
+        return trees[rev]
+
     try:
-        for crate, (name, folder) in sorted(rust_surface().items()):
+        surface = rust_surface()
+        for crate, (name, folder) in sorted(surface.items()):
             base = baseline(name, base_rev)
             rel_folder = folder.relative_to(REPO).as_posix()
             if not base:
@@ -767,12 +896,7 @@ def cmd_rust(base_rev):
                 print(f"ok    {crate} ({name}): new since {base[2]}, so nothing to break")
                 continue
             print(f"check {crate} ({name}) against {base[2]}", flush=True)
-            if rev not in trees:
-                tree = REPO / "target" / "semver-base" / git("rev-parse", "--short=10", rev).stdout.strip()
-                if not tree.is_dir():
-                    git("worktree", "add", "--detach", str(tree), rev, check=True)
-                trees[rev] = tree
-            old = rustdoc_json(crate, trees[rev], REPO / "target" / "semver-base-target")
+            old = rustdoc_json(crate, tree_of(rev), REPO / "target" / "semver-base-target")
             new = rustdoc_json(crate, REPO, REPO / "target")
             p = subprocess.run(["cargo", "semver-checks", "check-release", "--baseline-rustdoc", str(old),
                                 "--current-rustdoc", str(new), "--release-type", "minor"], cwd=REPO)
@@ -787,10 +911,111 @@ def cmd_rust(base_rev):
                 failed = True
             else:
                 print(f"ok    {crate} ({name}): no breaking change to its public Rust API since {base[2]}")
+
+        # The kernel crates package crates name (#2141): against the PR's
+        # base, not the kernel's tag (nothing bumps for a note, so against
+        # the tag every PR would repeat the earlier ones'), as notes
+        meta = json.loads(subprocess.run(
+            ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+            cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+        dirs = {p["name"]: Path(p["manifest_path"]).parent for p in meta["packages"]}
+        sources = None
+        for crate in KERNEL_NOTED:
+            if crate in surface or crate not in dirs:
+                continue
+            rel_folder = dirs[crate].relative_to(REPO).as_posix()
+            if not base_rev or git("diff", "--quiet", base_rev, "HEAD", "--", rel_folder).returncode == 0:
+                print(f"ok    {crate} ({KERNEL}, noted): untouched on this branch")
+                continue
+            print(f"check {crate} ({KERNEL}, noted) against the base ({base_rev[:10]})", flush=True)
+            old = rustdoc_json(crate, tree_of(base_rev), REPO / "target" / "semver-base-target")
+            new = rustdoc_json(crate, REPO, REPO / "target")
+            code, output = semver_check(old, new)
+            if code not in (0, 100):
+                print(output)
+                print(f"note  {crate}: cargo semver-checks couldn't finish (exit {code}); a note, not a failure")
+                continue
+            sources = sources if sources is not None else package_sources()
+            found, named = note_findings(crate, output, sources)
+            if code == 100 and not found:
+                print(output)
+            print(f"ok    {crate} ({KERNEL}, noted): {len(found)} finding(s), {named} named by a package "
+                  f"crate; notes until #2141's measurement makes them failures")
     finally:
         for tree in trees.values():
             git("worktree", "remove", "--force", str(tree))
     return 1 if failed else 0
+
+
+def cmd_measure(count, upto):
+    """#2141's measurement: the last `count` commits on `upto`'s first-parent
+    line (merged PRs: this repository squash-merges) that touched a noted
+    kernel crate, each crate it touched held to the commit's parent. Every
+    finding is printed as the PR would have noted it, then a table: how many
+    a package crate names (what a failure would have needed) and how many
+    nobody names (noise). One worktree, checked out in turn, so each
+    rustdoc build is incremental."""
+    probe = subprocess.run(["cargo", "semver-checks", "--version"], cwd=REPO, capture_output=True, text=True)
+    if probe.returncode != 0:
+        raise Failed("--measure needs `cargo semver-checks`")
+    meta = json.loads(subprocess.run(
+        ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+    folders = {p["name"]: Path(p["manifest_path"]).parent.relative_to(REPO).as_posix()
+               for p in meta["packages"] if p["name"] in KERNEL_NOTED}
+    log = git("log", "--first-parent", "--format=%H %s", f"-{count}", upto, "--", *folders.values(), check=True)
+    commits = [line.split(" ", 1) for line in log.stdout.splitlines()]
+    sources = package_sources()
+    tree = REPO / "target" / "semver-measure"
+    target = REPO / "target" / "semver-measure-target"
+    store = REPO / "target" / "semver-measure-json"
+    store.mkdir(parents=True, exist_ok=True)
+    if not tree.is_dir():
+        git("worktree", "add", "--detach", str(tree), commits[0][0], check=True)
+    rows = []
+    try:
+        for sha, subject in commits:
+            touched = [c for c, f in sorted(folders.items())
+                       if git("diff", "--quiet", f"{sha}^1", sha, "--", f).returncode != 0]
+            jsons = {}
+            for side, rev in (("old", f"{sha}^1"), ("new", sha)):
+                git("checkout", "--detach", "--force", rev, cwd=tree, check=True)
+                for crate in touched:
+                    try:
+                        out = rustdoc_json(crate, tree, target)
+                    except Failed as e:
+                        print(f"note  {sha[:9]} {crate}: {e}")
+                        continue
+                    keep = store / f"{sha[:10]}-{side}-{crate}.json"
+                    keep.write_bytes(out.read_bytes())
+                    jsons[(side, crate)] = keep
+            for crate in touched:
+                if ("old", crate) not in jsons or ("new", crate) not in jsons:
+                    rows.append((sha, subject, crate, None, 0, 0))
+                    continue
+                print(f"check {sha[:9]} {crate}: {subject[:90]}", flush=True)
+                code, output = semver_check(jsons[("old", crate)], jsons[("new", crate)])
+                if code not in (0, 100):
+                    print(output)
+                    rows.append((sha, subject, crate, None, 0, 0))
+                    continue
+                found, named = note_findings(crate, output, sources)
+                rows.append((sha, subject, crate, code, len(found), named))
+    finally:
+        git("worktree", "remove", "--force", str(tree))
+    print("\n| commit | PR | crate | findings | named | noise |\n|---|---|---|---|---|---|")
+    for sha, subject, crate, code, n, named in rows:
+        pr = (re.findall(r"\(#(\d+)\)", subject) or ["?"])[-1]
+        cell = "error" if code is None else str(n)
+        print(f"| {sha[:9]} | #{pr} | {crate} | {cell} | {named} | {n - named} |")
+    found = sum(r[4] for r in rows)
+    named = sum(r[5] for r in rows)
+    prs = {r[0] for r in rows if r[4]}
+    prs_named = {r[0] for r in rows if r[5]}
+    print(f"\npackage-api-check --measure: {len(commits)} commits, {len(rows)} crate checks, "
+          f"{found} finding(s) in {len(prs)} commit(s): {named} named by a package crate "
+          f"(in {len(prs_named)} commit(s)), {found - named} noise")
+    return 0
 
 
 # --- The self-test: each classification, and the rules, with no build ----------------
@@ -817,6 +1042,45 @@ def self_test():
     expect("rust: a `[rust] public` crate is held with no edge here",
            surface_crates(members, owner, {"c": ["flint-c"]})
            == {"flint-package": KERNEL, "flint-b": "b", "flint-c": "c"})
+
+    # The kernel's noted crates (#2141): semver-checks' findings, read, and
+    # whether a package crate names each
+    out = """     Checking flint-core v0.2.0 -> v0.2.0 (no change; assume minor)
+
+--- failure function_missing: pub fn removed or renamed ---
+
+Description:
+A publicly-visible function cannot be imported by its prior path.
+        ref: https://doc.rust-lang.org/cargo/reference/semver.html#item-remove
+
+Failed in:
+  function flint_core::vfs::read_to_string, previously in file /w/crates/flint-core/src/vfs.rs:40
+  function flint_core::vfs::nobody_calls, previously in file /w/crates/flint-core/src/vfs.rs:90
+
+--- failure struct_pub_field_missing: pub struct's pub field removed or renamed ---
+
+Failed in:
+  field depth of struct Fog, previously in file /w/crates/flint-core/src/fog.rs:7
+
+     Summary semver requires new major version: 2 major and 0 minor checks failed
+"""
+    got = semver_findings(out)
+    expect("rust: each `Failed in` line is a finding with its lint",
+           [(lv, lint) for lv, lint, _ in got] == [("failure", "function_missing")] * 2
+           + [("failure", "struct_pub_field_missing")])
+    expect("rust: an item's words leave out semver-checks' own and the crate",
+           item_words(got[0][2]) == ["vfs", "read_to_string"] and item_words(got[2][2]) == ["depth", "Fog"])
+    sources = [("packages/x/crates/flint-x/src/a.rs",
+                "use flint_core::{vfs, other::{Fog}};\nfn f(f: &Fog) { vfs::read_to_string(p); f.depth; }"),
+               ("packages/y/crates/flint-y/src/b.rs", "fn nobody_calls() {}")]
+    expect("rust: a path reached through a `use` tree names the item",
+           named_by("flint-core", got[0][2], sources) == "packages/x/crates/flint-x/src/a.rs")
+    expect("rust: a word in a file that doesn't reach the crate doesn't",
+           named_by("flint-core", got[1][2], sources) is None)
+    expect("rust: a field of a struct reached names it",
+           named_by("flint-core", got[2][2], sources) == "packages/x/crates/flint-x/src/a.rs")
+    expect("rust: an inline path is reached up to its call",
+           kernel_reach("flint_ecs", "let w = flint_ecs::FlintWorld::new();") == {"FlintWorld", "new"})
 
     base = {
         ("fn", "toy::spring/2"): "(entity, num) -> num",
@@ -985,6 +1249,8 @@ def main(argv):
             base_rev = p.stdout.strip()
         else:
             base_rev = default_base()
+        if "--measure" in argv:
+            return cmd_measure(int(opt("--measure")), opt("--upto", "HEAD"))
         if "--rust" in argv:
             return cmd_rust(base_rev)
         flint = find_flint(opt("--flint"))
