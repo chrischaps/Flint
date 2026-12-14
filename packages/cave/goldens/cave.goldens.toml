@@ -1,0 +1,34 @@
+# The cave package's goldens (#2311): its case, its golden and the scene
+# only it loads, beside the package. The scene's `cave` is drawn by the
+# package's render feature, which a build without the package lacks, so the
+# kernel's list can't hold it (crates/flint-cli/src/commands/golden_lists.rs
+# holds where each case belongs).
+#
+#   cargo run --bin flint -- goldens packages/cave/goldens/cave.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The cave is made again at each load from its recipe and seed, the same
+# every time, so the frame is too.
+
+[suite]
+name = "cave"
+package = "cave"
+root = "../../.."
+width = 640
+height = 360
+
+# Nothing here is styled, so the ocean's tighter tolerance, not the
+# kernel's (which leaves room for ASCII glyphs flipping)
+[tolerance]
+level = 24
+share = 0.002
+mean = 0.5
+
+# The grotto from inside its hall: the sun down the skylight onto the
+# floor's silt, a lamp on the stalagmites by the near wall, the columns and
+# hanging stone, the crawl dark beyond. A wall the mesher cracked between
+# chunks shows as a seam of sky; a shader that lost the lights, as flat rock
+[[case]]
+name = "cave-grotto"
+scene = "packages/cave/goldens/scenes/grotto.scene.toml"
+args = ["--no-grid"]

@@ -74,7 +74,7 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 # between the markers: add or delete a package folder and run the script.
 # package-sync:features
 packages = [
-    "ai", "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom",
+    "ai", "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
     "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
     "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
     "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
@@ -86,6 +86,7 @@ ai = ["procgen", "dep:flint-asset-gen", "flint-asset-gen?/cli"]
 animation = ["flint-player/animation"]
 ascii = ["flint-player/ascii"]
 audio = ["flint-player/audio", "dep:flint-audio", "flint-audio?/cli"]
+cave = ["physics", "flint-player/cave"]
 contour = ["flint-player/contour"]
 debug-hud = ["flint-player/debug-hud"]
 display-bloom = ["flint-player/display-bloom"]

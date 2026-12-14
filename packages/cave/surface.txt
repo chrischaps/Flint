@@ -1,0 +1,13 @@
+# The public surface of `cave` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record cave`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	cave	{"open":false}
+component_field	cave.friction	{"default":0.6,"required":false,"type":"f32"}
+component_field	cave.recipe	{"kinds":["files"],"required":false,"type":"asset"}
+component_field	cave.restitution	{"default":0,"required":false,"type":"f32"}
+component_field	cave.solid	{"default":true,"required":false,"type":"bool"}
+fn	cave::cave_distance/3	(num, num, num) -> num
+fn	cave::cave_has_place/1	(str) -> bool
+fn	cave::cave_normal/3	(num, num, num) -> map
+fn	cave::cave_place/1	(str) -> map
