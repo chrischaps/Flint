@@ -1055,3 +1055,265 @@ fn a_requirement_edit_warns_in_check_and_build_clears_it() {
     );
     assert!(stale_of(&game).is_empty(), "flint build clears it");
 }
+
+// ── #2198: a game's own binary and a package from a source ───────────
+
+/// The toy game's own `flint` (#1532): the generated launcher's `flint.rs`,
+/// with the toy's parts, from the game's own `[dependencies]` line.
+const TOY_FLINT_MAIN: &str = "//! The toy game's own flint (#2198).\n\
+fn main() -> std::process::ExitCode {\n    \
+    flint_player::packages::launch_with(&[&flint_toy::player::PACKAGE]);\n    \
+    flint_cli::run_with(flint_toy::cli::extensions())\n}\n";
+
+/// This checkout as a path a game's Cargo.toml spells (no verbatim prefix).
+fn engine_spelled() -> String {
+    let engine = repo().to_string_lossy().replace('\\', "/");
+    engine.trim_start_matches("//?/").to_string()
+}
+
+/// A root binary for `game`, `toy-flint`, on this tree's flint-player and
+/// flint-cli, with `deps` under its [dependencies] and the engine's
+/// versions in its lock, so it resolves offline.
+fn root_binary(game: &Path, deps: &str, main: &str) {
+    let engine = engine_spelled();
+    std::fs::write(
+        game.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"toy-flint\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+             [workspace]\n\n[dependencies]\n\
+             flint-player = {{ path = \"{engine}/crates/flint-player\", default-features = false }}\n\
+             flint-cli = {{ path = \"{engine}/crates/flint-cli\", default-features = false }}\n\
+             {deps}\n[patch.crates-io]\n\
+             egui-winit = {{ path = \"{engine}/vendor/egui-winit\" }}\n\
+             mach-dxcompiler-rs = {{ path = \"{engine}/vendor/static-dxc\" }}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(game.join("src")).unwrap();
+    std::fs::write(game.join("src/main.rs"), main).unwrap();
+    std::fs::copy(repo().join("Cargo.lock"), game.join("Cargo.lock")).unwrap();
+}
+
+/// The toy-game fixture in `dir`, taking `toy` by `line`.
+fn toy_game(dir: &Path, line: &str) -> PathBuf {
+    let game = dir.join("toy-game");
+    copy_dir(&repo().join("tests/fixtures/packages/toy-game"), &game);
+    let schemas = repo().join("schemas").to_string_lossy().replace('\\', "/");
+    let manifest = std::fs::read_to_string(game.join("flint.toml"))
+        .unwrap()
+        .replace("../../../../schemas", &schemas);
+    std::fs::write(
+        game.join("flint.toml"),
+        format!("{manifest}\n[packages]\n{line}\n"),
+    )
+    .unwrap();
+    game
+}
+
+const TOY_LINE_1: &str =
+    "flint-toy = { path = \".flint/packages/toy-0.1.0/crates/flint-toy\", features = [\"player\", \"cli\"] }";
+const TOY_LINE_2: &str =
+    "flint-toy = { path = \".flint/packages/toy-0.2.0/crates/flint-toy\", features = [\"player\", \"cli\"] }";
+
+/// #2198 in dry runs: a game's root binary links a sourced package's crate
+/// through its own line, held to the folder the build writes it out to.
+/// No line, a line on another copy and a line on the folder of a version
+/// the game has moved on from are each refused before cargo builds, naming
+/// the line to write; the written line plans the toy's parts into the
+/// binary's run.
+#[test]
+fn a_games_own_binary_links_the_sourced_crate_or_is_told_the_line() {
+    let dir = scratch("own_binary");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = toy_game(
+        &dir,
+        &format!("toy = {{ version = \"~0.1\", git = \"{url}\" }}"),
+    );
+    root_binary(&game, "", TOY_FLINT_MAIN);
+
+    // No line: refused, naming the written-out folder
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(!o.status.success());
+    let e = refusal(&o, &doc);
+    assert!(
+        e.contains(&format!("the build takes `toy` 0.1.0 from {url}"))
+            && e.contains("doesn't depend on `flint-toy`")
+            && e.contains(
+                "Add `flint-toy = { path = \".flint/packages/toy-0.1.0/crates/flint-toy\", \
+                 features = [\"player\"] }`"
+            ),
+        "{e}"
+    );
+
+    // The line written: the toy's two parts in the binary's run
+    root_binary(&game, TOY_LINE_1, TOY_FLINT_MAIN);
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["games"][0]["game_packages"], serde_json::json!(["toy"]));
+    let features: Vec<&str> = doc["games"][0]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f.as_str())
+        .collect();
+    assert!(
+        features.contains(&"flint-toy/player") && features.contains(&"flint-toy/cli"),
+        "{features:?}"
+    );
+
+    // Another copy of the crate (a vendored one): refused, the line to write
+    copy_dir(
+        &game.join(".flint/packages/toy-0.1.0"),
+        &game.join("vendor/toy"),
+    );
+    root_binary(
+        &game,
+        "flint-toy = { path = \"vendor/toy/crates/flint-toy\", features = [\"player\", \"cli\"] }",
+        TOY_FLINT_MAIN,
+    );
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(!o.status.success());
+    let e = refusal(&o, &doc);
+    assert!(
+        e.contains("its `flint-toy` dependency is the crate at ")
+            && e.contains("vendor/toy/crates/flint-toy")
+            && e.contains("the binary would link that copy")
+            && e.contains(&format!("Write `{TOY_LINE_1}` under [dependencies]")),
+        "{e}"
+    );
+
+    // The game moves to 0.2: the 0.1.0 folder is gone, and the plan says
+    // the new line in place of cargo's missing manifest
+    root_binary(&game, TOY_LINE_1, TOY_FLINT_MAIN);
+    let manifest = std::fs::read_to_string(game.join("flint.toml"))
+        .unwrap()
+        .replace("~0.1", "^0.2");
+    std::fs::write(game.join("flint.toml"), manifest).unwrap();
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(!o.status.success());
+    let e = refusal(&o, &doc);
+    assert!(
+        e.contains("the copy of toy-0.1.0 an earlier build wrote out and this one doesn't")
+            && e.contains(&format!("the build takes `toy` 0.2.0 from {url} now"))
+            && e.contains(".flint/packages/toy-0.2.0/crates/flint-toy"),
+        "{e}"
+    );
+    root_binary(&game, TOY_LINE_2, TOY_FLINT_MAIN);
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["games"][0]["game_packages"], serde_json::json!(["toy"]));
+}
+
+/// The scope's second half: a root binary on the crate the engine carries
+/// of a package the list takes from a source (ocean from a folder,
+/// bumped: nothing carried depends on it) is refused before cargo, naming the carried copy and the line.
+#[test]
+fn a_games_own_binary_on_the_carried_crate_of_a_sourced_package_is_refused() {
+    let dir = scratch("own_binary_carried");
+    let ocean = repo().join("packages/ocean");
+    let text = std::fs::read_to_string(ocean.join("package.toml")).unwrap();
+    let t: toml::Table = text.parse().unwrap();
+    let carried = t["package"]["version"].as_str().unwrap().to_string();
+    let mut bumped = semver::Version::parse(&carried).unwrap();
+    bumped.patch += 1;
+    let local = dir.join("ocean-local");
+    copy_dir(&ocean, &local);
+    let manifest = local.join("package.toml");
+    let m = std::fs::read_to_string(&manifest).unwrap().replacen(
+        &format!("version = \"{carried}\""),
+        &format!("version = \"{bumped}\""),
+        1,
+    );
+    std::fs::write(&manifest, m).unwrap();
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        "ocean = { version = \"*\", path = \"../ocean-local\" }",
+    );
+    let engine = engine_spelled();
+    root_binary(
+        &game,
+        &format!("flint-ocean = {{ path = \"{engine}/packages/ocean/crates/flint-ocean\" }}"),
+        "fn main() {}\n",
+    );
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(!o.status.success());
+    let e = refusal(&o, &doc);
+    assert!(
+        e.contains("its `flint-ocean` dependency is the copy the engine carries")
+            && e.contains(&format!("the build takes `ocean` {bumped} from path "))
+            && e.contains(&format!(
+                "Write `flint-ocean = {{ path = \".flint/packages/ocean-{bumped}/crates/flint-ocean\" }}`"
+            )),
+        "{e}"
+    );
+}
+
+/// #2198's done-when, built for real into a target folder of its own: the
+/// toy game's root binary, its own `flint` on the toy's written-out crate
+/// from a `file://` remote, runs the toy's command and its playtest hears
+/// the toy's script module. A cold debug build of flint and the player
+/// twice (the engine's launcher, then the game's binary): minutes.
+#[test]
+#[ignore = "a real flint build into its own target folder"]
+fn a_games_own_binary_runs_the_sourced_packages_module() {
+    let dir = scratch("own_binary_build");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = toy_game(
+        &dir,
+        &format!("toy = {{ version = \"^0.2\", git = \"{url}\" }}"),
+    );
+    root_binary(&game, TOY_LINE_2, TOY_FLINT_MAIN);
+    // Kept outside the scratch folder, so a failed run's build is reused
+    let target = std::env::temp_dir().join("flint-sources-own-binary-target");
+    let o = Command::new(FLINT)
+        .args(["build"])
+        .current_dir(&game)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("FLINT_PACKAGE_CACHE", &cache)
+        .env_remove("FLINT_PACKAGE_SOURCE")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let built = said(&o);
+    assert!(built.contains("Compiling toy-flint"), "{built}");
+
+    let exe = target
+        .join("debug")
+        .join(format!("toy-flint{}", std::env::consts::EXE_SUFFIX));
+    let scene = game.join("scenes/spring.scene.toml");
+    let scene = scene.to_string_lossy().into_owned();
+    let run = |args: &[&str]| {
+        let o = Command::new(&exe)
+            .args(args)
+            .current_dir(&game)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{args:?}: {}", said(&o));
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()
+    };
+    let springs = run(&["--json", "toy", "springs", &scene]);
+    assert_eq!(springs["springs"][0]["entity"], "bob", "{springs}");
+    let swing = game
+        .join("playtests/swing.rhai")
+        .to_string_lossy()
+        .into_owned();
+    let report = run(&[
+        "--json",
+        "playtest",
+        &scene,
+        "--test-script",
+        &swing,
+        "--timeout",
+        "10",
+    ]);
+    assert_eq!(report["passed"], true, "{report:#}");
+    assert_eq!(report["log"]["springs"], 1, "{report:#}");
+    let _ = std::fs::remove_dir_all(&target);
+}
