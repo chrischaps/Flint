@@ -1,4 +1,0 @@
-### `flint check` takes `"master"` in `set_bus_volume`, and `bus_volume("master")` reads the main track (#2157)
-**Package.** audio
-**What changed.** `flint check` and `flint validate` no longer warn `unknown-bus` on `set_bus_volume("master", ..)`, `set_user_bus_volume("master", ..)` or `user_bus_volume("master")`: `"master"` is the main track (#2071). The other bus functions (`set_bus_lowpass`, `set_bus_reverb`, `bus_level`...) still warn on it, now with a hint that names the four that take it, where the old hint asked for an `[audio.buses.master]` that would be refused. At run time `bus_volume("master")` returns the main track's volume as the game set it (the frame after a `set_bus_volume("master", ..)`), where it logged `no bus 'master'` and returned -1.
-**What to do.** Nothing. A script that worked around the -1 by keeping its own copy of the main volume can read it back with `bus_volume("master")`.
