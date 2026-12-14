@@ -161,6 +161,8 @@ mod stats_view;
 pub mod style_commands;
 pub(crate) mod subsystem;
 #[cfg(test)]
+mod subsystem_name_tests;
+#[cfg(test)]
 mod subsystem_tests;
 #[cfg(test)]
 mod subsystem_timing_tests;

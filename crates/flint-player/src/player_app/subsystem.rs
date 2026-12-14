@@ -106,9 +106,15 @@ pub(crate) fn click_of(
 /// run's packages registered, in the launcher's order: the player's list
 /// and a capture's alike. A package the project's `[packages]` leaves out
 /// builds nothing, and a scene that would have used it hears the line the
-/// package registered for that, once (#1528, ADR 0137 decision 8).
+/// package registered for that, once (#1528, ADR 0137 decision 8). A
+/// package the run lacks altogether is named first
+/// (`missing_features::unbuilt`). Each subsystem built is held to the name
+/// its builder registered (#2204,
+/// [`SubsystemBuilder::check_built`](flint_package::SubsystemBuilder::check_built)):
+/// a debug build panics on one that differs, a release build says so.
 pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
     let registry = crate::packages::registry();
+    crate::player_app::missing_features::unbuilt(ctx);
     let mut built = Vec::new();
     let mut said: Vec<&str> = Vec::new();
     let say = |package: &'static str, ctx: &SceneCtx, said: &mut Vec<&'static str>| {
@@ -122,12 +128,21 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
             }
         }
     };
-    for (package, build) in registry.builders() {
-        if ctx.leaves_out(package).is_some() {
-            say(package, ctx, &mut said);
+    for builder in registry.subsystem_builders() {
+        if ctx.leaves_out(builder.package).is_some() {
+            say(builder.package, ctx, &mut said);
             continue;
         }
-        built.extend(build(ctx));
+        let Some(subsystem) = (builder.build)(ctx) else {
+            continue;
+        };
+        if let Err(why) = builder.check_built(subsystem.name(), registry) {
+            if cfg!(debug_assertions) {
+                panic!("{why}");
+            }
+            tracing::error!(target: "load", "{why}");
+        }
+        built.push(subsystem);
     }
     // A package with no scene builder says its line too (#1915: a style
     // package's, which only registers a style)

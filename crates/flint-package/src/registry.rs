@@ -27,6 +27,51 @@ pub trait Package: Sync {
 /// A scene subsystem's builder: its subsystem, if the scene uses it.
 pub type BuildForScene = fn(&mut SceneCtx) -> Option<Box<dyn Subsystem>>;
 
+/// A scene subsystem's builder as its package registered it (#2204): the
+/// package, the name of the subsystem it builds and the builder. The name is
+/// what the subsystem's [`Subsystem::name`] gives once built, so a tool can
+/// name a subsystem no scene has built yet (`flint describe`) and join it to
+/// a profiler scope or a debug-key group's `owner`.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
+pub struct SubsystemBuilder {
+    /// The package whose `register` added it.
+    pub package: &'static str,
+    /// The subsystem's name, from [`Registry::named_subsystem`]; `None` for
+    /// one registered with [`Registry::scene_subsystem`], which gives none.
+    pub name: Option<&'static str>,
+    /// The builder.
+    pub build: BuildForScene,
+}
+
+impl SubsystemBuilder {
+    /// Whether a subsystem named `built`, which this builder just built, is
+    /// the one it was registered as: of its name, or (handing the scene on,
+    /// as music's builder hands a charted suite to the chart judge rhythm
+    /// fills its point with) of a package `registry` registered after this
+    /// one's. A builder registered with no name passes. `Err` says both
+    /// names, for the player's check where it builds.
+    pub fn check_built(&self, built: &str, registry: &Registry) -> Result<(), String> {
+        let Some(name) = self.name else {
+            return Ok(());
+        };
+        if built == name {
+            return Ok(());
+        }
+        let at = |p: &str| registry.built.iter().position(|b| *b == p);
+        if let (Some(ours), Some(theirs)) = (at(self.package), at(built)) {
+            if theirs > ours {
+                return Ok(());
+            }
+        }
+        Err(format!(
+            "the `{}` package registered a scene subsystem named `{name}`, but its builder \
+             built one named `{built}`: register it with the name its `Subsystem::name` gives",
+            self.package
+        ))
+    }
+}
+
 /// What a scene that uses a package hears when the project's `[packages]`
 /// leaves the package out: one line, or `None` when the scene doesn't use
 /// it. The kernel asks it in place of the package's builders.
@@ -76,7 +121,7 @@ fn read_group<A: clap::FromArgMatches + Clone + Send + Sync + 'static>(
 pub struct Registry {
     built: Vec<&'static str>,
     current: &'static str,
-    builders: Vec<(&'static str, BuildForScene)>,
+    builders: Vec<SubsystemBuilder>,
     left_out: Vec<(&'static str, LeftOutLine)>,
     policies: Vec<&'static str>,
     modules: Vec<(&'static str, &'static dyn ScriptModule)>,
@@ -143,10 +188,32 @@ impl Registry {
 
     // ── What a package registers ──────────────────────────────────────
 
-    /// A scene subsystem's builder: asked at each scene's entry, after
-    /// those registered before it.
+    /// A scene subsystem's builder, with the name of the subsystem it
+    /// builds (#2204): asked at each scene's entry, after those registered
+    /// before it. `name` is what the subsystem's [`Subsystem::name`] gives,
+    /// so `flint describe` names it before any scene builds it; the player
+    /// checks the two agree each time it builds one
+    /// ([`SubsystemBuilder::check_built`]).
+    pub fn named_subsystem(&mut self, name: &'static str, build: BuildForScene) -> &mut Self {
+        self.builders.push(SubsystemBuilder {
+            package: self.current,
+            name: Some(name),
+            build,
+        });
+        self
+    }
+
+    /// A scene subsystem's builder with no name: [`named_subsystem`]'s
+    /// older form, which `flint describe` lists with no name. Prefer
+    /// [`named_subsystem`].
+    ///
+    /// [`named_subsystem`]: Registry::named_subsystem
     pub fn scene_subsystem(&mut self, build: BuildForScene) -> &mut Self {
-        self.builders.push((self.current, build));
+        self.builders.push(SubsystemBuilder {
+            package: self.current,
+            name: None,
+            build,
+        });
         self
     }
 
@@ -426,6 +493,12 @@ impl Registry {
 
     /// Every scene subsystem's builder, with the package it belongs to.
     pub fn builders(&self) -> impl Iterator<Item = (&'static str, BuildForScene)> + '_ {
+        self.builders.iter().map(|b| (b.package, b.build))
+    }
+
+    /// Every scene subsystem's builder as registered, in order: its
+    /// package and the name of the subsystem it builds (#2204).
+    pub fn subsystem_builders(&self) -> impl Iterator<Item = SubsystemBuilder> + '_ {
         self.builders.iter().copied()
     }
 
@@ -735,6 +808,40 @@ mod tests {
         assert_eq!(owners, ["a", "b", "b"]);
         assert_eq!(registry.policies(), ["a"], "a policy is named once");
         assert!(registry.has("b") && !registry.has("c"));
+    }
+
+    /// A builder carries the name of the subsystem it builds (#2204), and
+    /// the check fails when the subsystem built has another, unless a
+    /// package registered after the builder's built it (music's chart
+    /// judge, rhythm's subsystem).
+    #[test]
+    fn a_builder_is_held_to_the_name_it_registered() {
+        let music = Named("music", |r| {
+            r.named_subsystem("music", none).scene_subsystem(none);
+        });
+        let rhythm = Named("rhythm", |_| {});
+        let registry = Registry::of(&[&music, &rhythm]);
+        let builders: Vec<SubsystemBuilder> = registry.subsystem_builders().collect();
+        assert_eq!(
+            builders
+                .iter()
+                .map(|b| (b.package, b.name))
+                .collect::<Vec<_>>(),
+            [("music", Some("music")), ("music", None)]
+        );
+        let named = builders[0];
+        assert_eq!(named.check_built("music", &registry), Ok(()));
+        assert_eq!(named.check_built("rhythm", &registry), Ok(()), "handed on");
+        let why = named.check_built("musik", &registry).unwrap_err();
+        assert!(
+            why.contains("named `music`") && why.contains("`musik`"),
+            "{why}"
+        );
+        // A package registered before the builder's builds nothing of it
+        let early = Registry::of(&[&rhythm, &music]);
+        let named = early.subsystem_builders().next().unwrap();
+        assert!(named.check_built("rhythm", &early).is_err());
+        assert_eq!(builders[1].check_built("anything", &registry), Ok(()));
     }
 
     /// A package's registration point, filled by a package after it and

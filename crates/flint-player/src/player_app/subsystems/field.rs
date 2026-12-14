@@ -21,13 +21,16 @@ use flint_script::api::builder::kind::{Bool, Map, Num, Str};
 use flint_script::api::{map_to_toml, Call, CallResult, Module};
 use flint_script::ScriptModule;
 
+/// The `field` subsystem's name, as the kernel registers it (#2204).
+const NAME: &str = "field";
+
 /// The kernel's `field` (ADR 0136 section 7), registered by the player's
 /// own registration (`packages::KERNEL`): its builder and its module. No
 /// game state pauses it (a pause stops the scripts that change it, and its
 /// clock is the game's), and it has no debug keys.
 pub(crate) fn register(registry: &mut Registry) {
     registry
-        .scene_subsystem(for_scene)
+        .named_subsystem(NAME, for_scene)
         .script_modules(&[&FIELD]);
 }
 
@@ -65,7 +68,7 @@ struct FieldSubsystem;
 
 impl Subsystem for FieldSubsystem {
     fn name(&self) -> &'static str {
-        "field"
+        NAME
     }
 
     fn lasts(&self) -> Lasts {
