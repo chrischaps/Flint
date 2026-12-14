@@ -68,6 +68,9 @@ pub struct ResolvedStyle {
     /// in points (0 = none).
     pub border_color: [f32; 4],
     pub border_width: f32,
+    /// The border cut into dashes, `[on, off]` in points (#2208); `None`
+    /// is solid. A `rect` element's outline takes it too.
+    pub border_dash: Option<[f32; 2]>,
     /// A slider's knob; its size is `radius` (0 = no knob).
     pub knob_color: [f32; 4],
 
@@ -113,6 +116,7 @@ impl Default for ResolvedStyle {
             margin_bottom: 0.0,
             border_color: [1.0, 1.0, 1.0, 1.0],
             border_width: 0.0,
+            border_dash: None,
             knob_color: [1.0, 1.0, 1.0, 1.0],
             scrollbar_color: [1.0, 1.0, 1.0, 0.35],
             scrollbar_width: 3.0,
@@ -208,6 +212,7 @@ pub const KNOWN_PROPERTIES: &[&str] = &[
     "uv",
     "border_color",
     "border_width",
+    "border_dash",
     "knob_color",
     "scrollbar_color",
     "scrollbar_width",
@@ -271,6 +276,11 @@ pub fn apply_property(style: &mut ResolvedStyle, key: &str, val: &StyleValue) ->
         ("font", String(s)) => style.font = if s.is_empty() { None } else { Some(s.clone()) },
         ("border_color", Color(c)) => style.border_color = *c,
         ("border_width", Float(v)) => style.border_width = *v,
+        // No gap is solid, as the draws' `dash` key is; a misshapen pair
+        // is ignored like any wrongly-typed value
+        ("border_dash", Pair(d)) if crate::draw2d::is_dash(*d) => {
+            style.border_dash = (d[1] > 0.0).then_some(*d)
+        }
         ("knob_color", Color(c)) => style.knob_color = *c,
         ("scrollbar_color", Color(c)) => style.scrollbar_color = *c,
         ("scrollbar_width", Float(v)) => style.scrollbar_width = *v,
@@ -297,10 +307,17 @@ pub fn property_problem(key: &str, val: &StyleValue) -> Option<String> {
         | (Shape::Color | Shape::Four, StyleValue::Color(_))
         | (Shape::Shadow, StyleValue::Shadow(..))
         | (Shape::Text, StyleValue::String(_)) => true,
+        (Shape::Dash, StyleValue::Pair(d)) => crate::draw2d::is_dash(*d),
         (Shape::OneOf(choices), StyleValue::String(s)) => choices.contains(&s.as_str()),
         _ => false,
     };
     (!fits).then(|| format!("`{key}` takes {}, not {}", shape.describe(), describe(val)))
+}
+
+/// What a known property's value must be, in words: `[on, off] in
+/// points, ...` for `border_dash`.
+pub fn takes(key: &str) -> String {
+    shape_of(key).describe()
 }
 
 /// What a property's value is.
@@ -312,6 +329,7 @@ enum Shape {
     Four,
     Shadow,
     Text,
+    Dash,
     OneOf(&'static [&'static str]),
 }
 
@@ -324,6 +342,7 @@ impl Shape {
             Shape::Four => "4 numbers".into(),
             Shape::Shadow => "[dx, dy, r, g, b, a]".into(),
             Shape::Text => "a string".into(),
+            Shape::Dash => "[on, off] in points, on above 0 and off 0 or more".into(),
             Shape::OneOf(choices) => format!("one of {}", choices.join(", ")),
         }
     }
@@ -336,6 +355,7 @@ fn shape_of(key: &str) -> Shape {
         | "scrollbar_color" | "placeholder_color" | "caret_color" => Shape::Color,
         "padding" | "uv" => Shape::Four,
         "shadow" => Shape::Shadow,
+        "border_dash" => Shape::Dash,
         "font" => Shape::Text,
         "text_align" => Shape::OneOf(&["left", "center", "right"]),
         "layout" => Shape::OneOf(&["stack", "vertical", "horizontal"]),
@@ -350,6 +370,7 @@ fn describe(val: &StyleValue) -> String {
         StyleValue::String(s) => format!("\"{s}\""),
         StyleValue::Bool(b) => format!("{b}"),
         StyleValue::Shadow(..) => "6 numbers".into(),
+        StyleValue::Pair([a, b]) => format!("[{a}, {b}]"),
     }
 }
 

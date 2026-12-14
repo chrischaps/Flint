@@ -196,7 +196,7 @@ fn element(
                     color,
                     thickness: style.thickness,
                     rounding: 0.0,
-                    dash: None,
+                    dash: style.border_dash,
                     layer: style.layer,
                 });
             } else {
@@ -282,7 +282,8 @@ fn background(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
     }
 }
 
-/// A box's outline, when it has a `border_width`.
+/// A box's outline, when it has a `border_width`: dashed when its
+/// `border_dash` says so (#2208).
 fn border(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
     if style.border_width > 0.0 && style.border_color[3] > 0.001 {
         out.push(DrawCommand::RectOutline {
@@ -293,7 +294,7 @@ fn border(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
             color: faded(style.border_color, style.opacity),
             thickness: style.border_width,
             rounding: style.rounding,
-            dash: None,
+            dash: style.border_dash,
             layer: style.layer,
         });
     }

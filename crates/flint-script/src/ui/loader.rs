@@ -480,7 +480,10 @@ fn style_value(
         None if !super::style::is_known_property(key) => {
             property_problem(key, &StyleValue::Bool(false))
         }
-        None => Some(format!("`{key}` can't be {val}")),
+        None => Some(format!(
+            "`{key}` takes {}, not {val}",
+            super::style::takes(key)
+        )),
     };
     match problem {
         Some(p) => {
