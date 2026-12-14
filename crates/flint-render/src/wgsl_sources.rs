@@ -146,10 +146,14 @@ pub(crate) fn wooze_vertex() -> String {
 /// style mask wraps it in a mesh block (`style_mask::STYLE_MASK_WGSL`).
 pub(crate) const MASK_VERTEX: &str = wgsl!("mesh_vertex.wgsl", "skinning.wgsl");
 
-/// The god rays' ray march, which reads the lights and the cascades.
+/// The god rays' ray march, which reads the lights and the shadow maps: the
+/// cascades, and the casting spot's and point light's (#2312), whose cone
+/// and cube face it takes from `brdf.wgsl` and `shadows.wgsl`.
 pub(crate) const VOLUMETRIC: &str = wgsl!(
     "lights.wgsl",
     "light_bindings.wgsl",
+    "brdf.wgsl",
+    "shadows.wgsl",
     "volumetric_shader.wgsl",
 );
 

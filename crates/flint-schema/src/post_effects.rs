@@ -486,6 +486,12 @@ macro_rules! post_effects {
                     "Max distance", "How far the shafts are marched, in metres"
                 volumetric_decay: f32 = 0.98, [0.8, 1.0] slider;
                     "Decay", "How fast a shaft fades along its length"
+                volumetric_anisotropy: f32 = 0.8, [-0.95, 0.95] slider;
+                    "Anisotropy", "How far forward the lit medium throws light: 0 the same every way, so a lamp's beam shows from behind it"
+                volumetric_extinction: f32 = 0.0, [0.0, 1.0] log;
+                    "Extinction", "How much of a shaft's light a metre of the medium takes on the way to the eye; 0 takes none"
+                volumetric_over_fog: bool = false, toggle;
+                    "Over fog", "Add the shafts over the fog, not under it: for a dark fog a lamp's beam should cut"
             }
 
             grade "Grade" "Desaturation, an ASC CDL colour grade after tone mapping, and film grain" {

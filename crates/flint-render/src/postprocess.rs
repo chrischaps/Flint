@@ -139,7 +139,9 @@ pub struct PostProcessUniforms {
     /// (#1891; the former `_pad3`)
     pub auto_exposure: f32,
     pub grade_gain: [f32; 3],
-    pub _pad4: f32,
+    /// 1 = the shafts are added over the fog, not under it
+    /// (`volumetric_over_fog`, #2312; the former `_pad4`)
+    pub volumetric_over_fog: f32,
     // Aerial tint and height fog density (ADR 0101) — two appended rows.
     pub fog_tint_color: [f32; 3],
     pub fog_tint_strength: f32,
@@ -188,7 +190,14 @@ pub struct VolumetricUniforms {
     pub decay: f32,
     pub near: f32,
     pub far: f32,
-    pub _pad: [f32; 3],
+    /// Henyey-Greenstein g (`volumetric_anisotropy`, #2312)
+    pub anisotropy: f32,
+    /// 1 when the sun's cascades were drawn this frame: without them the
+    /// suns light no air
+    pub sun_shadowed: f32,
+    /// What a metre of the medium takes from a sample's light on its way
+    /// to the eye (`volumetric_extinction`)
+    pub extinction: f32,
 }
 
 /// Uniform data for the volumetric bilateral blur pass.
@@ -2109,6 +2118,7 @@ impl PostProcessPipeline {
         depth_key: crate::bind_cache::DepthKey<'_>,
         camera: &Camera,
         shadow: VolumetricShadow<'_>,
+        sun_shadowed: bool,
     ) {
         let half_w = (resources.width / 2).max(1);
         let half_h = (resources.height / 2).max(1);
@@ -2123,7 +2133,9 @@ impl PostProcessPipeline {
             decay: config.volumetric_decay,
             near: camera.near,
             far: camera.far,
-            _pad: [0.0; 3],
+            anisotropy: config.volumetric_anisotropy.clamp(-0.95, 0.95),
+            sun_shadowed: if sun_shadowed { 1.0 } else { 0.0 },
+            extinction: config.volumetric_extinction.max(0.0),
         };
         queue.write_buffer_counted(
             &self.volumetric_uniform_buffer,
@@ -2436,7 +2448,7 @@ impl PostProcessPipeline {
             grade_gamma: config.grade_gamma,
             auto_exposure: if exposure.is_some() { 1.0 } else { 0.0 },
             grade_gain: config.grade_gain,
-            _pad4: 0.0,
+            volumetric_over_fog: if config.volumetric_over_fog { 1.0 } else { 0.0 },
             fog_tint_color: config.fog_tint_color,
             fog_tint_strength: config.fog_tint_strength.max(0.0),
             fog_tint_start: config.fog_tint_start,

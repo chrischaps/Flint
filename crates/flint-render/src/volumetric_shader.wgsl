@@ -1,9 +1,11 @@
 // Volumetric lighting (god rays) ray-march shader
 //
 // Renders at half resolution. For each pixel, reconstructs world position from
-// depth, then ray-marches from camera toward the pixel, sampling the shadow map
-// at each step to accumulate in-scattered light from volumetric-enabled
-// directional lights.
+// depth, then ray-marches from camera toward the pixel, gathering at each step
+// the light the medium there throws toward the eye: the suns' through their
+// cascades (shafts), a spot's inside its cone (a beam) and a point light's
+// inside its reach (a glow), each through its shadow map where it casts
+// (#2312).
 
 struct VolumetricUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -14,9 +16,14 @@ struct VolumetricUniforms {
     decay: f32,
     near: f32,
     far: f32,
-    _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    // Henyey-Greenstein g: how far forward the medium throws light
+    anisotropy: f32,
+    // 1 when the sun's cascades were drawn this frame: without them a sun
+    // would light the air inside every wall, so it lights none
+    sun_shadowed: f32,
+    // What a metre of the medium takes from a sample's light on its way to
+    // the eye, on top of `decay`
+    extinction: f32,
 };
 
 @group(0) @binding(0)
@@ -54,19 +61,13 @@ fn world_pos_from_depth(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return world.xyz / world.w;
 }
 
-// 4x4 Bayer dither for ray jitter to reduce banding
-fn bayer4(pos: vec2<f32>) -> f32 {
-    let x = u32(pos.x) % 4u;
-    let y = u32(pos.y) % 4u;
-    let idx = (y * 4u + x);
-    // 4x4 Bayer matrix values / 16
-    let bayer = array<f32, 16>(
-         0.0/16.0,  8.0/16.0,  2.0/16.0, 10.0/16.0,
-        12.0/16.0,  4.0/16.0, 14.0/16.0,  6.0/16.0,
-         3.0/16.0, 11.0/16.0,  1.0/16.0,  9.0/16.0,
-        15.0/16.0,  7.0/16.0, 13.0/16.0,  5.0/16.0,
-    );
-    return bayer[idx];
+// Interleaved gradient noise (Jimenez 2014) for the ray's start: a value in
+// [0, 1) a pixel whose neighbours differ as much as they can without a
+// period a 4x4 Bayer matrix shows. Bayer's fixed cross-hatch read through
+// the blur as a fine grid in a dark scene near a strong lamp (#2312); this
+// reads as grain, which the bilateral blur takes.
+fn jitter_noise(pos: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(floor(pos), vec2<f32>(0.06711056, 0.00583715))));
 }
 
 // Henyey-Greenstein phase function for anisotropic scattering.
@@ -105,6 +106,55 @@ fn shadow_at(world_pos: vec3<f32>, view_depth: f32) -> f32 {
 }
 
 
+// The casting spot's map at a world position (single tap): 1 = lit
+fn spot_shadow_at(world_pos: vec3<f32>) -> f32 {
+    if (shadow.spot.w <= 0.0) {
+        return 1.0;
+    }
+    let clip = shadow.spot_view_proj * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= shadow.spot.x) {
+        return 1.0;
+    }
+    let proj = clip.xyz / clip.w;
+    let uv = proj.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || proj.z >= 1.0) {
+        return 1.0;
+    }
+    return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, SPOT_SHADOW_LAYER, proj.z - 0.0005);
+}
+
+// The casting point light's cube at a world position (single tap): 1 = lit.
+// The faces are tiles of layer 4, three across and two down, in the order
+// +X, -X, +Y, -Y, +Z, -Z, picked by `point_face` (shadows.wgsl)
+fn point_shadow_at(world_pos: vec3<f32>, light_pos: vec3<f32>) -> f32 {
+    if (shadow.point.w <= 0.0) {
+        return 1.0;
+    }
+    let face = point_face(world_pos - light_pos);
+    let clip = shadow.point_view_proj[face] * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= shadow.point.x) {
+        return 1.0;
+    }
+    let proj = clip.xyz / clip.w;
+    if (proj.z >= 1.0) {
+        return 1.0;
+    }
+    let tile = shadow.point_atlas.x;
+    let face_uv = clamp(proj.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let uv = (vec2<f32>(f32(face % 3), f32(face / 3)) + face_uv) * tile;
+    return textureSampleCompareLevel(shadow_maps, shadow_sampler, uv, POINT_SHADOW_LAYER, proj.z - 0.0005);
+}
+
+// A local light's falloff for the medium: the surfaces' window (it ends at
+// `radius`) over an inverse square held within a metre of the lamp, where a
+// march's few samples would otherwise find a spike
+fn medium_falloff(distance: f32, radius: f32) -> f32 {
+    let ratio = distance / max(radius, 0.0001);
+    let r2 = ratio * ratio;
+    let window = saturate(1.0 - r2 * r2);
+    return window * window / (distance * distance + 1.0);
+}
+
 // Compute view-space depth from world position
 fn view_depth_from_world(world_pos: vec3<f32>) -> f32 {
     return length(world_pos - params.camera_pos);
@@ -141,13 +191,19 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
     let num_steps = u32(params.num_samples);
     let step_size = march_dist / f32(num_steps);
 
-    // Jitter ray start with Bayer dither to reduce banding
-    let jitter = bayer4(in.position.xy) * step_size;
+    // Jitter the ray's start to trade banding for grain the blur takes
+    let jitter = jitter_noise(in.position.xy) * step_size;
 
     var accumulated = vec3<f32>(0.0, 0.0, 0.0);
     var transmittance = 1.0;
 
-    let dir_count = min(lights.directional_count, 4u);
+    let dir_count = select(0u, min(lights.directional_count, 4u), params.sun_shadowed > 0.5);
+    let point_count = min(lights.point_count, 16u);
+    let spot_count = min(lights.spot_count, 8u);
+    let g = params.anisotropy;
+    // What a metre of the medium scatters: 0.01 so user-facing densities
+    // near 1.0 give subtle beams
+    let scatter = params.density * 0.01;
 
     for (var i = 0u; i < num_steps; i = i + 1u) {
         let t = (f32(i) + 0.5) * step_size + jitter;
@@ -159,28 +215,75 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
             break;
         }
 
-        let shadow_vis = shadow_at(sample_pos, sample_view_depth);
+        var lit = vec3<f32>(0.0);
 
-        // Accumulate contribution from each volumetric directional light
-        for (var li = 0u; li < dir_count; li = li + 1u) {
-            let light = lights.directional_lights[li];
-            if (light.volumetric_intensity > 0.0) {
-                // Henyey-Greenstein forward scattering: bright shafts when
-                // looking toward the light, dim when looking away.
-                // light.direction points toward the light; ray_norm points
-                // from camera into the scene.  cos_theta > 0 = facing light.
-                let cos_theta = dot(ray_norm, normalize(light.direction));
-                let phase = henyey_greenstein(cos_theta, 0.8);
-
-                // Scale density by 0.01 so user-facing values ~1.0 give subtle beams
-                let contribution = shadow_vis
-                    * light.volumetric_intensity
-                    * phase
-                    * params.density * 0.01
-                    * step_size;
-                accumulated = accumulated + light.volumetric_color * contribution * transmittance;
+        // Each volumetric directional light, through the cascades
+        if (dir_count > 0u) {
+            let shadow_vis = shadow_at(sample_pos, sample_view_depth);
+            for (var li = 0u; li < dir_count; li = li + 1u) {
+                let light = lights.directional_lights[li];
+                if (light.volumetric_intensity > 0.0) {
+                    // Henyey-Greenstein forward scattering: bright shafts
+                    // when looking toward the light, dim when looking away.
+                    // light.direction points toward the light; ray_norm
+                    // points from camera into the scene. cos_theta > 0 =
+                    // facing light.
+                    let phase = henyey_greenstein(dot(ray_norm, normalize(light.direction)), g);
+                    lit = lit + light.volumetric_color * (shadow_vis * light.volumetric_intensity * phase);
+                }
             }
         }
+
+        // Each volumetric spot: a beam inside its cone
+        for (var li = 0u; li < spot_count; li = li + 1u) {
+            let light = lights.spot_lights[li];
+            if (light.volumetric <= 0.0) {
+                continue;
+            }
+            let from_lamp = sample_pos - light.position;
+            let distance = length(from_lamp);
+            if (distance >= light.radius) {
+                continue;
+            }
+            let way = from_lamp / max(distance, 0.0001);
+            let cone = spot_cone_factor(way, light.direction, light.inner_angle, light.outer_angle);
+            if (cone <= 0.0) {
+                continue;
+            }
+            var vis = 1.0;
+            if (light.shadow > 0.5) {
+                vis = spot_shadow_at(sample_pos);
+            }
+            let phase = henyey_greenstein(dot(ray_norm, -way), g);
+            lit = lit + light.color
+                * (light.intensity * light.volumetric * medium_falloff(distance, light.radius)
+                    * cone * vis * phase);
+        }
+
+        // Each volumetric point light: a glow inside its reach
+        for (var li = 0u; li < point_count; li = li + 1u) {
+            let light = lights.point_lights[li];
+            if (light.volumetric <= 0.0) {
+                continue;
+            }
+            let from_lamp = sample_pos - light.position;
+            let distance = length(from_lamp);
+            if (distance >= light.radius) {
+                continue;
+            }
+            var vis = 1.0;
+            if (light.shadow > 0.5) {
+                vis = point_shadow_at(sample_pos, light.position);
+            }
+            let phase = henyey_greenstein(dot(ray_norm, -from_lamp / max(distance, 0.0001)), g);
+            lit = lit + light.color
+                * (light.intensity * light.volumetric * medium_falloff(distance, light.radius)
+                    * vis * phase);
+        }
+
+        // What the medium between the sample and the eye leaves of it
+        let home = exp(-params.extinction * t);
+        accumulated = accumulated + lit * (home * scatter * step_size * transmittance);
 
         transmittance = transmittance * params.decay;
     }

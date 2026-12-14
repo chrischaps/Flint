@@ -98,8 +98,13 @@ impl SceneRenderer {
 
         // Run volumetric (god rays) if enabled and shadows are available
         if config.enabled && config.volumetric_enabled {
+            // The sun's shafts want its cascades; a lamp's beam or glow
+            // (`light.volumetric_intensity` on a spot or a point, #2312)
+            // does not
+            let sun_shadowed = self.shadows_drawn();
+            let lit = sun_shadowed || self.lights.local_volumetric();
             if let Some(shadow_pass) = &self.shadow_pass {
-                if self.shadows_drawn() {
+                if lit {
                     scopes.run("Volumetric", encoder, &mut |encoder| {
                         pp.run_volumetric(
                             queue,
@@ -116,6 +121,7 @@ impl SceneRenderer {
                                 uniforms: &shadow_pass.shadow_uniforms_buffer,
                                 lights: &self.lights.buffer,
                             },
+                            sun_shadowed,
                         )
                     });
                     scopes.note("Volumetric", |p| {
@@ -125,9 +131,11 @@ impl SceneRenderer {
                     self.tap_pass(device, scopes, encoder, "Volumetric");
                 }
             }
-            if !self.shadows_drawn() || self.shadow_pass.is_none() {
+            if !lit || self.shadow_pass.is_none() {
                 scopes.skip("Volumetric", || {
-                    "no sun shadow map to march through this frame".to_string()
+                    "no sun shadow map to march through this frame, and no spot or point \
+                     light with a volumetric_intensity"
+                        .to_string()
                 });
             }
         } else {
