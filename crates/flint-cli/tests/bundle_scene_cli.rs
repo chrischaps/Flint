@@ -331,3 +331,102 @@ fn a_scene_naming_a_missing_file_writes_nothing() {
     assert!(!dir.join("levels/dist").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A belfry whose sounds are all named bare (#2182): a script plays `bell`
+/// and `whistle` with no extension, and a trigger plays `knock` and
+/// `thud`. The player finds each in `audio/`; so must the pack.
+fn belfry(tag: &str) -> PathBuf {
+    let dir = project(tag);
+    write(
+        &dir,
+        "levels/belfry.scene.toml",
+        r#"[scene]
+name = "Belfry"
+[entities.ringer.script]
+source = "ringer.rhai"
+[entities.door.transform]
+position = [0, 0, 0]
+[entities.door.audio_trigger]
+on_collision = "knock"
+on_interact = "thud"
+"#,
+    );
+    write(
+        &dir,
+        "scripts/ringer.rhai",
+        "fn on_init() {\n    play_sound(\"bell\", #{ bus: \"sfx\" });\n    \
+         play_sound_on(self_entity(), \"whistle\", 0.5);\n}\n",
+    );
+    for sound in [
+        "audio/bell.ogg",
+        "audio/whistle.wav",
+        "audio/knock.ogg",
+        "audio/thud.ogg",
+    ] {
+        write(&dir, sound, "ogg");
+    }
+    dir
+}
+
+#[test]
+fn a_scene_pack_takes_the_sounds_a_script_and_a_trigger_name_bare() {
+    let dir = belfry("bare");
+    let said = ok(&flint(
+        &dir,
+        &["bundle", "levels/belfry.scene.toml", "--list", "--dry-run"],
+    ));
+    for sound in [
+        "audio/bell.ogg",
+        "audio/whistle.wav",
+        "audio/knock.ogg",
+        "audio/thud.ogg",
+    ] {
+        assert!(said.contains(sound), "{sound} not listed:\n{said}");
+    }
+    // A sound nobody names stays out, bare names or not
+    for unreached in ["audio/creak.ogg", "audio/unused.ogg"] {
+        assert!(!said.contains(unreached), "{unreached} listed:\n{said}");
+    }
+    assert!(
+        !dir.join("levels/dist").exists(),
+        "a dry run writes nothing"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_triggers_sound_that_isnt_there_is_a_check_error() {
+    let dir = belfry("trigger-missing");
+    // The meadow's effect is only a pack's fixture: `flint check` reads
+    // every effect the scene's search sees, and that one is skeletal
+    std::fs::remove_file(dir.join("particles/flame.particles.toml")).unwrap();
+    ok(&flint(&dir, &["check", "levels/belfry.scene.toml"]));
+    std::fs::remove_file(dir.join("audio/knock.ogg")).unwrap();
+    std::fs::remove_file(dir.join("audio/bell.ogg")).unwrap();
+    let o = flint(&dir, &["--json", "check", "levels/belfry.scene.toml"]);
+    assert!(!o.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let errors: Vec<&serde_json::Value> = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["severity"] == "error")
+        .collect();
+    let knock = errors
+        .iter()
+        .find(|d| d["message"].as_str().unwrap().contains("knock"))
+        .unwrap_or_else(|| panic!("no error for knock: {errors:?}"));
+    assert_eq!(knock["component"], "audio_trigger");
+    assert_eq!(knock["field"], "on_collision");
+    let tried = knock["tried"].to_string();
+    assert!(tried.contains("audio/knock.ogg"), "{tried}");
+    // The script's bare `bell` too, as a `bell.ogg` would be
+    assert!(
+        errors
+            .iter()
+            .any(|d| d["message"].as_str().unwrap().contains("`bell`")),
+        "{errors:?}"
+    );
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
