@@ -122,6 +122,22 @@ impl Stepped {
         // meanwhile is taken by the next call's.
         renderer.on_start_processing();
     }
+
+    /// Take every command sent so far (#2153): one frame mixed, kept
+    /// nowhere and not on the clock. kira moves a level to where it is
+    /// sent over the chunk it lands in, and a chunk of one frame ends
+    /// there, so the next render starts with every level in place. The
+    /// engine asks only before anything has been mixed or played, when the
+    /// frame moves nothing on.
+    pub(crate) fn settle(&mut self) {
+        let Some(renderer) = &mut self.renderer else {
+            return;
+        };
+        renderer.on_start_processing();
+        let mut frame = [0.0f32; 2];
+        renderer.process(&mut frame, 2);
+        renderer.on_start_processing();
+    }
 }
 
 impl Backend for Stepped {
@@ -157,6 +173,10 @@ impl Hosts for Stepped {
 
     fn advance(manager: &mut AudioManager<Self>, secs: f64) {
         manager.backend_mut().advance(secs);
+    }
+
+    fn settle(manager: &mut AudioManager<Self>) {
+        manager.backend_mut().settle();
     }
 }
 
@@ -423,6 +443,90 @@ mod tests {
         let at = e.keyed_playhead(1).unwrap();
         assert!((at - 0.5).abs() < 0.01, "half a second in: {at}");
         assert_eq!(e.sounds_playing([]).0, 1);
+    }
+
+    /// #2153: a run's first frame under the player's saved volumes, in the
+    /// order a stepped run sets them (the mixer open, the saved volumes,
+    /// then the run's own scales at the scene's first build): a loop on
+    /// sfx and one on music from the first frame, kept. Then, as a race
+    /// starts, the game's own music and master set with no fade (a frame's
+    /// tween each): FlintKart's `set_bus_volume("music", ..)` before its
+    /// music fades in, Soundings' master.
+    fn first_frames_under(saved: &[(&str, f64)]) -> Vec<f32> {
+        let mut e = stepped_with(&[("hum", 1.0)]);
+        assert!(e.keep_mix());
+        e.load_user_bus_volumes(saved.iter().map(|&(n, v)| (n.to_string(), v)));
+        e.set_run_scale(Bus::MUSIC, 1.0);
+        e.set_run_scale(Bus::SFX, 1.0);
+        for (key, bus) in [(1, Bus::SFX), (2, Bus::MUSIC)] {
+            let play = KeyedPlay {
+                bus,
+                looping: true,
+                ..Default::default()
+            };
+            e.play_keyed(key, "hum", play).unwrap();
+        }
+        e.set_bus_volume_named("music", 0.25).unwrap();
+        e.set_bus_volume_named("master", 1.0).unwrap();
+        for _ in 0..frames(0.25) {
+            e.advance(STEP);
+        }
+        e.take_mix().expect("kept").samples
+    }
+
+    /// The first sample that isn't silence, and the loudest.
+    fn heard(mix: &[f32]) -> (Option<usize>, f32) {
+        let first = mix.iter().position(|s| *s != 0.0).map(|i| i / 2);
+        (first, mix.iter().fold(0.0f32, |m, s| m.max(s.abs())))
+    }
+
+    /// #2153: the player's saved volumes hold from the run's first sample.
+    /// kira keeps only a level's latest command and moves the level from
+    /// where it is over the chunk it lands in, and before a stepped mix's
+    /// first render every level is at unity: the run's scales sent each
+    /// bus again over a frame, a game's own frame's fade did too, and even
+    /// a snap alone was heard rising from unity over the first chunk.
+    #[test]
+    fn saved_volumes_are_silence_from_the_first_sample() {
+        let unity = first_frames_under(&[]);
+        let (first, peak) = heard(&unity);
+        assert!(peak > 0.3, "the two loops are heard at unity: {peak}");
+        assert!(
+            first.is_some_and(|f| f < 4),
+            "from the run's start: {first:?}"
+        );
+        let also_unity = first_frames_under(&[("music", 1.0), ("sfx", 1.0), ("master", 1.0)]);
+        assert!(
+            unity
+                .iter()
+                .zip(&also_unity)
+                .all(|(a, b)| a.to_bits() == b.to_bits()),
+            "volumes saved at 1 are the run with none"
+        );
+        for saved in [&[("master", 0.0)][..], &[("music", 0.0), ("sfx", 0.0)][..]] {
+            let mix = first_frames_under(saved);
+            assert_eq!(
+                heard(&mix),
+                (None, 0.0),
+                "{saved:?}: digital silence from sample 0"
+            );
+        }
+        // Half is half from the first sample, through the game's own fade
+        // of the music too: each level starts from where it was sent, not
+        // from unity.
+        let half = first_frames_under(&[("music", 0.5), ("sfx", 0.5)]);
+        let ratios: Vec<f32> = unity
+            .iter()
+            .zip(&half)
+            .filter(|(u, _)| u.abs() > 0.05)
+            .map(|(u, h)| h / u)
+            .collect();
+        assert!(!ratios.is_empty());
+        assert!(
+            ratios.iter().all(|r| (r - 0.5).abs() < 1e-3),
+            "every sample at half: {:?}",
+            ratios.iter().take(8).collect::<Vec<_>>()
+        );
     }
 
     /// A name that finds no sound is counted, and so is a bus that is none.

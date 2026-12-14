@@ -32,6 +32,12 @@ pub(crate) trait Hosts: Backend + Sized {
     fn advance(manager: &mut AudioManager<Self>, secs: f64) {
         let _ = (manager, secs);
     }
+
+    /// Take the levels sent so far ([`MixerBackend::settle`]): a backend on
+    /// the game clock; a device runs itself.
+    fn settle(manager: &mut AudioManager<Self>) {
+        let _ = manager;
+    }
 }
 
 impl Hosts for AudioBackend {
@@ -390,6 +396,10 @@ impl<B: Hosts> MixerBackend for Local<B> {
 
     fn advance(&mut self, secs: f64) {
         B::advance(&mut self.manager, secs);
+    }
+
+    fn settle(&mut self) {
+        B::settle(&mut self.manager);
     }
 
     fn game_clock(&self) -> Option<f64> {

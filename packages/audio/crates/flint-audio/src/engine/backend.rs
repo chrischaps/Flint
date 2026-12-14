@@ -156,6 +156,11 @@ pub(crate) trait MixerBackend {
     /// Mix `secs` more of game time: a mixer on the game clock (a stepped
     /// run's, #2070) renders it now; one with a device runs itself.
     fn advance(&mut self, secs: f64);
+    /// Take every level sent so far, by mixing a frame no one hears and the
+    /// game clock doesn't count: only a mixer on the game clock, and only
+    /// before it has mixed or played anything (#2153). One with a device
+    /// takes them as it runs.
+    fn settle(&mut self);
     /// The game seconds a mixer on the game clock has mixed; `None` for one
     /// on the wall clock (a device, the browser's) and for none.
     fn game_clock(&self) -> Option<f64>;
@@ -255,6 +260,7 @@ impl MixerBackend for Silent {
         levels.buses.fill(Default::default());
     }
     fn advance(&mut self, _: f64) {}
+    fn settle(&mut self) {}
     fn game_clock(&self) -> Option<f64> {
         None
     }

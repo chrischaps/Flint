@@ -49,6 +49,8 @@ mod expression_panel;
 mod extension_hooks_tests;
 #[cfg(test)]
 mod extension_tests;
+#[cfg(test)]
+mod first_frame_volume_tests;
 pub mod fonts;
 mod frame;
 pub(crate) mod frame_capture;
