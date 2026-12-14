@@ -318,6 +318,7 @@ impl MixerBackend for Remote {
 
     // The browser's audio thread runs on its own clock.
     fn advance(&mut self, _: f64) {}
+    fn settle(&mut self) {}
     fn game_clock(&self) -> Option<f64> {
         None
     }
