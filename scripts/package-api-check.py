@@ -768,7 +768,8 @@ def semver_findings(text):
     `--- failure <lint>: ... ---` (or `--- warning`) heading, then each
     indented line under its `Failed in:`."""
     out, level, lint, listing = [], None, None, False
-    for line in text.splitlines():
+    # CI sets CARGO_TERM_COLOR=always, which colours the headings
+    for line in re.sub(r"\x1b\[[0-9;]*m", "", text).splitlines():
         m = re.match(r"^--- (failure|warning) ([\w-]+):", line)
         if m:
             level, lint, listing = m.group(1), m.group(2), False
@@ -833,18 +834,21 @@ def named_by(crate, item, sources):
 
 
 def semver_check(old, new):
-    """(exit code, output) of one comparison."""
+    """(exit code, findings text, its log) of one comparison: the findings
+    are stdout; stderr's progress and summary lines are indented too, so
+    read after a `Failed in:` list they would read as items."""
     p = subprocess.run(["cargo", "semver-checks", "check-release", "--baseline-rustdoc", str(old),
                         "--current-rustdoc", str(new), "--release-type", "minor"],
-                       cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return p.returncode, p.stdout + p.stderr
+                       cwd=REPO, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=dict(os.environ, CARGO_TERM_COLOR="never"))
+    return p.returncode, p.stdout, p.stderr
 
 
-def note_findings(crate, output, sources):
+def note_findings(crate, output, log, sources):
     """Print each finding of a noted crate as a `note` line, naming who uses
     the item; returns (findings, named)."""
     # Its own words, folded on Actions
-    print(f"::group::cargo semver-checks: {crate}\n{output.rstrip()}\n::endgroup::")
+    print(f"::group::cargo semver-checks: {crate}\n{output.rstrip()}\n{log.rstrip()}\n::endgroup::")
     found = semver_findings(output)
     named = 0
     for level, lint, item in found:
@@ -932,15 +936,15 @@ def cmd_rust(base_rev):
             print(f"check {crate} ({KERNEL}, noted) against the base ({base_rev[:10]})", flush=True)
             old = rustdoc_json(crate, tree_of(base_rev), REPO / "target" / "semver-base-target")
             new = rustdoc_json(crate, REPO, REPO / "target")
-            code, output = semver_check(old, new)
+            code, output, log = semver_check(old, new)
             if code not in (0, 100):
-                print(output)
+                print(output + log)
                 print(f"note  {crate}: cargo semver-checks couldn't finish (exit {code}); a note, not a failure")
                 continue
             sources = sources if sources is not None else package_sources()
-            found, named = note_findings(crate, output, sources)
+            found, named = note_findings(crate, output, log, sources)
             if code == 100 and not found:
-                print(output)
+                print(f"note  {crate}: cargo semver-checks found a break this script couldn't read (above)")
             print(f"ok    {crate} ({KERNEL}, noted): {len(found)} finding(s), {named} named by a package "
                   f"crate; notes until #2141's measurement makes them failures")
     finally:
@@ -996,12 +1000,12 @@ def cmd_measure(count, upto):
                     rows.append((sha, subject, crate, None, 0, 0))
                     continue
                 print(f"check {sha[:9]} {crate}: {subject[:90]}", flush=True)
-                code, output = semver_check(jsons[("old", crate)], jsons[("new", crate)])
-                if code not in (0, 100):
-                    print(output)
+                code, output, log = semver_check(jsons[("old", crate)], jsons[("new", crate)])
+                if code not in (0, 100) or (code == 100 and not semver_findings(output)):
+                    print(output + log)
                     rows.append((sha, subject, crate, None, 0, 0))
                     continue
-                found, named = note_findings(crate, output, sources)
+                found, named = note_findings(crate, output, log, sources)
                 rows.append((sha, subject, crate, code, len(found), named))
     finally:
         git("worktree", "remove", "--force", str(tree))
@@ -1067,6 +1071,8 @@ Failed in:
      Summary semver requires new major version: 2 major and 0 minor checks failed
 """
     got = semver_findings(out)
+    expect("rust: a coloured heading reads the same",
+           semver_findings(out.replace("--- failure", "\x1b[1m\x1b[91m--- failure").replace(" ---\n", " ---\x1b[0m\n")) == got)
     expect("rust: each `Failed in` line is a finding with its lint",
            [(lv, lint) for lv, lint, _ in got] == [("failure", "function_missing")] * 2
            + [("failure", "struct_pub_field_missing")])
