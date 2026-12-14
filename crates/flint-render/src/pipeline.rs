@@ -308,7 +308,10 @@ pub struct PointLight {
     /// 1.0 on the point light whose cube shadow map is drawn (#1112): the
     /// former `_pad0`, as the spot's mark is its old `_pad1`.
     pub shadow: f32,
-    pub _pad1: f32,
+    /// How strongly it lights the air round it
+    /// (`light.volumetric_intensity`, #2312): 0 = no glow. The former
+    /// `_pad1`.
+    pub volumetric: f32,
     pub _pad2: f32,
 }
 
@@ -321,7 +324,7 @@ impl Default for PointLight {
             intensity: 0.0,
             source_radius: 0.0,
             shadow: 0.0,
-            _pad1: 0.0,
+            volumetric: 0.0,
             _pad2: 0.0,
         }
     }
@@ -346,7 +349,10 @@ pub struct SpotLight {
     /// the mirrors that draw spot light (shader, skinned, terrain) name it
     /// `shadow`, the rest keep `_pad1`.
     pub shadow: f32, // was _pad1
-    pub _pad2: f32,
+    /// How strongly its beam lights the air it passes through
+    /// (`light.volumetric_intensity`, #2312): 0 = no beam. The former
+    /// `_pad2`.
+    pub volumetric: f32,
 }
 
 impl Default for SpotLight {
@@ -361,7 +367,7 @@ impl Default for SpotLight {
             intensity: 0.0,
             source_radius: 0.0,
             shadow: 0.0,
-            _pad2: 0.0,
+            volumetric: 0.0,
         }
     }
 }
