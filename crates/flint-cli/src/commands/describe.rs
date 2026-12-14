@@ -85,9 +85,11 @@
 //! **`version`** is the document's shape: a section or field taken away
 //! or changed in meaning moves it; one added doesn't.
 //!
-//! What it can't say yet: a scene subsystem is named only once it is built
-//! for a scene, so `subsystems[]` is each registered builder by package
-//! and order; which stages a subsystem hears is the stages ticket's
+//! **`subsystems[]`** is each registered builder by package and order,
+//! with `name`, the name its subsystem gives once built (#2204: a builder
+//! registers it, `Registry::named_subsystem`, and the player holds the two
+//! to each other), so a debug key's `owner` joins it (`player` for the
+//! player's own). What it can't say yet: which stages a subsystem hears
 //! (#2183).
 
 use crate::output::{self, Answer};
@@ -363,12 +365,15 @@ fn render_passes() -> Vec<Value> {
 }
 
 /// Each scene subsystem builder the run's packages registered, by package
-/// and the order the player asks them at a scene's entry.
+/// and the order the player asks them at a scene's entry, with the name of
+/// the subsystem it builds (#2204): what `Subsystem::name` gives once a
+/// scene builds it, so a profiler scope's or a debug-key group's `owner`
+/// joins it. `null` for a builder registered without one.
 fn subsystems() -> Vec<Value> {
     flint_player::packages::registry()
-        .builders()
+        .subsystem_builders()
         .enumerate()
-        .map(|(order, (package, _))| json!({ "package": package, "order": order }))
+        .map(|(order, b)| json!({ "name": b.name, "package": b.package, "order": order }))
         .collect()
 }
 
@@ -669,6 +674,10 @@ fn files_text(project: &Value, files: &[Value]) -> String {
     out
 }
 
+/// The `owner` of the player's own debug keys: no subsystem's.
+#[cfg(test)]
+const DEBUG_KEYS_OF_THE_PLAYER: &str = "player";
+
 /// Each reference in `doc` whose target has no entry: `crates[3].package:
 /// no package `x``. What the join test holds to empty (#2184), and holds
 /// to catch a planted break.
@@ -688,6 +697,9 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     let crates = names("crates", "name");
     let stages = names("stages", "label");
     let phases = names("phases", "label");
+    // A debug key's owner is a subsystem, or the player's own (#2204)
+    let mut owners = names("subsystems", "name");
+    owners.insert(DEBUG_KEYS_OF_THE_PLAYER.to_string());
     let mut out = Vec::new();
     let mut each =
         |section: &str, key: &str, targets: &std::collections::BTreeSet<String>, what| {
@@ -710,6 +722,7 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("callbacks", "package", &packages, "package");
     each("env", "package", &packages, "package");
     each("debug_keys", "package", &packages, "package");
+    each("debug_keys", "owner", &owners, "subsystem");
     each("script_api", "module", &modules, "script module");
     each("step_stages", "within", &stages, "stage");
     each("stages", "phase", &phases, "phase");
@@ -717,6 +730,17 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("scene_tables", "package", &packages, "package");
     each("archetypes", "package", &packages, "package");
     each("commands", "package", &packages, "package");
+    // Every subsystem is named (#2204)
+    for (i, e) in doc["subsystems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if !e["name"].is_string() {
+            out.push(format!("subsystems[{i}].name: none"));
+        }
+    }
     // Every phase a stage's calls are counted in (#2260)
     for (i, s) in doc["stages"].as_array().into_iter().flatten().enumerate() {
         let listed = s["phases"].as_array();
@@ -1017,6 +1041,14 @@ mod tests {
         planted(
             &|d| d["crates"][0]["package"] = json!("nowhere"),
             "no package `nowhere`",
+        );
+        planted(
+            &|d| d["debug_keys"][0]["owner"] = json!("noone"),
+            "no subsystem `noone`",
+        );
+        planted(
+            &|d| d["subsystems"][0]["name"] = Value::Null,
+            "subsystems[0].name: none",
         );
         planted(
             &|d| d["script_api"][0]["module"] = json!("nomodule"),

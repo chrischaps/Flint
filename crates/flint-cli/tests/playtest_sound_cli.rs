@@ -489,3 +489,80 @@ fn a_script_camera_takes_the_listener_from_a_walker_with_one_call() {
     let x = ears["x"].as_f64().unwrap_or_else(|| panic!("{ears}"));
     assert!(x.abs() < 1e-3, "the listener at the walker's eye: {ears}");
 }
+
+/// The audio chapter's bus meter (#2196), taken from the page as written:
+/// pasted into a game with music playing and the chapter's own buses (a
+/// `voice` bus that `music` ducks under), it draws a meter a bus with no
+/// script error and no warning, music heard, voice silent until a line
+/// plays, then music ducked by the chapter's 9 dB. It once called
+/// `draw_text` with its size in the opts map, then `rms.log()`, the
+/// script's logger, which gave back nothing to multiply.
+#[test]
+fn the_audio_chapters_bus_meter_draws_what_the_mixer_hears() {
+    let page = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/audio/docs/concepts/audio.md"),
+    )
+    .expect("the audio chapter");
+    let start = page
+        .find("// A meter per bus")
+        .expect("the chapter's bus meter example");
+    let end = start + page[start..].find("```").expect("the example's fence");
+    let meter = &page[start..end];
+    let game = format!(
+        "let started = false;\n\
+         let spoke = false;\n\
+         fn on_update() {{\n\
+         \x20   if !started {{\n\
+         \x20       play_sound(\"music\", #{{ bus: \"music\", looping: true }});\n\
+         \x20       started = true;\n\
+         \x20   }}\n\
+         \x20   if !spoke && total_time() > 1.0 {{\n\
+         \x20       play_sound(\"line\", #{{ bus: \"voice\" }});\n\
+         \x20       spoke = true;\n\
+         \x20   }}\n\
+         }}\n\n{meter}"
+    );
+    let checks = "fn on_update() { if total_time() > 1.6 { test_pass(); } }\n";
+    let dir = project(
+        "bus_meter",
+        "[scene]\nname = \"Meter\"\n\n\
+         [entities.director]\n[entities.director.script]\nsource = \"game.rhai\"\n",
+        &game,
+        checks,
+        &[("music", 4.0), ("line", 1.0)],
+    );
+    // The chapter's flint.toml, its voice bus and music's duck under it
+    std::fs::write(
+        dir.join("flint.toml"),
+        "[project]\nid = \"meter\"\n\n\
+         [audio.buses.voice]\nvolume = 0.9\n\n\
+         [audio.buses.music]\nvolume = 0.8\n\
+         duck = { under = \"voice\", by_db = -9, attack = 0.08, release = 0.6 }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("meter.input.txt"),
+        "0.8 expect frame hud contains \"music -\"\n\
+         0.8 expect frame hud lacks \"music -60 dB\"\n\
+         0.8 expect frame hud contains \"voice -60 dB  duck 0\"\n\
+         0.8 expect frame hud contains \"sfx -60 dB  duck 0\"\n\
+         1.4 expect frame hud lacks \"voice -60 dB\"\n\
+         1.4 expect frame hud contains \"duck -9\"\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(
+        &dir,
+        &["--input-script", "meter.input.txt", "--timeout", "3"],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["ended"], "test_pass", "{d:#}");
+    assert_eq!(d["script_errors"], serde_json::json!([]), "{d:#}");
+    assert_eq!(
+        d["warnings"]["messages"],
+        serde_json::json!([]),
+        "the example warns: {d:#}"
+    );
+    let checks = d["checks"].as_array().expect("the input script's checks");
+    assert_eq!(checks.len(), 6, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+}

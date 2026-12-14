@@ -781,6 +781,19 @@ Sections 4 to 7 and 9, in `crates/flint-cli/src/commands/build_source.rs`
   test holds the two to one repository of tags, releases and not
   (`the_tags_read_as_the_release_script_reads_them`). It found one
   difference: the kernel's `engine` is its `api`.
+- **A game's own binary** (#2198, `build_copies.rs`): a root binary links a
+  sourced package as it links a game package (#1607), through its own
+  `[dependencies]` line, and the plan holds that line's `path` to the
+  written-out crate, refusing the carried copy, another folder or no
+  folder with the line to write. Cargo can't `[patch]` a path dependency,
+  and section 9's folder carries the version in its name, so the line
+  follows the version by hand: when the version moves, the old folder is
+  gone before cargo reads the game, and a failed `cargo metadata` is
+  answered by a scan of the game's `Cargo.toml` files for a line on a
+  folder no longer written out, naming the new one. A written-out crate
+  under the game's root is an implicit member of the game's workspace
+  (cargo's rule for path dependencies under a workspace root); that is
+  harmless, as it has no bin.
 
 ## As built: the lock (#2172)
 

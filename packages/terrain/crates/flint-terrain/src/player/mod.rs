@@ -57,7 +57,7 @@ impl Package for TerrainPackage {
         registry
             .scene_binder(bind)
             .ground_reader(read_ground)
-            .scene_subsystem(for_scene)
+            .named_subsystem(PACKAGE_NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&TERRAIN_MODULE])
             .render_feature(crate::render::TerrainFeature::make)

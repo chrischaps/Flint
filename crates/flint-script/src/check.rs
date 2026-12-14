@@ -142,6 +142,20 @@ pub type BusNames = std::sync::Arc<BTreeSet<String>>;
 /// is the argument of a parameter called `bus`.
 const NAMES_A_BUS_IN_OPTS: &[&str] = &["play_sound", "play_sound_at"];
 
+/// What a bus parameter calls the main track (#2071; flint-audio's
+/// `bus::MAIN`): no table declares it and none may.
+const MAIN_TRACK: &str = "master";
+
+/// The functions whose `bus` may be [`MAIN_TRACK`] (#2157): the main
+/// track's volume, the game's and the player's, set and read back. Every
+/// other bus function takes a bus alone, and is told about `master`.
+const TAKES_THE_MAIN_TRACK: &[&str] = &[
+    "set_bus_volume",
+    "bus_volume",
+    "set_user_bus_volume",
+    "user_bus_volume",
+];
+
 /// A package the binary lacks, as a call of its function names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Unbuilt {
@@ -841,28 +855,33 @@ impl Run<'_> {
         let own = file.buses.as_ref().filter(|_| !file.module);
         let known = own.or(api.buses.as_ref());
         let known = known.filter(|_| api.left_out_owner(&call.name).is_none());
+        let main_too = TAKES_THE_MAIN_TRACK.contains(&call.name.as_str());
         known.into_iter().flat_map(move |known| {
             let named = api.buses_named_by(call).into_iter();
             named
-                .filter(|name| !known.contains(*name))
+                .filter(move |name| !known.contains(*name) && !(main_too && *name == MAIN_TRACK))
                 .map(move |name| {
                     let all: Vec<&str> = known.iter().map(String::as_str).collect();
-                    Diagnostic::warning(
-                        codes::UNKNOWN_BUS,
+                    let message = format!(
+                        "`{}` names the bus `{name}`, which no scene that runs this has \
+                         (the buses are {})",
+                        call.name,
+                        all.join(", ")
+                    );
+                    // A table can't declare the main track (#2157)
+                    let hint = if name == MAIN_TRACK {
                         format!(
-                            "`{}` names the bus `{name}`, which no scene that runs this has \
-                             (the buses are {})",
-                            call.name,
-                            all.join(", ")
-                        ),
-                    )
-                    .hint(
+                            "`{MAIN_TRACK}` is the main track, which only {} take",
+                            TAKES_THE_MAIN_TRACK.join(", ")
+                        )
+                    } else {
                         diagnostic::did_you_mean(name, all.iter().copied()).unwrap_or_else(|| {
                             format!(
                                 "declare it as [audio.buses.{name}], in flint.toml or in the scene"
                             )
-                        }),
-                    )
+                        })
+                    };
+                    Diagnostic::warning(codes::UNKNOWN_BUS, message).hint(hint)
                 })
         })
     }

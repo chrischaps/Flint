@@ -21,7 +21,7 @@ impl Package for Spin {
     /// scene and enabled where a spinner is.
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(for_scene)
+            .named_subsystem("{{package}}", for_scene)
             .script_modules(&[&MODULE]);
     }
 }

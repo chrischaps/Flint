@@ -51,7 +51,7 @@ impl Package for ParticlesPackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .run_resources(put)
-            .scene_subsystem(subsystem::for_scene)
+            .named_subsystem(subsystem::NAME, subsystem::for_scene)
             .policy(POLICY)
             .when_left_out(left_out)
             .script_modules(&[&PARTICLE_MODULE])

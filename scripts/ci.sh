@@ -5,6 +5,7 @@
 #                          (scripts/adr-check.sh), every clippy.toml is the
 #                          root list's copy (scripts/clippy-conf.sh --check, #761),
 #                          no FLINT_* read past flint_core::env (#715),
+#                          no pipe into grep -q under pipefail (#2200),
 #                          the tree's shape (#760), no examples folder or
 #                          path to one (scripts/examples-check.sh, #984),
 #                          its size budget (scripts/size-check.py, ADR 0122),
@@ -83,10 +84,11 @@ for m in $members; do
     case "$m" in *'*'*) continue ;; esac
     # A glob's file that is no crate (launch/README.md, #1562)
     [ -f "$manifest" ] || continue
-    if ! tr -d '\r' < "$manifest" | awk '/^\[lints\]/{l=1; next} /^\[/{l=0} l && /^workspace *= *true/{ok=1} END{exit !ok}'; then
+    text=$(tr -d '\r' < "$manifest")
+    if ! awk '/^\[lints\]/{l=1; next} /^\[/{l=0} l && /^workspace *= *true/{ok=1} END{exit !ok}' <<< "$text"; then
         bad_lints="$bad_lints  $manifest: no \`[lints] workspace = true\`"$'\n'
     fi
-    if tr -d '\r' < "$manifest" | grep -qE '^\[lints\.'; then
+    if grep -qE '^\[lints\.' <<< "$text"; then
         bad_lints="$bad_lints  $manifest: a \`[lints.*]\` table of its own"$'\n'
     fi
 done
@@ -105,6 +107,22 @@ reads=$(git grep -nE '(^|[^_[:alnum:]])var(_os)?\(\s*"FLINT_' -- '*.rs' ':!crate
 if [ -n "$reads" ]; then
     echo "ci: these read a FLINT_* variable past flint_core::env; use the switch's getter (add a row for a new one):" >&2
     echo "$reads" >&2
+    exit 1
+fi
+
+# No `writer | grep -q` in a script under pipefail (#2200): grep -q exits at
+# its first match, a writer still writing dies of SIGPIPE (141), and pipefail
+# makes that the pipe's answer, so a match reads as none, at random. It lost
+# matches in changelog-check.sh (#1605) and changelog.sh (#2200); seven more
+# sites could. Grep a here-string instead: `grep -q x <<< "$text"`. The claim
+# scripts (issue*.sh) are vendored from chrischaps/Dashboard: a fix goes there.
+echo "ci: no pipe into grep -q under pipefail"
+quiet_pipes=$(git grep -nE '(^|[^|])\|[[:space:]]*grep[[:space:]]+(-[A-Za-z]*q|--quiet|--silent)' \
+    -- $(git grep -l 'pipefail' -- '*.sh' '*.bash' ':!scripts/issue*.sh') \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
+if [ -n "$quiet_pipes" ]; then
+    echo "ci: these pipe into grep -q under pipefail, which loses matches to SIGPIPE; grep a here-string (grep -q x <<< \"\$text\"):" >&2
+    echo "$quiet_pipes" >&2
     exit 1
 fi
 

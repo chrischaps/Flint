@@ -269,6 +269,24 @@ fn each_template_builds_with_the_packages_it_lists() {
     }
 }
 
+/// #2194: the start scene of every template packs alone, its pause menu's
+/// layout and the style file the layout names with it. The style file was
+/// left out, so the pack's check refused the menu it had just packed.
+#[test]
+fn each_templates_scene_packs_alone_with_its_pause_menu() {
+    for template in TEMPLATES {
+        let dir = scratch(&format!("bundle_{template}"));
+        let (game, _) = init(&dir, &["--template", template]);
+        let said = ok(&flint(&game, &["bundle", SCENE, "--dry-run", "--list"]));
+        for file in ["ui/pause.ui.toml", "ui/pause.style.toml"] {
+            assert!(
+                said.contains(file),
+                "{template}: {file} not packed:\n{said}"
+            );
+        }
+    }
+}
+
 /// #1335: every template's project names a build with its own packages.
 /// `flint build --dry-run` finds the engine it names, prints a cargo
 /// command with `--no-default-features`, leaves out every feature package

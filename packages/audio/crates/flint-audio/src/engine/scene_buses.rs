@@ -217,6 +217,7 @@ impl AudioEngine {
         self.bus_levels.truncate(layer.from);
         self.ducked.truncate(layer.from);
         self.account.forget_buses_from(layer.from);
+        self.jumps.forget_buses_from(layer.from);
         for (name, parent, new, _) in &late {
             let parent = parent.as_deref().and_then(|p| self.buses.get(p));
             if let Err(e) = self.declare_bus(name, parent, *new) {

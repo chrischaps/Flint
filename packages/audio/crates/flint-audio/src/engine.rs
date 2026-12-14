@@ -41,6 +41,7 @@ pub mod account;
 mod backend;
 mod bus_level;
 mod duck;
+mod jump;
 mod keyed;
 #[cfg(test)]
 mod listener_tests;
@@ -288,6 +289,8 @@ pub struct AudioEngine {
     /// Each bus's level as it moves, by number (#2074): the game's fade
     /// and the rest (the player's volume, a duck, a hold), multiplied.
     bus_levels: Vec<bus_level::BusLevel>,
+    /// The sets sent lately, and the fades waiting for one to land (#2158).
+    jumps: jump::Jumps,
     /// Each sound played on a bus with no key and no loop, to its end
     /// (#1218): an extension's or a trigger's one-shot, kept only to say
     /// what is sounding where.
@@ -415,6 +418,7 @@ impl AudioEngine {
                     bus_level::BusLevel::new(db, 0.0, Instant::now())
                 })
                 .collect(),
+            jumps: jump::Jumps::default(),
             tails: Vec::new(),
             buses,
             account: Account::default(),
@@ -628,6 +632,8 @@ impl AudioEngine {
     fn install(&mut self, mixer: Box<dyn MixerBackend>) {
         self.mixer = mixer;
         self.mixer_epoch = self.mixer_epoch.wrapping_add(1);
+        // What waited on the last mixer is sent whole below.
+        self.jumps = jump::Jumps::default();
         let mut names: Vec<&String> = self.sound_cache.keys().collect();
         names.sort();
         for name in names {
@@ -1006,7 +1012,7 @@ impl AudioEngine {
     /// Give the mixer the main track's volume: nothing while muted.
     fn send_main_volume(&mut self, tween: f64) {
         let volume = if self.muted { 0.0 } else { self.main_mix() };
-        self.mixer.set_main_volume(amplitude_to_db(volume), tween);
+        self.send_level(jump::Knob::MainVolume, amplitude_to_db(volume).0, tween);
     }
 
     /// Let a mixer on the game clock take the levels sent so far, before
@@ -1875,7 +1881,7 @@ impl AudioEngine {
     /// mixer runs the glide; `secs` under a frame is a frame.
     pub fn fade_filter_cutoff(&mut self, hz: f32, secs: f64) {
         self.filter_cutoff = hz as f64;
-        self.mixer.set_filter_cutoff(hz, bus_level::fade_secs(secs));
+        self.send_level(jump::Knob::Cutoff, hz, bus_level::fade_secs(secs));
     }
 }
 

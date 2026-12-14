@@ -25,6 +25,9 @@ use flint_core::vfs::{self, MemorySource};
 use flint_physics::rapier::math::Vector;
 use std::sync::Arc;
 
+/// The toy's subsystem's name, as its package registers it (#2204).
+const NAME: &str = "toy";
+
 /// The toy package, which a test build's stock list ends with
 /// (`packages::stock`): its builder, its script module `toy` (#698:
 /// `toy_frames()` and `toy_steps()`, enabled in a scene with a toy) and its
@@ -33,7 +36,7 @@ pub(crate) static PACKAGE: crate::packages::Part = crate::packages::Part {
     name: "toy",
     register: |registry| {
         registry
-            .scene_subsystem(for_scene)
+            .named_subsystem(NAME, for_scene)
             .script_modules(&[&ToyModule])
             .debug_keys(DEBUG_KEYS);
     },
@@ -150,7 +153,7 @@ pub(crate) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 
 impl Subsystem for Toy {
     fn name(&self) -> &'static str {
-        "toy"
+        NAME
     }
 
     fn lasts(&self) -> Lasts {

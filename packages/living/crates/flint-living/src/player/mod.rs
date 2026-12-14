@@ -135,7 +135,7 @@ impl Package for Living {
     fn register(&self, registry: &mut Registry) {
         registry
             .policy(POLICY)
-            .scene_subsystem(for_scene)
+            .named_subsystem(subsystem::LivingSubsystem::NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(SCRIPT_MODULES)
             .debug_keys(DEBUG_KEYS)
