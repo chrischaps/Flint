@@ -845,12 +845,19 @@ impl PlayerApp {
             .map(|r| r.ray_scene())
             .unwrap_or_default();
         let mut taken = false;
+        // The window's device, else a rendered playtest's (#2288)
+        let offscreen = self.offscreen;
         for ext in &mut self.extensions {
-            let gpu = match (&mut self.scene_renderer, &self.render_context) {
-                (Some(renderer), Some(context)) => Some(crate::extension::ExtensionGpu {
+            let device = self
+                .render_context
+                .as_ref()
+                .map(|c| (&c.device, &c.queue))
+                .or(offscreen.map(|g| (&g.device, &g.queue)));
+            let gpu = match (&mut self.scene_renderer, device) {
+                (Some(renderer), Some((device, queue))) => Some(crate::extension::ExtensionGpu {
                     renderer,
-                    device: &context.device,
-                    queue: &context.queue,
+                    device,
+                    queue,
                 }),
                 _ => None,
             };
@@ -1587,13 +1594,21 @@ impl PlayerApp {
 /// `game_core::step` calls back, in the order it does.
 impl super::game_core::FrameHost for PlayerApp {
     fn lend(&mut self) -> (&mut super::game_core::GameCore, super::game_core::Lent<'_>) {
+        let offscreen = self.offscreen;
         (
             &mut self.core,
             super::game_core::Lent {
                 input: &mut self.input,
                 camera: &mut self.camera,
                 renderer: self.scene_renderer.as_mut(),
-                gpu: self.render_context.as_ref().map(|c| (&c.device, &c.queue)),
+                // The window's device, else a rendered playtest's (#2288):
+                // what a stage uploads (tracks, grass, made assets) is then
+                // drawn offscreen as in a window
+                gpu: self
+                    .render_context
+                    .as_ref()
+                    .map(|c| (&c.device, &c.queue))
+                    .or(offscreen.map(|g| (&g.device, &g.queue))),
                 pixels_per_point: self.hud.egui_ctx.pixels_per_point(),
                 cursor_captured: self.focus.cursor_captured,
                 scene_file_writable: self.launch.scene_file_writable,
@@ -1785,10 +1800,15 @@ type GraphPart<'a, 'g> = (
     &'a mut Box<dyn flint_package::DebugHud>,
 );
 
-/// The F2 overlay's panel: dark, a hairline edge, monospace.
-fn overlay_frame() -> egui::Frame {
+/// The F2 overlay's fill when the debug panels are opaque.
+const OVERLAY_FILL: egui::Color32 = egui::Color32::from_rgba_premultiplied(0, 0, 0, 209);
+
+/// The F2 overlay's panel: dark, a hairline edge, monospace. Its fill
+/// follows the debug panels' opacity (#2300), the slider at the head of
+/// F3/F4's columns, so the three see through together.
+pub(super) fn overlay_frame(opacity: f32) -> egui::Frame {
     egui::Frame::NONE
-        .fill(egui::Color32::from_rgba_unmultiplied(0, 0, 0, 209))
+        .fill(flint_package::hud::panel_fill(OVERLAY_FILL, opacity))
         .stroke(egui::Stroke::new(
             1.0f32,
             egui::Color32::from_rgba_unmultiplied(255, 255, 255, 38),
@@ -1833,7 +1853,7 @@ fn show_graph(ui: &mut egui::Ui, (g, hud): &mut GraphPart, full: bool) {
 fn render_graph_overlay(ctx: &egui::Context, graph: Option<&mut GraphPart>, right_inset: f32) {
     let Some(graph) = graph else { return };
     overlay_area("render_stats_graph", right_inset).show(ctx, |ui| {
-        overlay_frame()
+        overlay_frame(flint_package::hud::panel_opacity(ctx))
             .inner_margin(egui::Margin::same(7))
             .show(ui, |ui| show_graph(ui, graph, false));
     });
@@ -1868,16 +1888,17 @@ fn render_stats_overlay(
         pass_knobs,
     } = words;
 
+    let opacity = flint_package::hud::panel_opacity(ctx);
+    // Its greys lifted as the fill thins, as the labels are (#2300)
+    let grey = |g: u8| flint_package::hud::see_through(egui::Color32::from_gray(g), opacity);
     overlay_area("render_stats_overlay", right_inset).show(ctx, |ui| {
-        overlay_frame().show(ui, |ui| {
+        overlay_frame(opacity).show(ui, |ui| {
+            flint_package::hud::see_through_text(ui.visuals_mut(), opacity);
             ui.style_mut().override_font_id = Some(egui::FontId::monospace(11.0));
             ui.set_min_width(180.0);
 
             // Header
-            ui.colored_label(
-                egui::Color32::from_gray(136),
-                egui::RichText::new("RENDERING STATS").size(9.0),
-            );
+            ui.colored_label(grey(136), egui::RichText::new("RENDERING STATS").size(9.0));
             ui.separator();
 
             // Frame times, a bar a frame, and the hitches (#1078)
@@ -1887,8 +1908,8 @@ fn render_stats_overlay(
             }
 
             let tone = |tone: super::stats_view::Tone| match tone {
-                super::stats_view::Tone::Calm => egui::Color32::from_gray(200),
-                super::stats_view::Tone::Quiet => egui::Color32::from_gray(136),
+                super::stats_view::Tone::Calm => grey(200),
+                super::stats_view::Tone::Quiet => grey(136),
                 super::stats_view::Tone::Alert => egui::Color32::from_rgb(245, 166, 35),
             };
             // The pass knobs, above every number they change (#1412): the
@@ -1904,10 +1925,7 @@ fn render_stats_overlay(
                     egui::Color32::from_rgb(74, 222, 128),
                     format!("{:.0}", stats.fps),
                 );
-                ui.colored_label(
-                    egui::Color32::from_gray(102),
-                    format!("({:.1}ms)", stats.frame_time_ms),
-                );
+                ui.colored_label(grey(102), format!("({:.1}ms)", stats.frame_time_ms));
             });
             ui.label(format!("Draw Calls: {}", stats.draw_calls));
             ui.label(format!("Triangles: {}", format_count(stats.triangles)));
@@ -1994,7 +2012,7 @@ fn render_stats_overlay(
                 ));
                 // and each of them, with its size and MB (#561)
                 for row in style_targets {
-                    ui.colored_label(egui::Color32::from_gray(170), row);
+                    ui.colored_label(grey(170), row);
                 }
             }
 
@@ -2011,21 +2029,18 @@ fn render_stats_overlay(
 
             // What draws: the adapter, its backend and, on DX12,
             // the shader compiler (#912)
-            ui.colored_label(egui::Color32::from_gray(170), gpu);
+            ui.colored_label(grey(170), gpu);
 
             // GPU time per phase (ADR 0108), where the device can time
             if let (true, Some(why)) = (!stats.gpu_passes.is_empty(), stats.gpu_timestamps.why()) {
                 // Zeros that look like an answer are worse than none (#1316)
                 ui.label(flint_render::TIMESTAMPS_UNAVAILABLE);
-                ui.colored_label(egui::Color32::from_gray(170), format!("  {why}"));
+                ui.colored_label(grey(170), format!("  {why}"));
                 ui.separator();
             } else if !stats.gpu_passes.is_empty() {
                 ui.label(format!("GPU: {:.2}ms", stats.gpu_frame_ms));
                 for pass in &stats.gpu_passes {
-                    ui.colored_label(
-                        egui::Color32::from_gray(170),
-                        format!("  {:<13}{:>6.2}", pass.label, pass.ms),
-                    );
+                    ui.colored_label(grey(170), format!("  {:<13}{:>6.2}", pass.label, pass.ms));
                 }
                 ui.separator();
             }
@@ -2040,7 +2055,7 @@ fn render_stats_overlay(
                     stats.resolution[0], stats.resolution[1], scene[0], scene[1]
                 )
             };
-            ui.colored_label(egui::Color32::from_gray(102), resolution);
+            ui.colored_label(grey(102), resolution);
         });
     });
 }

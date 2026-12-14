@@ -548,6 +548,8 @@ impl PlayerApp {
         }
         // The player's bus volumes ride the same three moments (#1217)
         self.flush_user_audio(force);
+        // And the debug panels' opacity (#2300)
+        self.flush_panel_opacity(force);
     }
 }
 

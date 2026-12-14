@@ -264,6 +264,10 @@ pub struct Piece {
     half: f32,
     depth: f32,
     fin: bool,
+    /// Metres from its line to its face: the way in front of it (a slot's
+    /// half, a shelf), which scatter keeps off (#2280). 0 for a fin, whose
+    /// line is inside it.
+    way: f32,
     /// Its cut planes in its own frame (x along, y up, z out): n . p <= d.
     planes: Vec<(V3, f32)>,
     /// The ground at the foot of its face, end to end ([`FOOT_SAMPLES`]).
@@ -288,14 +292,14 @@ pub struct Piece {
 /// normals, colours (linear RGB, and alpha) and texture coordinates in
 /// metres of the texture's ([`RockMesh`] says which).
 #[derive(Debug, Clone, Default)]
-pub struct RockPart {
+pub struct MeshPart {
     pub positions: Vec<V3>,
     pub normals: Vec<V3>,
     pub colors: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
 }
 
-impl RockPart {
+impl MeshPart {
     fn push(&mut self, p: V3, n: V3, c: [f32; 4], uv: [f32; 2]) {
         self.positions.push(p);
         self.normals.push(n);
@@ -353,7 +357,7 @@ impl Piece {
     /// where that share, straight across it, is past [`SNOW_EDGE`]: so the
     /// snow's edge is ragged, and the mesh draws it opaque, with no texture
     /// to cut it.
-    pub fn mesh(&self, rule: &RockRule, rock: &mut RockPart, snow: &mut RockPart) {
+    pub fn mesh(&self, rule: &RockRule, rock: &mut MeshPart, snow: &mut MeshPart) {
         for face in &self.faces {
             let n = newell(face);
             // Undersides sit in shade; each face a grain of its own
@@ -474,6 +478,17 @@ impl Piece {
         top
     }
 
+    /// Metres in plan from world (x, z) to the ground the piece keeps
+    /// (#2280): what it stands on, and in front of a wall's face the way
+    /// back to its line. 0 within it. Its box in its own frame, which every
+    /// cut only takes from, so never further than its solid.
+    fn kept_from(&self, x: f32, z: f32) -> f32 {
+        let (a, o) = self.local(x, z);
+        let past_a = (a.abs() - self.half).max(0.0);
+        let past_o = (-self.way - o).max(o - self.depth).max(0.0);
+        past_a.hypot(past_o)
+    }
+
     /// Whether the solid stands over (a, o), tested just above the ground
     /// (or just under its top, where that is lower).
     fn over(&self, a: f32, o: f32) -> bool {
@@ -499,6 +514,8 @@ pub struct Rocks {
     cell: f32,
     /// Pieces by `GRID` square of what they reach (their banks included).
     grid: HashMap<(i32, i32), Vec<u32>>,
+    /// Pieces by `GRID` square of the ground they keep ([`Piece::kept_from`]).
+    kept: HashMap<(i32, i32), Vec<u32>>,
 }
 
 /// The carve's index's square, in metres.
@@ -513,6 +530,23 @@ impl Rocks {
     /// The pieces of rule `rule`.
     pub fn of_rule(&self, rule: usize) -> impl Iterator<Item = &Piece> {
         self.pieces.iter().filter(move |p| p.rule == rule)
+    }
+
+    /// Whether something standing at world (x, z) from the terrain's
+    /// corner is within `margin` metres, in plan, of ground the rock keeps
+    /// (#2280): a piece, or the way between a wall's line and its face (a
+    /// slot, a shelf). What scatter keeps its trunks off.
+    pub fn keeps(&self, x: f32, z: f32, margin: f32) -> bool {
+        let margin = margin.max(0.0);
+        let square = |v: f32| (v / GRID).floor() as i32;
+        (square(z - margin)..=square(z + margin)).any(|gz| {
+            (square(x - margin)..=square(x + margin)).any(|gx| {
+                self.kept.get(&(gx, gz)).is_some_and(|near| {
+                    near.iter()
+                        .any(|&i| self.pieces[i as usize].kept_from(x, z) <= margin)
+                })
+            })
+        })
     }
 
     /// The height at world (x, z) from the terrain's corner once its rock
@@ -584,10 +618,10 @@ pub struct RockMesh {
     /// The rock: its colour the rule's, shaded, alpha 1; its texture
     /// coordinates in metres of a rock texture repeating every
     /// `flint_pixels::rock::ROCK_METRES`.
-    pub rock: RockPart,
+    pub rock: MeshPart,
     /// The snow on its ledges: opaque, white where it lies deep and a
     /// little blue at its edge; its coordinates the plan's metres.
-    pub snow: RockPart,
+    pub snow: MeshPart,
     pub roughness: f32,
 }
 
@@ -615,7 +649,8 @@ pub struct Spawned {
 /// rule says `collider = false`), and each rule an entity
 /// `<terrain>__rocks_<rule>` drawing the runtime mesh of the same name,
 /// returned for the host to upload. Their names start as scatter's do, so
-/// a rebake's despawn takes them too.
+/// a rebake's despawn takes them too. A rule's mesh entity already
+/// standing is left as it is and not returned again.
 pub fn spawn(
     world: &mut flint_ecs::FlintWorld,
     terrain: flint_core::EntityId,
@@ -624,6 +659,22 @@ pub fn spawn(
     rocks: &Rocks,
     keep: &dyn Fn(V3) -> bool,
 ) -> Spawned {
+    spawn_parts(world, terrain, terrain_name, rules, rocks, keep, true).0
+}
+
+/// [`spawn`], and the pieces' entities in the rules' and pieces' order:
+/// what a streamed tile despawns when it goes (#2279). With `pieces` false
+/// only the meshes: a streamed tile the bind left out draws its rock from
+/// the load, and its pieces come with it, when the meshes already stand.
+pub fn spawn_parts(
+    world: &mut flint_ecs::FlintWorld,
+    terrain: flint_core::EntityId,
+    terrain_name: &str,
+    rules: &[RockRule],
+    rocks: &Rocks,
+    keep: &dyn Fn(V3) -> bool,
+    pieces: bool,
+) -> (Spawned, Vec<flint_core::EntityId>) {
     use flint_core::components as comp;
     let floats =
         |v: V3| toml::Value::Array(v.iter().map(|&c| toml::Value::Float(c as f64)).collect());
@@ -631,14 +682,18 @@ pub fn spawn(
         toml::Value::Table(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     };
     let mut spawned = Spawned::default();
+    let mut piece_ids = Vec::new();
     for (r, rule) in rules.iter().enumerate() {
-        let (mut rock, mut snow) = (RockPart::default(), RockPart::default());
+        let (mut rock, mut snow) = (MeshPart::default(), MeshPart::default());
         for piece in rocks.of_rule(r) {
             let centre = piece.centre();
             if !keep(centre) {
                 continue;
             }
             piece.mesh(rule, &mut rock, &mut snow);
+            if !pieces {
+                continue;
+            }
             let name = format!("{terrain_name}__rock_{}_{}", rule.name, piece.index);
             let Ok(id) = world.spawn(&name) else {
                 spawned.taken_names.push(name);
@@ -672,11 +727,19 @@ pub fn spawn(
                 );
             }
             spawned.pieces += 1;
+            piece_ids.push(id);
         }
         if rock.positions.is_empty() {
             continue;
         }
         let name = format!("{terrain_name}__rocks_{}", rule.name);
+        let standing = world.get_id(&name).is_some_and(|id| {
+            world.get_parent(id) == Some(terrain)
+                && world.view(id, comp::MODEL).str("asset", "") == name
+        });
+        if standing {
+            continue;
+        }
         let Ok(id) = world.spawn(&name) else {
             spawned.taken_names.push(name);
             continue;
@@ -702,7 +765,61 @@ pub fn spawn(
             roughness: rule.roughness,
         });
     }
-    spawned
+    (spawned, piece_ids)
+}
+
+/// Whether a piece whose centre is `c` (in the terrain's frame: a range's,
+/// for a tile) is `made`'s to spawn: every piece for a terrain drawn
+/// whole; for a tile, those on its `[start, end)`, the range's outer edges
+/// its own past them, so each piece is one tile's, wherever the tiles are
+/// made (the bind, a streamed tile's arrival).
+pub fn on_its_tile(made: &crate::source::MadeTerrain, c: V3) -> bool {
+    let Some(tile) = &made.tile else {
+        return true;
+    };
+    let tiles = made
+        .recipe
+        .as_ref()
+        .map_or(1, |r| r.source.spec.geometry.tiles())
+        .max(1);
+    let within = |v: f32, start: f32, size: f32| {
+        let k = (start / size).round() as u32;
+        (k == 0 || v >= start) && (k + 1 >= tiles || v < start + size)
+    };
+    within(c[0], tile.offset[0], made.config.width)
+        && within(c[2], tile.offset[1], made.config.depth)
+}
+
+/// What of a terrain's rock a child's name is, by `rules`: the part of
+/// the name after `<terrain>__`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RockPart {
+    /// `rock_<rule>_<n>`: a piece, its collider.
+    Piece,
+    /// `rocks_<rule>`: a rule's mesh.
+    Mesh,
+}
+
+/// Whether `suffix` (a terrain's child's name after `<terrain>__`) names
+/// one of `rules`' pieces or meshes, and which: `None` for anything else,
+/// a tree among them. Read by the rules' own names, so a scatter rule
+/// called `rocks` (`rocks_3_4`) is a tree, not rock; a streamed tile keeps
+/// its rock apart from its trees by it (#2279).
+pub fn part_of(rules: &[RockRule], suffix: &str) -> Option<RockPart> {
+    if let Some(rule) = suffix.strip_prefix("rocks_") {
+        if rules.iter().any(|r| r.name == rule) {
+            return Some(RockPart::Mesh);
+        }
+    }
+    let rest = suffix.strip_prefix("rock_")?;
+    rules
+        .iter()
+        .any(|r| {
+            rest.strip_prefix(r.name.as_str())
+                .and_then(|n| n.strip_prefix('_'))
+                .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+        .then_some(RockPart::Piece)
 }
 
 /// A square grid of heights a recipe's rock is set into: `samples` a side
@@ -792,29 +909,45 @@ pub fn place(rules: &[RockRule], ground: &Ground, seed: u64) -> Rocks {
             }
         }
     }
-    // The index: each piece in every square its solid or its bank reaches.
-    // A roof stands on its piece, not the ground: it carves nothing
+    // The indexes: each piece in every square its solid or its bank
+    // reaches, for the carve, and every square of the ground it keeps. A
+    // roof stands on its piece, not the ground: it carves nothing, but the
+    // ground under its jut is kept from trees all the same
     for (i, piece) in rocks.pieces.iter().enumerate() {
-        if piece.roof {
-            continue;
+        if !piece.roof {
+            let reach = piece.bank_width + piece.half;
+            let banked = [-piece.bank_width, piece.depth + piece.bank_width];
+            index_piece(&mut rocks.grid, piece, i, reach, banked);
         }
-        let reach = piece.bank_width + piece.half;
-        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
-        for a in [-reach, reach] {
-            for o in [-piece.bank_width, piece.depth + piece.bank_width] {
-                let x = piece.origin[0] + a * piece.along[0] + o * piece.out[0];
-                let z = piece.origin[1] + a * piece.along[1] + o * piece.out[1];
-                lo = [lo[0].min(x), lo[1].min(z)];
-                hi = [hi[0].max(x), hi[1].max(z)];
-            }
-        }
-        for gx in (lo[0] / GRID).floor() as i32..=(hi[0] / GRID).floor() as i32 {
-            for gz in (lo[1] / GRID).floor() as i32..=(hi[1] / GRID).floor() as i32 {
-                rocks.grid.entry((gx, gz)).or_default().push(i as u32);
-            }
-        }
+        let kept = [-piece.way, piece.depth];
+        index_piece(&mut rocks.kept, piece, i, piece.half, kept);
     }
     rocks
+}
+
+/// `piece` (number `i`) put in every `GRID` square of `index` its frame's
+/// box `[-a, a]` along by `o` out reaches.
+fn index_piece(
+    index: &mut HashMap<(i32, i32), Vec<u32>>,
+    piece: &Piece,
+    i: usize,
+    a: f32,
+    o: [f32; 2],
+) {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for a in [-a, a] {
+        for o in o {
+            let x = piece.origin[0] + a * piece.along[0] + o * piece.out[0];
+            let z = piece.origin[1] + a * piece.along[1] + o * piece.out[1];
+            lo = [lo[0].min(x), lo[1].min(z)];
+            hi = [hi[0].max(x), hi[1].max(z)];
+        }
+    }
+    for gx in (lo[0] / GRID).floor() as i32..=(hi[0] / GRID).floor() as i32 {
+        for gz in (lo[1] / GRID).floor() as i32..=(hi[1] / GRID).floor() as i32 {
+            index.entry((gx, gz)).or_default().push(i as u32);
+        }
+    }
 }
 
 fn line_length(line: &[[f32; 2]]) -> f32 {
@@ -1051,6 +1184,7 @@ fn place_side(
             half,
             depth,
             fin,
+            way: if fin { 0.0 } else { rule.offset.max(0.0) },
             planes,
             foot,
             back_foot,
@@ -1083,6 +1217,13 @@ fn place_side(
                 ends,
             );
             if let Some((roof_planes, faces, back, roof_top)) = roof {
+                // How far it juts in front of the face (out is -o): the
+                // ground under it is kept from trees (#2280), as a wall's
+                // own way is
+                let jut = faces
+                    .iter()
+                    .flatten()
+                    .fold(0.0f32, |most, &[_, _, o]| most.max(-o));
                 let faces = faces
                     .into_iter()
                     .map(|face| {
@@ -1111,6 +1252,7 @@ fn place_side(
                     out,
                     half,
                     depth: back,
+                    way: jut,
                     fin: false,
                     planes: roof_planes,
                     foot,

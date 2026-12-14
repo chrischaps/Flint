@@ -79,6 +79,75 @@ pub trait DebugHud: Send {
     fn graph(&mut self, ui: &mut egui::Ui, graph: &GraphView);
 }
 
+/// The lowest the debug panels' opacity goes (#2300): below it a column
+/// over a bright scene loses its edges, and the slider that brings it back
+/// is hard to find.
+pub const PANEL_OPACITY_FLOOR: f32 = 0.2;
+
+/// Where the opacity lives: egui's temp data, one value for the context,
+/// so F2's overlay (the player's) and F3/F4's columns (the HUD's) read
+/// the same one, and closing a panel keeps it.
+fn panel_opacity_id() -> egui::Id {
+    egui::Id::new("flint_debug_panel_opacity")
+}
+
+/// How opaque the debug panels' backgrounds are (#2300): from
+/// [`PANEL_OPACITY_FLOOR`] to 1, 1 until something sets it. Only the fill
+/// follows it; text and widgets keep their own colours, so they read at
+/// every setting.
+pub fn panel_opacity(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp::<f32>(panel_opacity_id()))
+        .unwrap_or(1.0)
+        .clamp(PANEL_OPACITY_FLOOR, 1.0)
+}
+
+/// Set the debug panels' opacity (the slider at the head of the columns,
+/// the player's saved setting), held to [`PANEL_OPACITY_FLOOR`]..=1.
+/// Returns the value kept.
+pub fn set_panel_opacity(ctx: &egui::Context, opacity: f32) -> f32 {
+    let kept = if opacity.is_finite() {
+        opacity.clamp(PANEL_OPACITY_FLOOR, 1.0)
+    } else {
+        1.0
+    };
+    ctx.data_mut(|d| d.insert_temp(panel_opacity_id(), kept));
+    kept
+}
+
+/// A panel's fill at `opacity`: its alpha scaled, in display space as egui
+/// blends (premultiplied, so the colour scales with it).
+pub fn panel_fill(fill: egui::Color32, opacity: f32) -> egui::Color32 {
+    fill.gamma_multiply(opacity.clamp(0.0, 1.0))
+}
+
+/// The grey panel labels are drawn in, lifted toward this as the fill
+/// thins.
+const SEE_THROUGH_TEXT: egui::Color32 = egui::Color32::from_gray(240);
+
+/// Text over a panel at `opacity` (#2300): egui's grey labels lifted toward
+/// white as the fill thins, all the way at [`PANEL_OPACITY_FLOOR`], so they
+/// hold out against a bright scene behind. Opaque panels are unchanged.
+/// Colours a panel picks itself (a value's green, an alert's amber) stay.
+pub fn see_through_text(visuals: &mut egui::Visuals, opacity: f32) {
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+    ] {
+        widget.fg_stroke.color = see_through(widget.fg_stroke.color, opacity);
+    }
+}
+
+/// A grey a panel draws text in, at `opacity`: lifted toward white as the
+/// fill thins, as [`see_through_text`] lifts egui's own. Leave a colour
+/// that says something (green, amber) as it is.
+pub fn see_through(grey: egui::Color32, opacity: f32) -> egui::Color32 {
+    let t = ((1.0 - opacity) / (1.0 - PANEL_OPACITY_FLOOR)).clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return grey;
+    }
+    grey.lerp_to_gamma(SEE_THROUGH_TEXT, t)
+}
+
 /// The two panel keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Toggle {
@@ -257,4 +326,44 @@ pub struct HitchCounters<'a> {
     /// Hitches of scene loads drawn behind a fade, counted apart from
     /// `hitches` (flint-player's `loading`, #1125); shown when there are any
     pub loading: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_opacity_is_one_value_held_to_its_floor() {
+        let ctx = egui::Context::default();
+        assert_eq!(panel_opacity(&ctx), 1.0, "opaque until set");
+        assert_eq!(set_panel_opacity(&ctx, 0.5), 0.5);
+        assert_eq!(panel_opacity(&ctx), 0.5);
+        assert_eq!(set_panel_opacity(&ctx, 0.01), PANEL_OPACITY_FLOOR);
+        assert_eq!(panel_opacity(&ctx), PANEL_OPACITY_FLOOR);
+        assert_eq!(set_panel_opacity(&ctx, 3.0), 1.0);
+        assert_eq!(set_panel_opacity(&ctx, f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn a_fill_at_an_opacity_scales_its_alpha() {
+        let fill = egui::Color32::from_gray(27);
+        assert_eq!(panel_fill(fill, 1.0), fill);
+        let half = panel_fill(fill, 0.5);
+        assert_eq!(half.a(), 128);
+        assert_eq!(panel_fill(fill, 0.0).a(), 0);
+    }
+
+    #[test]
+    fn labels_lift_toward_white_as_the_fill_thins() {
+        let label = |opacity| {
+            let mut visuals = egui::Visuals::dark();
+            see_through_text(&mut visuals, opacity);
+            visuals.widgets.noninteractive.fg_stroke.color
+        };
+        let dark = egui::Visuals::dark().widgets.noninteractive.fg_stroke.color;
+        assert_eq!(label(1.0), dark, "an opaque panel is egui's own");
+        let half = label(0.6);
+        assert!(half.r() > dark.r() && half.r() < SEE_THROUGH_TEXT.r());
+        assert_eq!(label(PANEL_OPACITY_FLOOR), SEE_THROUGH_TEXT);
+    }
 }

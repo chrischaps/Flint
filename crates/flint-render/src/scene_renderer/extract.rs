@@ -14,10 +14,7 @@ use crate::billboard_pipeline::{BillboardDrawCall, BillboardUniforms, SpriteInst
 use crate::bounds_shapes::{bounds_shape_mesh, BOUNDS_SHAPES};
 use crate::gpu_counts::CountedDevice;
 use crate::pipeline::{BlendMode, MaterialUniforms, TransformUniforms};
-use crate::primitives::{
-    create_box_mesh, create_wireframe_box_mesh, generate_normal_arrows,
-    triangles_to_wireframe_indices, Mesh,
-};
+use crate::primitives::{create_box_mesh, create_wireframe_box_mesh, generate_normal_arrows};
 use crate::texture_cache::TextureCache;
 use flint_core::components as comp;
 use flint_core::EntityId;
@@ -510,6 +507,20 @@ impl SceneRenderer {
             );
 
             let blend = Blend::of_mesh(is_transparent, blend_mode);
+            // The wireframe views' lines over it (#2297): its edges are
+            // made once, the first frame a view draws the mesh
+            if need_overlay {
+                self.wire_overlay.push(
+                    device,
+                    &self.layouts,
+                    &mut self.draw_bind_cache,
+                    tex_cache,
+                    self.extract_frame,
+                    (entity_id, mesh_index as u32),
+                    super::wire_overlay::Lined::of(&draw),
+                    || Some(gpu_mesh.triangle_indices()),
+                );
+            }
             if let Some(kept) = &mut kept {
                 kept.push(super::kept_draws::KeptItem {
                     blend,
@@ -525,43 +536,6 @@ impl SceneRenderer {
                 casts_shadow,
                 Draw::Static(draw),
             ));
-
-            // Generate wireframe overlay for imported meshes
-            if need_overlay {
-                let tri_indices = gpu_mesh.triangle_indices();
-                let wire_indices = triangles_to_wireframe_indices(&tri_indices);
-                if !wire_indices.is_empty() {
-                    let vertices = gpu_mesh.vertices();
-                    let black_verts: Vec<_> = vertices
-                        .iter()
-                        .map(|v| crate::primitives::Vertex {
-                            color: [0.0, 0.0, 0.0, 1.0],
-                            ..*v
-                        })
-                        .collect();
-                    let wire_mesh = Mesh {
-                        vertices: black_verts,
-                        indices: wire_indices,
-                    };
-                    let wire_transform = TransformUniforms {
-                        view_proj: [[0.0; 4]; 4],
-                        model: model_matrix,
-                        model_inv_transpose: inv_transpose,
-                        camera_pos: [0.0; 3],
-                        _pad: 0.0,
-                    };
-                    let overlay = Self::create_draw_call(
-                        device,
-                        &self.layouts,
-                        &wire_mesh,
-                        true,
-                        wire_transform,
-                        MaterialUniforms::procedural(),
-                        tex_cache,
-                    );
-                    self.wireframe_overlay_draws.push(overlay);
-                }
-            }
 
             // Generate normal arrows for imported meshes
             if need_normals {
@@ -665,11 +639,7 @@ impl SceneRenderer {
                 cached.index_count,
             )
         };
-        let mesh = if need_overlay || need_normals {
-            Some(build_mesh())
-        } else {
-            None
-        };
+        let mesh = need_normals.then(build_mesh);
 
         let mut model = model_matrix;
         // Apply bounds_center in local space so rotation pivots around entity position
@@ -904,48 +874,32 @@ impl SceneRenderer {
             ));
         }
 
-        // Debug overlays are rebuilt every frame; they only exist in the
-        // wireframe/normals debug modes so the cost is opt-in.
+        // The wireframe views' lines over a solid shape (#2297): the
+        // shape's edges, made once for every box of its key
+        if need_overlay && !visual.wireframe {
+            self.wire_overlay.push(
+                device,
+                &self.layouts,
+                &mut self.draw_bind_cache,
+                tex_cache,
+                self.extract_frame,
+                (entity_id, 0),
+                super::wire_overlay::Lined {
+                    vertex_buffer: &box_vb,
+                    index_buffer: &box_ib,
+                    model,
+                    model_inv_transpose: inv_transpose,
+                },
+                || Some(build_mesh().indices),
+            );
+        }
+
+        // Normal arrows are rebuilt every frame; they only exist in the
+        // normals debug mode so the cost is opt-in.
         let mesh = match mesh {
             Some(m) => m,
             None => return,
         };
-
-        // Generate wireframe overlay for procedural solid shapes
-        if need_overlay && !visual.wireframe {
-            let wire_indices = triangles_to_wireframe_indices(&mesh.indices);
-            if !wire_indices.is_empty() {
-                let black_verts: Vec<_> = mesh
-                    .vertices
-                    .iter()
-                    .map(|v| crate::primitives::Vertex {
-                        color: [0.0, 0.0, 0.0, 1.0],
-                        ..*v
-                    })
-                    .collect();
-                let wire_mesh = Mesh {
-                    vertices: black_verts,
-                    indices: wire_indices,
-                };
-                let wire_transform = TransformUniforms {
-                    view_proj: [[0.0; 4]; 4],
-                    model,
-                    model_inv_transpose: inv_transpose,
-                    camera_pos: [0.0; 3],
-                    _pad: 0.0,
-                };
-                let overlay = Self::create_draw_call(
-                    device,
-                    &self.layouts,
-                    &wire_mesh,
-                    true,
-                    wire_transform,
-                    MaterialUniforms::procedural(),
-                    tex_cache,
-                );
-                self.wireframe_overlay_draws.push(overlay);
-            }
-        }
 
         // Generate normal arrows for procedural solid shapes
         if need_normals && !visual.wireframe {

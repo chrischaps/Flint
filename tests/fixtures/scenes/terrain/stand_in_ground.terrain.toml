@@ -1,0 +1,45 @@
+# A slope for reading the ground on a tile that is out (#2287): 1024 m
+# rising 400 m along +Z with hills on it, cut 2 x 2 into 512 m tiles at
+# 8 m texels, small enough to bake in a debug test. Its stand-ins step 4
+# vertices (32 m). `stand_in_ground.scene.toml` streams all four with the
+# camera on the south-west tile, so the north-east one is out.
+
+[meta]
+name = "stand_in_ground"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 2287
+
+[geometry]
+width = 1024.0
+depth = 1024.0
+height_scale = 400.0
+resolution = 129
+chunk_resolution = 16
+tiles = 2
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 3
+frequency = 2.0
+amplitude = 0.3
+blend = "add"
+
+[[height_layers]]
+op = "falloff"
+shape = "gradient"
+center = [0.5, 0.0]
+direction = [0.0, 1.0]
+width = 1.0
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_max = 0.7
+
+[[splat_rules]]
+layer = 2
+height_min = 0.6

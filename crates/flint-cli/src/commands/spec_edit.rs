@@ -82,6 +82,7 @@ pub(crate) fn gen_preview_in(args: GenPreviewArgs, points: &Points) -> Result<()
             height: args.height,
             no_grid: args.no_grid,
             auto_orbit: args.auto_orbit,
+            show_scatter: false,
         },
     )?;
     host::run(editor, options)
@@ -109,6 +110,7 @@ pub(crate) fn tex_edit_in(args: TexEditArgs, points: &Points) -> Result<()> {
             height: args.height,
             no_grid: false,
             auto_orbit: false,
+            show_scatter: false,
         },
     )?;
     host::run(editor, options)

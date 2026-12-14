@@ -620,6 +620,7 @@ macro_rules! with_stage_ctx {
             $app.pinned_pixels_per_point(),
             $app.hud.egui_ctx.pixels_per_point(),
         );
+        let offscreen: Option<&'static flint_render::HeadlessContext> = $app.offscreen;
         #[allow(unused_mut)]
         let mut $ctx = $crate::player_app::subsystem::StageCtx {
             world: &mut $app.core.world,
@@ -629,7 +630,12 @@ macro_rules! with_stage_ctx {
             camera: &$app.camera,
             policy: $policy,
             renderer: $app.scene_renderer.as_mut(),
-            gpu: $app.render_context.as_ref().map(|c| (&c.device, &c.queue)),
+            // The window's, else a rendered playtest's (#2288)
+            gpu: $app
+                .render_context
+                .as_ref()
+                .map(|c| (&c.device, &c.queue))
+                .or(offscreen.map(|g| (&g.device, &g.queue))),
             project: &$app.core.project,
             scene_path: &$app.core.scene_path,
             scene_file_writable: $app.launch.scene_file_writable,

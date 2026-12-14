@@ -4,6 +4,9 @@
 //! draws. Moved from flint-player's `debug_panels.rs` (#1559).
 
 use crate::{assign_columns, DebugPanel, PanelLayout};
+use flint_package::hud::{
+    panel_fill, panel_opacity, see_through_text, set_panel_opacity, PANEL_OPACITY_FLOOR,
+};
 
 /// Side columns open this wide (the old `SidePanel` default). The grip on
 /// a column's left edge resizes it, down to the minimum and up to half the
@@ -29,6 +32,8 @@ pub fn show_debug_panels(
 ) -> f32 {
     // Logical points (screen_rect), never config.width (physical px).
     let screen = ctx.content_rect();
+    // One opacity for every panel, F2's overlay too (#2300)
+    let opacity = panel_opacity(ctx);
 
     // Bottom strips draw their own compact labels (a heading would eat the
     // vertical budget).
@@ -38,7 +43,9 @@ pub fn show_debug_panels(
             let id = egui::Id::new(("debug_bottom", panel.name()));
             let size = egui::vec2(screen.width(), DEBUG_BOTTOM_HEIGHT);
             let top_right = egui::pos2(screen.max.x, bottom - DEBUG_BOTTOM_HEIGHT);
-            debug_area(ctx, id, top_right, size, |ui| draw(panel.as_mut(), ui));
+            debug_area(ctx, id, top_right, size, opacity, |ui| {
+                draw(panel.as_mut(), ui)
+            });
             bottom -= DEBUG_BOTTOM_HEIGHT;
         }
     }
@@ -71,10 +78,15 @@ pub fn show_debug_panels(
         let size = egui::vec2(width, bottom - screen.min.y);
         let top_right = egui::pos2(right, screen.min.y);
 
-        let rect = debug_area(ctx, id, top_right, size, |ui| {
+        let rect = debug_area(ctx, id, top_right, size, opacity, |ui| {
             // The column's outer rect (last frame's size): where the grip
             // goes this frame.
             let area = ui.max_rect() + egui::Frame::side_top_panel(ui.style()).inner_margin;
+            // The opacity slider heads the rightmost column, outside its
+            // scroll, so it is always where the panels open
+            if col_idx == 0 {
+                opacity_slider(ui);
+            }
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -115,15 +127,60 @@ pub fn show_debug_panels(
     screen.max.x - right
 }
 
+/// Where a test finds the opacity slider's rect.
+#[cfg(test)]
+fn opacity_slider_id() -> egui::Id {
+    egui::Id::new("debug_panel_opacity_slider")
+}
+
+/// The panels' opacity, as a slider from the floor to opaque (#2300): one
+/// value for F2, F3 and F4, kept in the context, so a panel closed and
+/// opened again keeps it, and the player saves it between runs.
+fn opacity_slider(ui: &mut egui::Ui) {
+    let mut opacity = panel_opacity(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.label("Opacity")
+            .on_hover_text("How much of the scene shows through the debug panels (F2, F3, F4)");
+        let slider = egui::Slider::new(&mut opacity, PANEL_OPACITY_FLOOR..=1.0)
+            .custom_formatter(|v, _| format!("{:.0}%", v * 100.0))
+            .custom_parser(|s| {
+                s.trim()
+                    .trim_end_matches('%')
+                    .trim()
+                    .parse::<f64>()
+                    .ok()
+                    .map(|v| v / 100.0)
+            });
+        let response = ui.add(slider);
+        if response.changed() {
+            set_panel_opacity(ui.ctx(), opacity);
+        }
+        // Where it is, for a test to drag
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(opacity_slider_id(), response.rect));
+    });
+    ui.separator();
+}
+
+/// A debug panel's frame: an egui side panel's, its fill at `opacity`
+/// (#2300). Its edge and margins stay, so the panel keeps its shape when
+/// the scene shows through.
+fn panel_frame(style: &egui::Style, opacity: f32) -> egui::Frame {
+    let frame = egui::Frame::side_top_panel(style);
+    frame.fill(panel_fill(frame.fill, opacity))
+}
+
 /// One unmovable Foreground area of `size` with its top-right corner pinned
-/// at `top_right`, framed and filled like an egui side panel. Contents
-/// wider than the area are clipped, as in a `SidePanel` of the same width.
-/// Returns the area's rect.
+/// at `top_right`, framed and filled like an egui side panel, the fill at
+/// `opacity`. Contents wider than the area are clipped, as in a `SidePanel`
+/// of the same width. Returns the area's rect.
 fn debug_area(
     ctx: &egui::Context,
     id: egui::Id,
     top_right: egui::Pos2,
     size: egui::Vec2,
+    opacity: f32,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) -> egui::Rect {
     egui::Area::new(id)
@@ -133,9 +190,11 @@ fn debug_area(
         .constrain(false)
         .fade_in(false)
         .show(ctx, |ui| {
-            let frame = egui::Frame::side_top_panel(ui.style());
+            let frame = panel_frame(ui.style(), opacity);
             let inner = (size - frame.total_margin().sum()).max(egui::Vec2::ZERO);
             frame.show(ui, |ui| {
+                // Labels that hold out against the scene behind
+                see_through_text(ui.visuals_mut(), opacity);
                 // Exactly `size`: contents that fill the available width
                 // (scroll areas, separators) would otherwise keep whatever
                 // width the area had last frame, starting with the
@@ -250,5 +309,122 @@ mod tests {
             (width - (DEBUG_COLUMN_WIDTH + 80.0)).abs() < 2.0,
             "dragging the grip widens the column: {width}"
         );
+    }
+
+    #[test]
+    fn the_panel_frames_fill_follows_the_opacity() {
+        let style = egui::Style::default();
+        let opaque = egui::Frame::side_top_panel(&style).fill;
+        assert_eq!(opaque.a(), 255, "egui's side panel is opaque");
+        for opacity in [1.0, 0.75, 0.5, PANEL_OPACITY_FLOOR] {
+            let frame = panel_frame(&style, opacity);
+            assert_eq!(
+                frame.fill.a(),
+                (255.0 * opacity).round() as u8,
+                "the fill's alpha at {opacity}"
+            );
+            // The edge and margins are the side panel's, whatever the fill
+            assert_eq!(frame.stroke, egui::Frame::side_top_panel(&style).stroke);
+            assert_eq!(
+                frame.inner_margin,
+                egui::Frame::side_top_panel(&style).inner_margin
+            );
+        }
+    }
+
+    /// The fills of the rectangles a frame painted.
+    fn fills(output: &egui::FullOutput) -> Vec<egui::Color32> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some(rect.fill),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn frame_output(
+        ctx: &egui::Context,
+        panels: &mut [Box<dyn DebugPanel>],
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        run_headless_frame(ctx, input, |ui| {
+            let ctx = &ui.ctx().clone();
+            show_debug_panels(ctx, panels, &mut |panel, ui| panel.ui(ui));
+        })
+    }
+
+    #[test]
+    fn a_column_paints_its_fill_at_the_opacity_set() {
+        let ctx = egui::Context::default();
+        let mut panels: Vec<Box<dyn DebugPanel>> = vec![Box::new(Dummy)];
+        let opaque = egui::Frame::side_top_panel(&ctx.style_of(ctx.theme())).fill;
+        // An area's first frame is egui's invisible sizing pass
+        frame_output(&ctx, &mut panels, vec![]);
+        let output = frame_output(&ctx, &mut panels, vec![]);
+        let painted = fills(&output);
+        assert!(painted.contains(&opaque), "opaque until set: {painted:?}");
+
+        set_panel_opacity(&ctx, 0.4);
+        let output = frame_output(&ctx, &mut panels, vec![]);
+        let fills = fills(&output);
+        assert!(
+            fills.contains(&panel_fill(opaque, 0.4)),
+            "the column's fill at 40%: {fills:?}"
+        );
+        assert!(!fills.contains(&opaque), "no opaque fill left: {fills:?}");
+    }
+
+    #[test]
+    fn the_slider_at_the_head_of_the_columns_sets_the_opacity_down_to_its_floor() {
+        let ctx = egui::Context::default();
+        let mut panels: Vec<Box<dyn DebugPanel>> = vec![Box::new(Dummy)];
+        for _ in 0..3 {
+            frame(&ctx, &mut panels, vec![]);
+        }
+        let rect = ctx
+            .data(|d| d.get_temp::<egui::Rect>(opacity_slider_id()))
+            .expect("the slider is drawn at the head of the column");
+        assert!(rect.min.x >= 1000.0 - DEBUG_COLUMN_WIDTH, "in the column");
+
+        // Dragged past its left end: the floor, never less
+        let y = rect.center().y;
+        let start = egui::pos2(rect.center().x, y);
+        frame(&ctx, &mut panels, pointer(start, None));
+        frame(&ctx, &mut panels, pointer(start, Some(true)));
+        for x in [rect.center().x - 40.0, rect.min.x - 50.0] {
+            frame(&ctx, &mut panels, pointer(egui::pos2(x, y), None));
+        }
+        frame(
+            &ctx,
+            &mut panels,
+            pointer(egui::pos2(rect.min.x - 50.0, y), Some(false)),
+        );
+        assert_eq!(panel_opacity(&ctx), PANEL_OPACITY_FLOOR);
+
+        // And back to opaque at its right end
+        let start = egui::pos2(rect.min.x + 2.0, y);
+        frame(&ctx, &mut panels, pointer(start, None));
+        frame(&ctx, &mut panels, pointer(start, Some(true)));
+        frame(
+            &ctx,
+            &mut panels,
+            pointer(egui::pos2(rect.max.x + 300.0, y), None),
+        );
+        frame(
+            &ctx,
+            &mut panels,
+            pointer(egui::pos2(rect.max.x + 300.0, y), Some(false)),
+        );
+        assert_eq!(panel_opacity(&ctx), 1.0);
     }
 }

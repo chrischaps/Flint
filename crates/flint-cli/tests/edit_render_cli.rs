@@ -325,6 +325,59 @@ fn the_terrain_editor_draws_a_recipes_layer_surfaces_as_a_scene_does() {
     );
 }
 
+/// #2277: `--show-scatter` paints where each scatter rule grows over the
+/// terrain editor's still, a dot a tree in its rule's colour (the stand's
+/// one rule is ember, ringed darker), with the legend. Without it the
+/// still has no ember at all, and on a recipe with no scatter rule the flag
+/// paints nothing, so the still is the bare view byte for byte: the
+/// overlay off is every terrain still as it was.
+#[test]
+fn the_terrain_still_shows_where_each_scatter_rule_grows() {
+    let tmp = dir("terrain_scatter");
+    let stand = repo().join("tests/fixtures/scenes/terrain/stand.terrain.toml");
+    let camera = ["--no-grid", "--pitch", "60", "--distance", "200"];
+    let ember = |path: &Path| {
+        let img = image::open(path).unwrap().to_rgb8();
+        img.pixels()
+            .filter(|p| {
+                let [r, g, b] = [p[0] as i32, p[1] as i32, p[2] as i32];
+                (r - 240).abs() <= 8 && (g - 138).abs() <= 8 && (b - 52).abs() <= 8
+            })
+            .count()
+    };
+    let shown = tmp.join("shown.png");
+    let o = edit(&stand, &shown, &[&camera[..], &["--show-scatter"]].concat());
+    if no_gpu(&o) {
+        return;
+    }
+    assert!(o.status.success(), "{}", stderr(&o));
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(said.contains("scatter: pines 221"), "{said}");
+    // 221 pines, most of them seen, each a few pixels at 160 x 96
+    let dots = ember(&shown);
+    assert!(dots > 150, "the dots drew {dots} ember pixels");
+
+    let hidden = tmp.join("hidden.png");
+    let o = edit(&stand, &hidden, &camera);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(ember(&hidden), 0, "ember with the overlay off");
+
+    let snow = repo().join("tests/fixtures/scenes/terrain/snow/snow.terrain.toml");
+    let (bare, flagged) = (tmp.join("bare.png"), tmp.join("flagged.png"));
+    assert!(edit(&snow, &bare, &camera).status.success());
+    assert!(edit(
+        &snow,
+        &flagged,
+        &[&camera[..], &["--show-scatter"]].concat()
+    )
+    .status
+    .success());
+    assert!(
+        std::fs::read(&bare).unwrap() == std::fs::read(&flagged).unwrap(),
+        "a recipe with no scatter rule drew something over its still"
+    );
+}
+
 /// The camera flags mean the same in every editor with a view: a yaw
 /// turns the procgen mesh as it turns the model.
 #[test]
@@ -384,6 +437,11 @@ fn a_flag_the_editor_doesnt_take_is_an_error() {
             repo().join("packages/particles/goldens/scenes/particles/campfire.particles.toml"),
             vec!["--clip", "Walk"],
             "--clip doesn't apply to a particle effect",
+        ),
+        (
+            repo().join("tests/fixtures/scenes/models/barrel.glb"),
+            vec!["--show-scatter"],
+            "--show-scatter doesn't apply to a model",
         ),
     ] {
         let o = edit(&file, &tmp.join("x.png"), &args);

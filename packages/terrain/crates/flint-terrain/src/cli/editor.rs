@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::scatter_view::{self, ScatterView};
 use crate::render::TerrainFeature;
 use crate::spec::{
     BlendMode, ErosionKind, ErosionLayer, FalloffBlend, FalloffLayer, FalloffShape, FlattenLayer,
@@ -84,6 +85,9 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
         active_paint_layer: 0,
 
         // Procgen state
+        maps: None,
+        scatter_view: ScatterView::new(args.show_scatter),
+        ground_moved: false,
         heightmap_data: Vec::new(),
         splat_data: Vec::new(),
         current_seed,
@@ -151,6 +155,13 @@ pub struct TerrainEditApp {
     active_paint_layer: u8,
 
     // Procgen state
+    /// The last bake, which the scatter rules test (#2277)
+    maps: Option<crate::TerrainMaps>,
+    /// Where each scatter rule grows, over the ground (#2277)
+    scatter_view: ScatterView,
+    /// A sculpt moved the ground since the placements were made: they are
+    /// made again once the stroke ends
+    ground_moved: bool,
     heightmap_data: Vec<f32>,
     splat_data: Vec<u8>,
     current_seed: u64,
@@ -264,7 +275,11 @@ impl TerrainEditApp {
         // Quantized as a scene's terrain from this recipe is (#1855,
         // `png_heights`), so the editor draws the mesh the game draws
         self.heightmap_data = maps.png_heights();
-        self.splat_data = maps.splat;
+        self.splat_data = maps.splat.clone();
+        // Kept for the scatter rules' tests (#2277): a new bake moves them
+        self.maps = Some(maps);
+        self.scatter_view.stale();
+        self.ground_moved = false;
 
         self.gen_time_ms = start.elapsed().as_secs_f64() * 1000.0;
 
@@ -272,10 +287,11 @@ impl TerrainEditApp {
         self.dirty = false;
     }
 
-    fn upload_full_terrain(&mut self) {
+    /// The terrain the spec draws, as the editor draws it: its size, its
+    /// chunks and its material's numbers, no file named.
+    fn config(&self) -> TerrainConfig {
         let geo = &self.spec.geometry;
-        let hm = Heightmap::from_raw(self.heightmap_data.clone(), geo.resolution, geo.resolution);
-        let config = TerrainConfig {
+        TerrainConfig {
             heightmap_path: String::new(),
             spec_path: String::new(),
             seed: None,
@@ -290,7 +306,13 @@ impl TerrainEditApp {
             metallic: self.spec.textures.metallic,
             roughness: self.spec.textures.roughness,
             lod_distance: 0.0,
-        };
+        }
+    }
+
+    fn upload_full_terrain(&mut self) {
+        let geo = &self.spec.geometry;
+        let hm = Heightmap::from_raw(self.heightmap_data.clone(), geo.resolution, geo.resolution);
+        let config = self.config();
         let terrain = Terrain::generate(&hm, &config);
         let spec_dir = self.spec_dir();
         let texture_tile = self.spec.textures.texture_tile;
@@ -371,22 +393,7 @@ impl TerrainEditApp {
     fn upload_geometry_only(&mut self) {
         let geo = &self.spec.geometry;
         let hm = Heightmap::from_raw(self.heightmap_data.clone(), geo.resolution, geo.resolution);
-        let config = TerrainConfig {
-            heightmap_path: String::new(),
-            spec_path: String::new(),
-            seed: None,
-            width: geo.width,
-            depth: geo.depth,
-            height_scale: geo.height_scale,
-            chunk_resolution: geo.chunk_resolution,
-            texture_tile: self.spec.textures.texture_tile,
-            splat_map_path: String::new(),
-            layer_textures: self.spec.layer_paths(),
-            layer_surfaces: Default::default(),
-            metallic: self.spec.textures.metallic,
-            roughness: self.spec.textures.roughness,
-            lod_distance: 0.0,
-        };
+        let config = self.config();
         let terrain = Terrain::generate(&hm, &config);
 
         let feature = self.scene_renderer.as_mut().and_then(terrain_of);
@@ -455,6 +462,10 @@ impl TerrainEditApp {
                     self.current_seed,
                 );
                 self.needs_geometry_upload = true;
+                // The dots stand on the new ground at once, the trees are
+                // placed on it once the stroke ends
+                self.ground_moved = true;
+                self.scatter_view.ground_moved();
             }
             EditMode::Paint => {
                 apply_splat_brush(
@@ -621,6 +632,57 @@ impl TerrainEditApp {
         self.status_message = Some((msg.to_string(), Instant::now()));
     }
 
+    // ─── Where the scatter rules grow (#2277) ─────────────────────────────
+
+    /// The placements as a scene plants them, made again if an edit, a bake
+    /// or a sculpt moved them; `None` while the overlay is hidden.
+    fn scatter_placed(&mut self) -> Option<&scatter_view::Placed> {
+        let config = self.config();
+        self.scatter_view.placed(
+            &self.spec,
+            self.maps.as_ref(),
+            &self.heightmap_data,
+            &config,
+            self.current_seed,
+        )
+    }
+
+    /// The dots on a screen of `size` points: each tree the camera sees
+    /// over the drawn ground; `None` while the overlay is hidden.
+    fn scatter_dots(&mut self, size: egui::Vec2) -> Option<Vec<scatter_view::Dot>> {
+        self.scatter_placed()?;
+        let geo = &self.spec.geometry;
+        let ground = scatter_view::Ground {
+            heights: &self.heightmap_data,
+            resolution: geo.resolution,
+            width: geo.width,
+            depth: geo.depth,
+            height_scale: geo.height_scale,
+        };
+        Some(
+            self.scatter_view
+                .dots(&self.spec, &ground, &self.camera, size)
+                .to_vec(),
+        )
+    }
+
+    /// A dot a tree over the view, each in its rule's colour, behind the
+    /// panels; and the rules' legend.
+    fn paint_scatter(&mut self, ctx: &egui::Context) {
+        let rect = ctx.content_rect();
+        let Some(dots) = self.scatter_dots(rect.size()) else {
+            return;
+        };
+        let Some(placed) = self.scatter_view.last() else {
+            return;
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("scatter_overlay"),
+        ));
+        scatter_view::paint(&painter, rect, &dots, &self.spec, placed);
+    }
+
     // ─── egui UI ─────────────────────────────────────────────────────────
 
     fn render_egui(&mut self, ui: &mut egui::Ui) {
@@ -652,6 +714,13 @@ impl TerrainEditApp {
         let mut want_randomize = false;
         let mut browse = None;
         let terrain_roughness = spec.textures.roughness;
+        // Where the scatter rules grow (#2277): shown, and each rule's
+        // count as last placed
+        let mut show_scatter = self.scatter_view.shown;
+        let scatter_counts = self
+            .scatter_view
+            .last()
+            .map(|p| (p.counts.clone(), p.took_ms));
 
         {
             let ctx = &ui.ctx().clone();
@@ -946,22 +1015,46 @@ impl TerrainEditApp {
                                     });
 
                                     // Where each scatter rule grows (#1989):
-                                    // its falloffs; the rest is the recipe's
+                                    // its falloffs; the rest is the recipe's.
+                                    // Shown over the ground (#2277)
                                     if !spec.scatter.is_empty() {
                                         egui::CollapsingHeader::new(format!(
                                             "Scatter ({})",
                                             spec.scatter.len()
                                         ))
-                                        .default_open(false)
+                                        .default_open(show_scatter)
                                         .show(ui, |ui| {
+                                            ui.checkbox(
+                                                &mut show_scatter,
+                                                "Show where each rule grows (G)",
+                                            )
+                                            .on_hover_text(
+                                                "A dot a tree, as a scene plants them, \
+                                                 placed again on each edit",
+                                            );
+                                            if let (true, Some((_, ms))) =
+                                                (show_scatter, &scatter_counts)
+                                            {
+                                                ui.weak(format!("placed in {ms:.0} ms"));
+                                            }
                                             for (i, rule) in spec.scatter.iter_mut().enumerate() {
+                                                let count = scatter_counts
+                                                    .as_ref()
+                                                    .filter(|_| show_scatter)
+                                                    .and_then(|(c, _)| c.get(i))
+                                                    .map_or(String::new(), |n| {
+                                                        format!(": {n} placed")
+                                                    });
                                                 egui::CollapsingHeader::new(format!(
-                                                    "[{i}] {} ({} falloffs)",
+                                                    "[{i}] {} ({} falloffs){count}",
                                                     rule.name,
                                                     rule.falloff.len()
                                                 ))
                                                 .id_salt(format!("scatter_{i}"))
                                                 .show(ui, |ui| {
+                                                    if show_scatter {
+                                                        rule_swatch(ui, i);
+                                                    }
                                                     dirty |=
                                                         render_scatter_falloffs_ui(ui, rule, i);
                                                 });
@@ -1137,6 +1230,7 @@ impl TerrainEditApp {
             self.mark_dirty();
         }
         self.edit_mode = new_mode;
+        self.scatter_view.shown = show_scatter;
         self.height_brush_mode = height_brush_mode;
         self.splat_brush_mode = splat_brush_mode;
         self.brush_params = brush_params;
@@ -1166,6 +1260,10 @@ impl TerrainEditApp {
     /// once the typing stops, and only what the bake reads bakes again.
     fn take_edit(&mut self, spec: TerrainSpec) -> Change {
         let change = Change::between(&self.spec, &spec);
+        // A rule's edit is placed again at once, with no bake (#2277)
+        if self.spec.scatter != spec.scatter {
+            self.scatter_view.stale();
+        }
         self.spec = spec;
         match change {
             Change::Bake => self.mark_dirty(),
@@ -1282,8 +1380,9 @@ impl Change {
         };
         // `[textures]` is the material's alone: no bake or chunk reads it
         let (ot, nt) = (o.remove("textures"), n.remove("textures"));
-        // Nor `[[scatter]]` (#1989): the editor draws no trees, and the
-        // save writes the edit
+        // Nor `[[scatter]]` (#1989): no bake reads it, the overlay places
+        // the trees again from the bake it has (#2277), and the save
+        // writes the edit
         o.remove("scatter");
         n.remove("scatter");
         if o != n {
@@ -1363,6 +1462,9 @@ impl Editor for TerrainEditApp {
                         }
                     }
                     PhysicalKey::Code(KeyCode::Space) => self.frame_terrain(),
+                    PhysicalKey::Code(KeyCode::KeyG) if !event.repeat => {
+                        self.scatter_view.shown = !self.scatter_view.shown;
+                    }
                     PhysicalKey::Code(KeyCode::BracketRight) => {
                         self.brush_params.radius = (self.brush_params.radius * 1.2).min(0.5);
                     }
@@ -1423,6 +1525,11 @@ impl Editor for TerrainEditApp {
             self.update_brush_hit();
             self.apply_brush(dt);
         }
+        // A stroke ended: the trees placed again on the ground it left
+        if self.ground_moved && !self.painting {
+            self.scatter_view.stale();
+            self.ground_moved = false;
+        }
 
         // Upload changed data
         if self.needs_geometry_upload {
@@ -1456,6 +1563,17 @@ impl Editor for TerrainEditApp {
     /// The terrain as generated (init generates it), from above.
     fn still(&mut self, _options: &StillOptions) -> Result<Option<image::RgbaImage>> {
         Ok(None)
+    }
+
+    /// Where each scatter rule grows (#2277), while it is shown: nothing
+    /// otherwise, so a still is the bare view.
+    fn overlay(&mut self, ctx: &egui::Context) {
+        self.paint_scatter(ctx);
+    }
+
+    fn still_note(&self) -> Option<String> {
+        let placed = self.scatter_view.last()?;
+        Some(scatter_view::note(&self.spec, placed))
     }
 }
 
@@ -1742,6 +1860,24 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
         dirty |= drag_f64(ui, "Amplitude", &mut f.amplitude, 0.05, -10.0..=10.0);
     }
     dirty
+}
+
+/// Rule `rule`'s colour over the ground (#2277), as a swatch and a word.
+fn rule_swatch(ui: &mut egui::Ui, rule: usize) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        let fill = scatter_view::colour_of(rule);
+        ui.painter().circle(
+            rect.center(),
+            5.0,
+            fill,
+            egui::Stroke::new(
+                1.0,
+                egui::Color32::from_rgb(fill.r() / 3, fill.g() / 3, fill.b() / 3),
+            ),
+        );
+        ui.weak("its dots over the ground");
+    });
 }
 
 /// A scatter rule's `[[scatter.falloff]]` (#1989): each a falloff as a
@@ -2080,6 +2216,7 @@ mod tests {
             height: 96,
             no_grid: true,
             auto_orbit: false,
+            show_scatter: false,
         }
     }
 
@@ -2168,6 +2305,168 @@ mod tests {
             files == frame(&mut open(&flat), &ctx, &gpu),
             "the material read again draws as the edited recipe opened"
         );
+    }
+
+    /// The stand fixture (#1989): a sparse forest, a round stand fifteen
+    /// times as thick in the middle, a route's gap winding through it.
+    fn stand(show_scatter: bool) -> SpecEdit {
+        let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tests/fixtures/scenes/terrain/stand.terrain.toml");
+        SpecEdit {
+            spec: recipe.to_string_lossy().into_owned(),
+            seed: None,
+            width: 800,
+            height: 800,
+            no_grid: true,
+            auto_orbit: false,
+            show_scatter,
+        }
+    }
+
+    /// The editor on `args`, baked, with no GPU: the overlay needs none.
+    fn opened(args: SpecEdit) -> TerrainEditApp {
+        let mut app = editor(args).expect("the recipe");
+        app.camera.aspect = 1.0;
+        app.frame_terrain();
+        app.regenerate();
+        app
+    }
+
+    /// The trees within [from, to) metres of the stand's middle.
+    fn in_ring(s: &crate::scatter::Scattered, from: f32, to: f32) -> usize {
+        s.placements
+            .iter()
+            .filter(|p| {
+                let (dx, dz) = (p.position[0] - 80.0, p.position[2] - 80.0);
+                (from..to).contains(&(dx * dx + dz * dz).sqrt())
+            })
+            .count()
+    }
+
+    /// #2277: the overlay's trees are the ones a scene plants from the
+    /// recipe (`scatter::place` over the bake at its seed, standing on the
+    /// PNG-quantized heights): the stand's 221 pines, the book's count.
+    /// Hidden, it places nothing and says nothing after a still.
+    #[test]
+    fn the_overlay_places_the_trees_a_scene_plants() {
+        let mut hidden = opened(stand(false));
+        assert!(hidden.scatter_placed().is_none());
+        assert!(hidden.scatter_dots(egui::vec2(800.0, 800.0)).is_none());
+        assert!(hidden.still_note().is_none());
+
+        let mut app = opened(stand(true));
+        let spec = app.spec.clone();
+        let maps = crate::bake(&spec, 23);
+        let drawn = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
+        let config = app.config();
+        let scene = crate::scatter::place(
+            &spec,
+            &crate::scatter::Tested::bake(&maps),
+            &drawn,
+            &config,
+            23,
+        );
+        let placed = app.scatter_placed().expect("shown");
+        assert_eq!(placed.scattered, scene);
+        assert_eq!(placed.counts, vec![221]);
+        assert_eq!(
+            app.still_note()
+                .as_deref()
+                .map(|n| n.starts_with("scatter: pines 221")),
+            Some(true)
+        );
+    }
+
+    /// #2277's first done-when: a stand's radius dragged in the Scatter
+    /// section moves its edge on the next frame. The edit asks no bake
+    /// (`Change::Nothing`, nothing dirty), the placements are made again
+    /// at once, and the ring past the old edge fills.
+    #[test]
+    fn dragging_a_stands_radius_moves_its_edge_at_once() {
+        let mut app = opened(stand(true));
+        let size = egui::vec2(800.0, 800.0);
+        let before = app.scatter_placed().expect("shown").scattered.clone();
+        let dots_before = app.scatter_dots(size).expect("shown");
+
+        let mut wider = app.spec.clone();
+        // Whole to 29 m, gone by 48: whole to 48 m, gone by 67
+        wider.scatter[0].falloff[0].radius = 0.30;
+        assert_eq!(app.take_edit(wider), Change::Nothing);
+        assert!(!app.dirty && !app.material_dirty, "nothing to bake or read");
+
+        let after = app.scatter_placed().expect("shown").scattered.clone();
+        let dots_after = app.scatter_dots(size).expect("shown");
+        // Past the old edge, where the forest was its own thin self
+        let (was, now) = (in_ring(&before, 48.0, 60.0), in_ring(&after, 48.0, 60.0));
+        assert!(
+            now > 2 * was && now > 40,
+            "the ring past the old edge held {was} trees and holds {now}"
+        );
+        assert!(after.placements.len() > before.placements.len());
+        assert_ne!(dots_after, dots_before, "the dots moved with the edge");
+    }
+
+    /// #2277's second done-when: an inverted line's gap shows as a band
+    /// with no dot in it. From straight above, every dot's centre is at
+    /// least the gap's 4 m from the line on screen (less its own radius),
+    /// and the stand's dots line the band either side.
+    #[test]
+    fn an_inverted_lines_gap_is_a_band_with_no_dot() {
+        let mut app = opened(stand(true));
+        app.camera.target = flint_core::Vec3::new(80.0, 15.0, 80.0);
+        app.camera.distance = 230.0;
+        app.camera.pitch = Camera::PITCH_LIMIT;
+        app.camera.update_orbit();
+        let size = egui::vec2(800.0, 800.0);
+        let dots = app.scatter_dots(size).expect("shown");
+        assert!(dots.len() > 150, "{} dots", dots.len());
+
+        let geo = app.spec.geometry.clone();
+        let ground = |x: f32, z: f32| {
+            let hm =
+                Heightmap::from_raw(app.heightmap_data.clone(), geo.resolution, geo.resolution);
+            hm.sample(x / geo.width, z / geo.depth) * geo.height_scale
+        };
+        let on_screen = |x: f32, z: f32| {
+            scatter_view::project(&app.camera, size, [x, ground(x, z), z])
+                .expect("on screen")
+                .0
+        };
+        let line = &app.spec.scatter[0].falloff[1];
+        let points: Vec<egui::Pos2> = line
+            .points
+            .iter()
+            .map(|[u, v]| on_screen(*u as f32 * geo.width, *v as f32 * geo.depth))
+            .collect();
+        // 4 m on screen, at the lowest and so farthest of the line's points
+        let metres = |m: f32| {
+            let (x, z) = (80.0, 8.0);
+            (on_screen(x + m, z) - on_screen(x, z)).length()
+        };
+        let to_line = |p: egui::Pos2| {
+            points
+                .windows(2)
+                .map(|w| {
+                    let (a, b) = (w[0], w[1]);
+                    let ab = b - a;
+                    let t = ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0);
+                    (p - (a + ab * t)).length()
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        let gap = metres(4.0);
+        for d in &dots {
+            assert!(
+                to_line(d.at) + d.radius >= gap * 0.85,
+                "a dot {:.1} points from the line, inside the gap's {gap:.1}",
+                to_line(d.at)
+            );
+        }
+        let beside = dots
+            .iter()
+            .filter(|d| (gap..gap + metres(6.0)).contains(&to_line(d.at)))
+            .count();
+        assert!(beside > 15, "{beside} dots line the gap");
     }
 
     #[test]

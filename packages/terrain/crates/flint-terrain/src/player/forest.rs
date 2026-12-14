@@ -178,7 +178,10 @@ impl Forest {
     /// spawned (`ids`, its scattered children: the bind's, or a rebuild's),
     /// read back from their components, each patch spawned whole. A tree
     /// whose `lod` was taken off (its model has no impostor) reaches
-    /// everywhere, as does one whose rule its name doesn't name.
+    /// everywhere, as does one whose rule its name doesn't name. Its rock
+    /// (a piece or a rule's mesh, by `spec`'s `[[rock]]`) is no tree and
+    /// is left out: a tile's rock comes and goes with the tile, not by
+    /// patch (#2279).
     pub fn adopt(
         world: &FlintWorld,
         name: &str,
@@ -197,6 +200,9 @@ impl Forest {
             let Some(suffix) = world.get_name(id).and_then(|n| n.strip_prefix(&prefix)) else {
                 continue;
             };
+            if crate::rock::part_of(&spec.rock, suffix).is_some() {
+                continue;
+            }
             let transform = world.view(id, comp::TRANSFORM);
             let position = transform.vec3("position", [0.0; 3]);
             let lod = world.view(id, "lod");
@@ -487,6 +493,56 @@ mod tests {
         all.sort_by(Wanted::order);
         let order: Vec<(usize, usize)> = all.iter().map(|w| (w.tile, w.patch)).collect();
         assert_eq!(order, vec![(2, 0), (1, 3), (1, 0), (0, 0), (0, 1)]);
+    }
+
+    /// #2279: a streamed tile's children are its trees and its rock, and
+    /// neither is taken for the other: its forest adopts the trees alone
+    /// (a scatter rule called `rocks` among them), and its rock's pieces
+    /// are the pieces alone (not the rule's mesh, which stays drawn).
+    #[test]
+    fn no_tree_is_taken_for_rock_and_no_rock_for_a_tree() {
+        let mut spec = spec();
+        spec.rock = vec![
+            toml::from_str("name = \"wall\"\npoints = [[0.1, 0.5], [0.9, 0.5]]")
+                .expect("a rock rule"),
+        ];
+        let mut world = flint_ecs::FlintWorld::new();
+        let terrain = world.spawn("t").unwrap();
+        let mut child = |name: &str, model: bool| {
+            let id = world.spawn(format!("t__{name}")).unwrap();
+            world.set_parent(id, terrain).unwrap();
+            world
+                .set_component(
+                    id,
+                    comp::TRANSFORM,
+                    toml::from_str("position = [1.0, 0.0, 2.0]").unwrap(),
+                )
+                .unwrap();
+            if model {
+                world
+                    .set_component(id, comp::MODEL, toml::from_str("asset = \"pine\"").unwrap())
+                    .unwrap();
+            }
+            id
+        };
+        let pine = child("pines_0_0", true);
+        let rocks_tree = child("rocks_3_4", true);
+        let piece = child("rock_wall_0", false);
+        let other_piece = child("rock_wall_12", false);
+        let mesh = child("rocks_wall", true);
+        let children = crate::scatter::scattered_children(&world, terrain, "t");
+        assert_eq!(children.len(), 5);
+        let forest = Forest::adopt(&world, "t", Some(&spec), [0.0; 3], &children);
+        let mut trees: Vec<&str> = forest.trees.iter().map(|t| t.name.as_str()).collect();
+        trees.sort();
+        assert_eq!(trees, ["pines_0_0", "rocks_3_4"]);
+        let rock = crate::player::stream::rock_pieces(&world, "t", Some(&spec), &children);
+        assert_eq!(rock, [piece, other_piece]);
+        for id in [pine, rocks_tree, mesh] {
+            assert!(!rock.contains(&id));
+        }
+        // With no recipe there is no rock, and nothing is taken for it
+        assert!(crate::player::stream::rock_pieces(&world, "t", None, &children).is_empty());
     }
 
     #[test]

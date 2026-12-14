@@ -329,6 +329,7 @@ Each `[[params.scatter]]` entry:
 | `name` | string | required | The rule's name: its seed, and its placements' names (`<terrain>__<name>_<column>_<row>`) |
 | `noise_amount` | number ≥ 0 | `0.0` | How much seeded noise breaks the density into clumps and glades |
 | `noise_scale` | number > 0 | `4.0` | Noise features across the terrain |
+| `rock_clearance` | number ≥ 0 | `2.0` | Metres of snow kept between a trunk (its collider's radius, when it has one) and the recipe's rock (#2280): no placement in a piece, in the way between a wall's line and its face, or within this of either. 0 lets a tree stand against a face |
 | `scale` | list of numbers | `[1.0, 1.0]` | The uniform scale, picked between the two |
 | `sink` | number | `0.0` | Sunk into the ground this many metres (times the scale) |
 | `slope_max` | number ≥ 0 |  | Steepest slope (rise over run) the rule places on, fading as a splat rule's. Unset: no ceiling |

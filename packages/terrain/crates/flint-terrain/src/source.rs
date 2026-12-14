@@ -432,8 +432,8 @@ pub struct MadeTerrain {
     /// Its place in its range, when it is a tile of one (#1888).
     pub tile: Option<crate::tile::MadeTile>,
     /// Its recipe's rock (#1988), set into `heightmap` already: every
-    /// piece of the range, for a tile (each tile spawns its own share).
-    /// `None` with no `[[rock]]`, and on a terrain that streams.
+    /// piece of the range, for a tile (each tile spawns its own share), a
+    /// tile that streams too (#2279). `None` with no `[[rock]]`.
     pub rocks: Option<Arc<crate::rock::Rocks>>,
 }
 
@@ -537,7 +537,7 @@ pub fn made_from(
         // The range's rock, placed over the whole range, so each tile
         // carves its samples (its neighbours' ring too) as the next does
         let grid = rock_grid(&config, maps.resolution);
-        let rocks = rocks_of(view, made, &grid, &|i| png_height(maps.heights[i]));
+        let rocks = range_rocks(made, &grid);
         let height = |i: usize| {
             let h = png_height(maps.heights[i]);
             match &rocks {
@@ -575,7 +575,7 @@ pub fn made_from(
     let rocks = recipe.as_ref().and_then(|made| {
         let grid = rock_grid(&config, heightmap.width);
         let heights = heightmap.heights();
-        let rocks = rocks_of(view, made, &grid, &|i| heights[i])?;
+        let rocks = rocks_of(made, &grid, &|i| heights[i])?;
         let carved = (0..heights.len())
             .map(|i| grid.carve(&rocks, i, heights[i]))
             .collect();
@@ -611,22 +611,97 @@ fn rock_grid(config: &TerrainConfig, samples: u32) -> crate::rock::Grid {
 }
 
 /// A recipe's rock over `grid`, its heights `height(i)` before the rock:
-/// `None` with no rule, or on a terrain that streams, whose rock is still
-/// to come (the spawn says so, `scene::rocks`). A rule with an issue
-/// places nothing and is in [`crate::rock::Rocks::issues`] for the spawn
-/// to say.
+/// `None` with no rule. A rule with an issue places nothing and is in
+/// [`crate::rock::Rocks::issues`] for the spawn to say.
 fn rocks_of(
-    view: &flint_ecs::ComponentView<'_>,
     recipe: &Recipe,
     grid: &crate::rock::Grid,
     height: &dyn Fn(usize) -> f32,
 ) -> Option<Arc<crate::rock::Rocks>> {
     let spec = &recipe.source.spec;
-    if spec.rock.is_empty() || crate::stream::streams(view) {
+    if spec.rock.is_empty() {
         return None;
     }
     flint_core::scope!("terrain::rock");
     Some(Arc::new(grid.place(&spec.rock, recipe.seed, height)))
+}
+
+/// A range's rock, for one of its tiles: [`rocks_of`] over the whole
+/// range's bake (each tile carves its own samples from it, and
+/// `Rocks::carve` is a pure function of a point, so two tiles agree on
+/// their shared edge). A streamed tile's worker reads it off the frame
+/// (#2279), and it is placed once a bake ([`placed_once`]): every tile of
+/// the range after the first takes the same pieces.
+fn range_rocks(recipe: &Recipe, grid: &crate::rock::Grid) -> Option<Arc<crate::rock::Rocks>> {
+    if recipe.source.spec.rock.is_empty() {
+        return None;
+    }
+    let maps = &recipe.maps;
+    Some(placed_once(recipe, grid, &|| {
+        rocks_of(recipe, grid, &|i| png_height(maps.heights[i])).unwrap_or_default()
+    }))
+}
+
+/// The rock a few bakes placed last: a bake's maps (held weakly, so a
+/// bake the cache let go is never mistaken for a new one at the same
+/// address), its rules, seed and grid, and what they placed.
+type PlacedRock = (
+    std::sync::Weak<TerrainMaps>,
+    Vec<crate::rock::RockRule>,
+    u64,
+    [u32; 4],
+    Arc<crate::rock::Rocks>,
+);
+
+/// How many bakes' rock is kept: a scene's few recipes.
+const PLACED_ROCK_KEPT: usize = 4;
+
+/// `place()` for `recipe`'s range over `grid` unless the same bake (the
+/// same maps, by `Arc`), rules, seed and grid placed it already: then
+/// that one. A range's placement reads only those (its heights are the
+/// bake's), so it is the same pieces to the bit.
+fn placed_once(
+    recipe: &Recipe,
+    grid: &crate::rock::Grid,
+    place: &dyn Fn() -> Arc<crate::rock::Rocks>,
+) -> Arc<crate::rock::Rocks> {
+    static PLACED: std::sync::Mutex<Vec<PlacedRock>> = std::sync::Mutex::new(Vec::new());
+    let key = [
+        grid.samples,
+        grid.width.to_bits(),
+        grid.depth.to_bits(),
+        grid.scale.to_bits(),
+    ];
+    let rules = &recipe.source.spec.rock;
+    let same = |(maps, r, seed, k, _): &PlacedRock| {
+        maps.upgrade()
+            .is_some_and(|maps| Arc::ptr_eq(&maps, &recipe.maps))
+            && r == rules
+            && *seed == recipe.seed
+            && *k == key
+    };
+    if let Some(found) = PLACED
+        .lock()
+        .ok()
+        .and_then(|placed| placed.iter().find(|p| same(p)).map(|p| p.4.clone()))
+    {
+        return found;
+    }
+    let rocks = place();
+    if let Ok(mut placed) = PLACED.lock() {
+        placed.retain(|(maps, ..)| maps.strong_count() > 0);
+        placed.push((
+            Arc::downgrade(&recipe.maps),
+            rules.clone(),
+            recipe.seed,
+            key,
+            rocks.clone(),
+        ));
+        if placed.len() > PLACED_ROCK_KEPT {
+            placed.remove(0);
+        }
+    }
+    rocks
 }
 
 /// A tile's size and place in its range of `tiles` x `tiles` (#1888):
@@ -751,6 +826,50 @@ octaves = 2
 layer = 1
 height_min = 0.5
 "#;
+
+    /// A range's rock is placed once a bake (#2279): every tile of it that
+    /// comes in after the first takes the same pieces, and another bake
+    /// (or other rules) places its own.
+    #[test]
+    fn a_ranges_rock_is_placed_once_a_bake() {
+        let text = format!(
+            "{SMALL}[[rock]]\nname = \"wall\"\npoints = [[0.2, 0.5], [0.8, 0.5]]\nheight = 4.0\n"
+        );
+        let spec = spec(&text);
+        let recipe = |maps: Arc<TerrainMaps>, spec: TerrainSpec| Recipe {
+            source: SpecSource {
+                path: PathBuf::from("small.terrain.toml"),
+                spec,
+                issues: Vec::new(),
+            },
+            maps,
+            baked: Baked::Now,
+            seed: 9,
+            ms: 0.0,
+        };
+        let maps = Arc::new(crate::bake(&spec, 9));
+        let first = recipe(maps.clone(), spec.clone());
+        let grid = crate::rock::Grid {
+            samples: maps.resolution,
+            width: 64.0,
+            depth: 64.0,
+            scale: 20.0,
+        };
+        let a = range_rocks(&first, &grid).expect("a rule");
+        assert!(!a.is_empty());
+        let again = range_rocks(&recipe(maps.clone(), spec.clone()), &grid).unwrap();
+        assert!(Arc::ptr_eq(&a, &again), "placed twice for one bake");
+        // Another bake of the same recipe is placed anew (the same pieces)
+        let other = recipe(Arc::new(crate::bake(&spec, 9)), spec.clone());
+        let b = range_rocks(&other, &grid).unwrap();
+        assert!(!Arc::ptr_eq(&a, &b));
+        assert_eq!(a.pieces.len(), b.pieces.len());
+        // Other rules, other rock
+        let mut taller = spec.clone();
+        taller.rock[0].height = 6.0;
+        let c = range_rocks(&recipe(maps, taller), &grid).unwrap();
+        assert!(!Arc::ptr_eq(&a, &c));
+    }
 
     #[test]
     fn a_cached_bake_reads_back_as_the_bake() {
