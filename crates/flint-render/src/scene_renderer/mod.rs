@@ -51,7 +51,7 @@ pub use splines::{
     SplineCollider,
 };
 
-pub use lights::LightingLevers;
+pub use lights::{LightingLevers, Water};
 pub use msaa::MsaaResolve;
 
 use crate::bind_cache::{ArenaSlot, TransformArena};
@@ -1330,6 +1330,19 @@ impl SceneRenderer {
     /// `[environment] sheen_color / sheen_strength` (ADR 0048).
     pub fn set_sheen(&mut self, color: [f32; 3], strength: f32) {
         self.lights.set_sheen(color, strength);
+    }
+
+    /// The water the scene is under: what it takes from light, where its
+    /// surface is and the caustics that throws ([`Water`]). Scenes set this
+    /// with `[environment] water_absorption`, `water_surface` and
+    /// `caustics*`; [`reset_ambient`](Self::reset_ambient) takes it away.
+    pub fn set_water(&mut self, water: Water) {
+        self.lights.set_water(water);
+    }
+
+    /// The water as it stands (the default: none).
+    pub fn water(&self) -> Water {
+        self.lights.water()
     }
 
     /// Snapshot of the current lighting-lever state (overrides if set, else

@@ -305,6 +305,7 @@ impl SceneRenderer {
         // The one clock and what holds part of it
         self.set_motion_time(inputs.time);
         self.look_clock = inputs.look_time.unwrap_or(inputs.time);
+        self.lights.set_clock(self.look_clock);
         self.sway_time = inputs.sway_time.unwrap_or(inputs.time as f32);
         self.style_dt = inputs.dt;
         // The boil is the frame's, whatever config a host sets before

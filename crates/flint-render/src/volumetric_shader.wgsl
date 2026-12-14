@@ -5,7 +5,10 @@
 // the light the medium there throws toward the eye: the suns' through their
 // cascades (shafts), a spot's inside its cone (a beam) and a point light's
 // inside its reach (a glow), each through its shadow map where it casts
-// (#2312).
+// (#2312). Under a scene's water (`lights.water`, #2313) each light is what
+// the water left of it, on its way to the sample and from there to the eye,
+// the first sun's shafts carry the surface's caustics, and over the water's
+// surface the air is clear.
 
 struct VolumetricUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -204,6 +207,10 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
     // What a metre of the medium scatters: 0.01 so user-facing densities
     // near 1.0 give subtle beams
     let scatter = params.density * 0.01;
+    // A scene with no water: none, and the march is what it was before it,
+    // expression for expression
+    let under_water = lights.water_flags.x > 0.5;
+    let wet = under_water || any(lights.water.rgb > vec3<f32>(0.0));
 
     for (var i = 0u; i < num_steps; i = i + 1u) {
         let t = (f32(i) + 0.5) * step_size + jitter;
@@ -213,6 +220,13 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
         // Early exit when transmittance is negligible
         if (transmittance < 0.01) {
             break;
+        }
+
+        // Over the water's surface the air beside it is clear: only the
+        // water is lit
+        if (under_water && sample_pos.y > lights.water.w) {
+            transmittance = transmittance * params.decay;
+            continue;
         }
 
         var lit = vec3<f32>(0.0);
@@ -229,7 +243,13 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
                     // points from camera into the scene. cos_theta > 0 =
                     // facing light.
                     let phase = henyey_greenstein(dot(ray_norm, normalize(light.direction)), g);
-                    lit = lit + light.volumetric_color * (shadow_vis * light.volumetric_intensity * phase);
+                    var sun = light.volumetric_color;
+                    if (wet) {
+                        // Down from the surface to the sample, with the
+                        // caustics on the first sun
+                        sun = sun * water_sun(sample_pos, normalize(light.direction), li == 0u);
+                    }
+                    lit = lit + sun * (shadow_vis * light.volumetric_intensity * phase);
                 }
             }
         }
@@ -255,7 +275,11 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
                 vis = spot_shadow_at(sample_pos);
             }
             let phase = henyey_greenstein(dot(ray_norm, -way), g);
-            lit = lit + light.color
+            var lamp = light.color;
+            if (wet) {
+                lamp = lamp * water_reach(distance);
+            }
+            lit = lit + lamp
                 * (light.intensity * light.volumetric * medium_falloff(distance, light.radius)
                     * cone * vis * phase);
         }
@@ -276,13 +300,21 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
                 vis = point_shadow_at(sample_pos, light.position);
             }
             let phase = henyey_greenstein(dot(ray_norm, -from_lamp / max(distance, 0.0001)), g);
-            lit = lit + light.color
+            var lamp = light.color;
+            if (wet) {
+                lamp = lamp * water_reach(distance);
+            }
+            lit = lit + lamp
                 * (light.intensity * light.volumetric * medium_falloff(distance, light.radius)
                     * vis * phase);
         }
 
         // What the medium between the sample and the eye leaves of it
         let home = exp(-params.extinction * t);
+        if (wet) {
+            // And from the sample to the eye
+            lit = lit * water_reach(t);
+        }
         accumulated = accumulated + lit * (home * scatter * step_size * transmittance);
 
         transmittance = transmittance * params.decay;

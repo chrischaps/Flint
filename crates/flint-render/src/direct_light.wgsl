@@ -33,7 +33,9 @@ fn direct_light(
     for (var i = 0u; i < lights.directional_count; i = i + 1u) {
         let light = lights.directional_lights[i];
         let L = normalize(light.direction);
-        let radiance = light.color * light.intensity;
+        // Under the scene's water, what the water above left of it, and
+        // the first's caustics
+        let radiance = light.color * light.intensity * water_sun(world_pos, L, i == 0u);
         var contribution = evaluate_light(N, V, L, radiance, albedo, f0, metallic, roughness, n_dot_v, wrap, oren);
 
         // Apply shadow from cascaded shadow maps to the first directional light
@@ -64,7 +66,7 @@ fn direct_light(
             shade_dist = max(distance, light.source_radius);
         }
         let atten = attenuation(shade_dist, light.radius);
-        let radiance = light.color * light.intensity * atten;
+        let radiance = light.color * light.intensity * atten * water_reach(distance);
         var contribution = evaluate_light(N, V, L, radiance, albedo, f0, metallic, roughness_l, n_dot_v, wrap, oren);
         // The one point light whose cube map is drawn (#1112), where it
         // gives light
@@ -95,7 +97,7 @@ fn direct_light(
         // The cone is about the way the spot shines, light to fragment:
         // light_vec runs the other way (#500, #682).
         let cone = spot_cone_factor(-light_vec, light.direction, light.inner_angle, light.outer_angle);
-        let radiance = light.color * light.intensity * atten * cone;
+        let radiance = light.color * light.intensity * atten * cone * water_reach(distance);
         var contribution = evaluate_light(N, V, L, radiance, albedo, f0, metallic, roughness_l, n_dot_v, wrap, oren);
         // The one spot whose shadow map is drawn (#504), where it gives
         // light: outside its cone and range the filter would darken nothing

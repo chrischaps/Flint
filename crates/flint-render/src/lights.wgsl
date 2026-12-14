@@ -59,6 +59,17 @@ struct LightUniforms {
     ambient_ground: vec4<f32>,
     // rgb = sheen tint, w = strength; zero = off (ADR 0048)
     sheen_color_strength: vec4<f32>,
+    // The water the scene is under: rgb = how much of each colour a metre
+    // of it takes from light passing through (0 = none, the default), w =
+    // the height of its surface
+    water: vec4<f32>,
+    // The caustics under that surface: x = strength (0 = off), y = waves a
+    // metre, z = the pattern's phase (it moves with the frame's clock), w =
+    // metres down over which they blur away
+    caustics: vec4<f32>,
+    // x = 1 when the scene has a water surface: the sun's light below it
+    // goes through the water above
+    water_flags: vec4<f32>,
 };
 
 struct ShadowUniforms {

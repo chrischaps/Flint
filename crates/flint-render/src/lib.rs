@@ -130,7 +130,7 @@ pub use scene_renderer::{
     load_scene_splines, load_scene_splines_holding, sweep_held_spline, BoundScene, DrawControls,
     DrawLimit, DrawTimesRead, FrameHost, FrameInputs, HeldFrameCapture, HeldSpline, LightingLevers,
     LoadedSplines, LodSettings, MsaaResolve, RendererConfig, SceneBinding, SceneRenderer,
-    SplineCollider, SteppedPass, View2d, DEFAULT_CLEAR_COLOR,
+    SplineCollider, SteppedPass, View2d, Water, DEFAULT_CLEAR_COLOR,
 };
 /// The sun's cascades: a feature's `casts_into` layer index runs below it,
 /// the farthest last (#1936).
@@ -464,11 +464,12 @@ mod tests {
         // None, so a divergence would surface only at draw time. The
         // sheen vec4 (ADR 0048) grew the struct from 1264 to 1280 bytes;
         // PointLight's source_radius row (ADR 0056) grew it to 1536
-        // (16 point lights × 16 extra bytes).
+        // (16 point lights × 16 extra bytes); the scene's water, its
+        // caustics and its flags (#2313) are three more vec4s: 1584.
         let size = std::mem::size_of::<crate::pipeline::LightUniforms>();
         assert_eq!(size % 16, 0, "LightUniforms not 16-byte aligned");
         assert_eq!(
-            size, 1536,
+            size, 1584,
             "LightUniforms size changed — update lights.wgsl"
         );
     }

@@ -400,6 +400,15 @@ pub struct LightUniforms {
     /// shader / skinned / terrain / grass_render / volumetric / ocean —
     /// see the `light_uniforms_layout` test (ADR 0048).
     pub sheen_color_strength: [f32; 4],
+    /// The water the scene is under (`[environment] water_absorption`,
+    /// `water_surface`, #2313): rgb = what a metre of it takes from light,
+    /// w = its surface's height. Zero, the default, is no water.
+    pub water: [f32; 4],
+    /// Caustics under that surface: x = strength, y = waves a metre, z =
+    /// the pattern's phase, w = metres down over which they blur away.
+    pub caustics: [f32; 4],
+    /// x = 1 when the scene has a water surface.
+    pub water_flags: [f32; 4],
 }
 
 impl LightUniforms {

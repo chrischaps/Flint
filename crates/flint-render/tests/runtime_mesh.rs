@@ -585,6 +585,100 @@ fn emission_ignores_facing_and_light() {
     );
 }
 
+/// A scene's water (#2313): under its surface the sun's light is what the
+/// water above left of it (red first), the caustics break a sunlit floor
+/// into a net of bright lines, and a new scene's `reset_ambient` takes the
+/// water away: the frame is a fresh renderer's byte for byte.
+#[test]
+fn scene_water_tints_the_sun_throws_caustics_and_leaves_with_the_scene() {
+    let gpu = gpu_or_skip!();
+    let mut renderer = gpu.renderer();
+    renderer.set_tonemapping(false);
+    let mut world = FlintWorld::new();
+    spawn(&mut world, "floor", "floor", [0.0; 3]);
+    let sun = world.spawn("sun").unwrap();
+    let mut light = toml::Table::new();
+    light.insert("type".into(), "directional".into());
+    light.insert("intensity".into(), 1.5.into());
+    light.insert(
+        "direction".into(),
+        toml::Value::Array(vec![0.2.into(), 1.0.into(), 0.1.into()]),
+    );
+    world.set_component(sun, "light", light.into()).unwrap();
+    renderer.set_ambient([0.0; 3], [0.0; 3]);
+    let (vertices, indices) = square(20.0, [1.0; 4]);
+    let white = ImportedMaterial {
+        base_color: [0.8, 0.8, 0.8, 1.0],
+        roughness: 1.0,
+        metallic: 0.0,
+        ..ImportedMaterial::default()
+    };
+    renderer.load_procedural_mesh(gpu.device, "floor", &vertices, &indices, white);
+    let camera = Camera::default();
+    let shoot = |renderer: &mut SceneRenderer| {
+        gpu.frame(renderer, &world, &camera);
+        gpu.column(SIZE / 2)
+    };
+
+    let dry = shoot(&mut renderer);
+    let centre = dry[SIZE as usize / 2];
+    assert!(centre[0] > 60, "the floor is lit: {centre:?}");
+
+    // Four metres under clear water: red goes first, then green
+    let clear = flint_render::Water {
+        absorption: [0.35, 0.06, 0.03],
+        surface: Some(4.0),
+        ..Default::default()
+    };
+    renderer.set_water(clear);
+    let wet = shoot(&mut renderer)[SIZE as usize / 2];
+    assert!(
+        wet[0] < centre[0] / 2 && wet[2] > wet[0] && wet[1] > wet[0],
+        "under water the floor goes green-blue: dry {centre:?}, wet {wet:?}"
+    );
+
+    // Caustics: the column runs bright and dark where it was even
+    let spread = |column: &[[u8; 4]]| {
+        let greens: Vec<u8> = column.iter().map(|p| p[1]).collect();
+        greens.iter().max().unwrap() - greens.iter().min().unwrap()
+    };
+    let even = spread(&shoot(&mut renderer));
+    renderer.set_water(flint_render::Water {
+        caustics: 1.0,
+        caustics_scale: 1.0,
+        ..clear
+    });
+    let net = spread(&shoot(&mut renderer));
+    assert!(
+        net > even + 40,
+        "the caustics make a net on the floor: spread {even} without, {net} with"
+    );
+
+    // A new scene that sets no lever: a fresh renderer's frame, byte for
+    // byte
+    renderer.reset_ambient();
+    assert_eq!(renderer.water(), flint_render::Water::default());
+    let mut fresh = gpu.renderer();
+    fresh.set_tonemapping(false);
+    fresh.load_procedural_mesh(
+        gpu.device,
+        "floor",
+        &vertices,
+        &indices,
+        ImportedMaterial {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            roughness: 1.0,
+            metallic: 0.0,
+            ..ImportedMaterial::default()
+        },
+    );
+    assert_eq!(
+        shoot(&mut renderer),
+        shoot(&mut fresh),
+        "the water outlived its scene"
+    );
+}
+
 /// `material.emissive_scale` (ADR 0090) changes a mesh's glow every frame
 /// with no re-upload: it multiplies the material's own emission and the
 /// per-vertex kind, a parent's scale reaches its children, and at 0 a

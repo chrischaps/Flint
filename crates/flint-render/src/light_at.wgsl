@@ -4,7 +4,8 @@
 // cascades), each point and spot light with its falloff and the spot's cone,
 // and the casting spot's and point light's maps. Each light gives what it
 // would give a white Lambert face turned toward it, radiance over PI, so a
-// lit mote reads as bright as a white wall beside it.
+// lit mote reads as bright as a white wall beside it. Under a scene's water
+// (#2313) each light is what the water left of it, as `direct_light` has it.
 //
 // One tap a shadow, held two texels toward the light (a point has no normal
 // to offset along), and only `textureSampleCompareLevel`: any stage may call
@@ -98,7 +99,7 @@ fn light_at(world_pos: vec3<f32>, view_depth: f32) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     for (var i = 0u; i < min(lights.directional_count, 4u); i = i + 1u) {
         let d = lights.directional_lights[i];
-        var radiance = d.color * d.intensity;
+        var radiance = d.color * d.intensity * water_sun(world_pos, normalize(d.direction), i == 0u);
         if (i == 0u) {
             radiance = radiance * light_at_sun_shadow(world_pos, view_depth, normalize(d.direction));
         }
@@ -106,8 +107,9 @@ fn light_at(world_pos: vec3<f32>, view_depth: f32) -> vec3<f32> {
     }
     for (var i = 0u; i < min(lights.point_count, 16u); i = i + 1u) {
         let p = lights.point_lights[i];
-        let atten = attenuation(max(length(p.position - world_pos), p.source_radius), p.radius);
-        var radiance = p.color * p.intensity * atten;
+        let distance = length(p.position - world_pos);
+        let atten = attenuation(max(distance, p.source_radius), p.radius);
+        var radiance = p.color * p.intensity * atten * water_reach(distance);
         if (p.shadow > 0.5 && atten > 0.0) {
             radiance = radiance * light_at_point_shadow(world_pos, p.position);
         }
@@ -118,7 +120,7 @@ fn light_at(world_pos: vec3<f32>, view_depth: f32) -> vec3<f32> {
         let light_vec = s.position - world_pos;
         let atten = attenuation(max(length(light_vec), s.source_radius), s.radius);
         let cone = spot_cone_factor(-light_vec, s.direction, s.inner_angle, s.outer_angle);
-        var radiance = s.color * s.intensity * atten * cone;
+        var radiance = s.color * s.intensity * atten * cone * water_reach(length(light_vec));
         if (s.shadow > 0.5 && atten * cone > 0.0) {
             radiance = radiance * light_at_spot_shadow(world_pos, s.position, s.direction);
         }

@@ -220,5 +220,16 @@ impl SceneRenderer {
         if let Some(strength) = env.sheen_strength {
             self.set_sheen(env.sheen_color.unwrap_or([1.0; 3]), strength);
         }
+        if env.water_absorption.is_some() || env.water_surface.is_some() {
+            let none = crate::Water::default();
+            self.set_water(crate::Water {
+                absorption: env.water_absorption.unwrap_or(none.absorption),
+                surface: env.water_surface,
+                caustics: env.caustics.unwrap_or(none.caustics),
+                caustics_scale: env.caustics_scale.unwrap_or(none.caustics_scale),
+                caustics_speed: env.caustics_speed.unwrap_or(none.caustics_speed),
+                caustics_depth: env.caustics_depth.unwrap_or(none.caustics_depth),
+            });
+        }
     }
 }
