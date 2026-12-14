@@ -61,6 +61,7 @@
     ["user-styles", "standard"],
     ["watercolor", "standard"],
     ["ai", "feature"],
+    ["cave", "feature"],
     ["living", "feature"],
     ["music", "feature"],
     ["rig-2d", "feature"],

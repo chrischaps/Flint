@@ -1933,7 +1933,7 @@ mod tests {
         assert_eq!(plan.cli.options, ["sound", "gamepad", "dialogs"]);
         assert_eq!(
             plan.left_out,
-            ["ai", "living", "music", "rig-2d", "vehicle"]
+            ["ai", "cave", "living", "music", "rig-2d", "vehicle"]
         );
     }
 
@@ -2406,6 +2406,7 @@ mod tests {
                 "animation",
                 "ascii",
                 "audio",
+                "cave",
                 "contour",
                 "debug-hud",
                 "display-bloom",
@@ -2442,6 +2443,7 @@ mod tests {
                 "animation",
                 "ascii",
                 "audio",
+                "cave",
                 "contour",
                 "debug-hud",
                 "display-bloom",

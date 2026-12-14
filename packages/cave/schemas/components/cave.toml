@@ -1,0 +1,8 @@
+[component.cave]
+description = "A cave carved out of solid rock by a recipe: drawn by the cave package's render feature, solid in the physics world, and asked by scripts (cave_distance). The cave stands where its recipe puts it: the entity's transform is not read"
+
+[component.cave.fields]
+recipe = { type = "asset", kind = "files", description = "The cave's recipe, a `*.cave.toml` found from the scene's folder or the project's root: its rooms, passages, formations and rock" }
+solid = { type = "bool", default = true, description = "Whether its wall stands in the physics world (one static solid, met from the open side)" }
+friction = { type = "f32", default = 0.6, min = 0.0, description = "The wall's friction" }
+restitution = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "The wall's bounce" }
