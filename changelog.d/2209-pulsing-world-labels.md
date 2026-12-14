@@ -1,0 +1,4 @@
+### `draw_world_text` billboards whose size moves no longer hitch (#2209)
+**Package.** engine
+**What changed.** A billboard label (`draw_world_text` with no `facing`) is now sized the way `draw_text` has been since #2191. A size between the steps of a ladder is laid out at the nearest step and scaled to the size asked for. Before, a label whose size a script changed every frame (a pulsing marker, a name that grows as you approach) made new glyphs every frame. egui's font atlas grew until egui rebuilt every font at once, a 20-30 ms frame. Now its glyphs are made during the first pass through its sizes and never again. A whole size (or a quarter point below 24) draws exactly as before. Text on a plane (`facing`) is unchanged. A size that isn't a number now draws nothing, as one of 0 or less already did.
+**What to do.** Nothing.

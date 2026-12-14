@@ -13,7 +13,7 @@
 //! blend, so a name looks the same as it would drawn with `draw_text_opts`.
 //! Fog, bloom and tonemapping don't touch it.
 
-use super::fonts::{resolve_font_id, text_layout_job, warn_missing_glyphs};
+use super::fonts::{resolve_font_id, text_layout_job, warn_missing_glyphs, TextScale};
 use super::hud_render::to_color32;
 use super::text_halo::{stamp_offsets, wants_halo, HaloSpec, TextHalos};
 use bytemuck::{Pod, Zeroable};
@@ -128,26 +128,26 @@ pub(super) fn lay_out(
 ) -> Vec<Laid> {
     let mut out = Vec::new();
     for t in texts {
-        if t.text.is_empty() || t.color[3] <= 0.0 || t.size <= 0.0 {
+        if t.text.is_empty() || t.color[3] <= 0.0 || !TextScale::drawable(t.size) {
             continue;
         }
-        let Some((place, points, scale)) = place(t, view, warned) else {
+        let Some((place, ts, per_unit)) = place(t, view, warned) else {
             continue;
         };
-        let font_id = resolve_font_id(points, t.font.as_deref(), fonts, warned);
-        warn_missing_glyphs(ctx, "world text", &t.text, &font_id, warned);
-        let galley = |color: egui::Color32| {
+        let asked = resolve_font_id(ts.rung, t.font.as_deref(), fonts, warned);
+        warn_missing_glyphs(ctx, "world text", &t.text, &asked, warned);
+        // Off its rung, in the family's twin without subpixel binning, as
+        // the HUD lays it out (#2229)
+        let font_id = ctx.fonts(|f| ts.layout_font(&f.definitions().families, &asked));
+        let spacing = ts.in_layout(t.spacing * per_unit);
+        let layout = |color: egui::Color32| {
             ctx.fonts_mut(|f| {
-                f.layout_job(text_layout_job(
-                    &t.text,
-                    font_id.clone(),
-                    color,
-                    t.spacing * scale,
-                ))
+                f.layout_job(text_layout_job(&t.text, font_id.clone(), color, spacing))
             })
         };
         let main = to_color32(&t.color);
-        let body = galley(main);
+        let laid = layout(main);
+        let body = ts.apply(laid.clone());
         let size = body.size();
         let pos = egui::pos2(
             -size.x * f32::from(t.align.min(2)) * 0.5,
@@ -159,23 +159,25 @@ pub(super) fn lay_out(
         if let Some((color, dx, dy)) = t.shadow {
             let c = to_color32(&color);
             shapes.push(egui::Shape::galley(
-                pos + egui::vec2(dx, dy) * scale,
-                galley(c),
+                pos + egui::vec2(dx, dy) * per_unit,
+                ts.apply(layout(c)),
                 c,
             ));
         }
         // Lengths in the label's own units, as points of its layout.
-        let stroke = t.stroke.map(|(c, w)| (c, w * scale));
-        let glow = t.glow.map(|(c, r)| (c, r * scale));
+        let stroke = t.stroke.map(|(c, w)| (c, w * per_unit));
+        let glow = t.glow.map(|(c, r)| (c, r * per_unit));
         if wants_halo(stroke, glow) {
-            // Wide strokes and glows are one picture, as on the HUD (#626).
-            let key = (t.text.as_str(), &font_id, (t.spacing * scale).to_bits());
-            if let Some(shape) = halos.shape(ctx, &body, key, pos, HaloSpec { stroke, glow }) {
+            // Wide strokes and glows are one picture, as on the HUD (#626):
+            // the rung's, drawn at the text's scale
+            let key = (t.text.as_str(), &font_id, spacing.to_bits());
+            let spec = HaloSpec { stroke, glow };
+            if let Some(shape) = halos.shape_scaled(ctx, &laid, key, pos, spec, ts.scale) {
                 shapes.push(shape);
             }
         } else if let Some((color, w)) = stroke {
             let c = to_color32(&color);
-            let stroke = galley(c);
+            let stroke = ts.apply(layout(c));
             for (dx, dy) in stamp_offsets(w) {
                 shapes.push(egui::Shape::galley(
                     pos + egui::vec2(dx, dy),
@@ -190,14 +192,23 @@ pub(super) fn lay_out(
     out
 }
 
-/// Where `t` goes, the font size to lay it out at in points, and how many
+/// Where `t` goes, the size to lay it out at and draw it at, and how many
 /// points one of its own length units is (1 for a billboard). A plane's
 /// size that reads as points is warned of once a label (`warned`).
+///
+/// A billboard's size is points, so it takes the HUD's size ladder
+/// (#2209): laid out at a rung and scaled, a size a script moves every
+/// frame makes no new glyphs once its rungs are made, where laid out at
+/// each size it grew egui's atlas until egui rebuilt every font in one
+/// frame (#2191's 20-30 ms hitch). A whole size is its own rung and draws
+/// as before. Text on a plane keeps its own rule: the projection already
+/// sizes it smoothly, and its em is rasterised at whole pixels, which
+/// bounds its sizes as the ladder would.
 fn place(
     t: &WorldText,
     view: &TextView,
     warned: &mut HashSet<String>,
-) -> Option<(Place, f32, f32)> {
+) -> Option<(Place, TextScale, f32)> {
     let [w, h] = view.screen;
     if w <= 0.0 || h <= 0.0 {
         return None;
@@ -219,7 +230,7 @@ fn place(
                     per_point: [2.0 / w, -2.0 / h],
                     depth: ndc[2],
                 },
-                t.size,
+                TextScale::of(t.size),
                 1.0,
             ))
         }
@@ -239,7 +250,7 @@ fn place(
                     up,
                     k: t.size / points,
                 },
-                points,
+                TextScale::exact(points),
                 points / t.size,
             ))
         }
@@ -582,6 +593,7 @@ fn upload<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::super::fonts::{default_definitions, install_fonts};
     use super::*;
     use flint_core::world_text::TextPlane;
     use flint_debug_ui::run_headless_frame;
@@ -907,6 +919,102 @@ mod tests {
         );
         assert_eq!(mesh.draws.len(), 1);
         assert_eq!(mesh.draws[0].1.end as usize, mesh.indices.len());
+    }
+
+    /// One egui pass laying `texts` out as the player does, and whether it
+    /// uploaded any of the font atlas: whether a glyph was made. egui's own
+    /// `run_ui`, since `run_headless_frame` drops the updates this reads;
+    /// they are cleared here, as it clears them.
+    fn makes_glyphs(
+        ctx: &egui::Context,
+        texts: &[WorldText],
+        v: &TextView,
+        halos: &mut TextHalos,
+    ) -> bool {
+        #[allow(clippy::disallowed_methods)] // to read the font texture's updates
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = &ui.ctx().clone();
+            let _ = lay_out(ctx, texts, v, &HashSet::new(), &mut HashSet::new(), halos);
+        });
+        let font = out
+            .textures_delta
+            .set
+            .iter()
+            .any(|(id, _)| *id == egui::TextureId::default());
+        out.textures_delta.clear();
+        font
+    }
+
+    /// The issue's pulsing marker (#2209): 20 billboards whose size follows
+    /// `10 + 20 sin(t)` points, drawn for 10 s at 60 fps. After the first
+    /// period has passed through every size they reach, no frame makes a
+    /// glyph: each size is laid out at a rung of the HUD's ladder and
+    /// scaled. Laid out at each size, as before, every frame of the rise
+    /// made a new set, which grew egui's atlas until it rebuilt every font.
+    #[test]
+    fn a_pulsing_billboard_makes_no_new_glyphs_after_its_first_period() {
+        let v = view();
+        let ctx = egui::Context::default();
+        install_fonts(&ctx, default_definitions()); // the twins, as the player's
+        let mut halos = TextHalos::default();
+        let period = (std::f32::consts::TAU * 60.0).ceil() as usize;
+        let mut late = Vec::new();
+        for frame in 0..600 {
+            let size = 10.0 + 20.0 * (frame as f32 / 60.0).sin();
+            let texts: Vec<WorldText> = (0..20)
+                .map(|i| {
+                    let at = [
+                        (i % 5) as f32 * 3.0 - 6.0,
+                        (i / 5) as f32 * 2.0 - 3.0,
+                        -10.0,
+                    ];
+                    let mut t = text(at, size, None);
+                    t.text = format!("marker {i}");
+                    t
+                })
+                .collect();
+            if makes_glyphs(&ctx, &texts, &v, &mut halos) && frame > period {
+                late.push((frame, size));
+            }
+        }
+        assert!(
+            late.is_empty(),
+            "{} frames after the first period made glyphs, the first (frame, size) {:?}",
+            late.len(),
+            late.first()
+        );
+    }
+
+    /// A billboard between rungs is drawn at the size asked, not its
+    /// rung's. From 24 points up a rung is the eighth of an octave at or
+    /// above, up to 8% bigger: at every quarter point from 26 to 32 the
+    /// width lies between the whole sizes' either side (each its own rung,
+    /// laid out exactly), within a pixel and a half: the glyphs are put
+    /// back on whole pixels, which moves an edge by up to one (#2191).
+    #[test]
+    fn a_billboard_between_rungs_is_as_wide_as_its_size() {
+        let v = view();
+        // 2 NDC across 200 points
+        let width = |size: f32| {
+            let (lo, hi) = bounds(&build(&[text([0.0, 0.0, -10.0], size, None)], &v));
+            (hi[0] - lo[0]) * 100.0
+        };
+        let whole: Vec<f32> = (26..=32).map(|s| width(s as f32)).collect();
+        for k in 1..24 {
+            let size = 26.0 + k as f32 * 0.25;
+            let ts = TextScale::of(size);
+            if ts.is_exact() {
+                continue;
+            }
+            let (i, f) = ((k / 4) as usize, (k % 4) as f32 / 4.0);
+            let want = whole[i] + (whole[i + 1] - whole[i]) * f;
+            let (got, rung) = (width(size), width(ts.rung));
+            assert!(
+                (got - want).abs() <= 1.5,
+                "{size} pt drew {got} points wide, {want} asked (its rung {} is {rung})",
+                ts.rung
+            );
+        }
     }
 
     #[test]
