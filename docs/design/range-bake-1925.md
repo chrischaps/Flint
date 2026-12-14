@@ -56,7 +56,10 @@ runs on one core of 24. Of the Range's heights, the 14 falloffs take about
 1.5 s, the 3 noise layers (17 octaves) about 2.2 s and the thermal erosion
 about 0.5 s: per-texel work with no order between texels, but the erosion.
 The read from the disk tier peaks at twice the maps because it holds the
-file's bytes while it decodes them.
+file's bytes while it decodes them. **Since #2144** it reads the heights and
+the splat into their own vectors and peaks at the maps (the Range: 144 to
+72 MB; 1 m: 576 to 288), the write streams too (the cold bake's peak 144 to 73 MB, the write
+0.45 to 0.15 s; 1 m: 2.5 to 1.7 s), and the disk tier keeps at most 1 GB as well as 16 bakes.
 
 ## A tile's load, cut from the bake
 
@@ -170,5 +173,5 @@ pays the placing's 93 MB peak, and it hands over 7.5 MB less: `retain`
 left each tile's share in a vector the whole range's size, which a filtered
 copy of the share doesn't. The store holds one range's placements for as
 long as its bake is in memory, about 14 MB for the Range's 66,311 trees.
-  - #2144: the disk tier keeps 16 bakes whatever their size (4.6 GB at
-    1 m); cap it by bytes, and read a bake without holding the file twice.
+  - #2144 (done): the disk tier kept 16 bakes whatever their size (4.6 GB at
+    1 m); now 1 GB at most, and a bake is read without holding the file twice.

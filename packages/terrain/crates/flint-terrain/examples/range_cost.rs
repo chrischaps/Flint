@@ -19,7 +19,7 @@
 //! bake can be held to the same bytes (#2142).
 #![allow(clippy::disallowed_methods)] // a bench on the disk, not a runtime read
 
-use flint_terrain::source::{baked, encode_maps, forget_bakes, BakeKey, CACHE_EXTENSION};
+use flint_terrain::source::{baked, forget_bakes, write_maps, BakeKey, CACHE_EXTENSION};
 use flint_terrain::stream::{TileOrder, TileWork};
 use flint_terrain::{generate_heightmap, generate_splat_map, SpecSource};
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -194,7 +194,11 @@ fn run(path: &Path, tiles: &[[u32; 2]]) -> Result<(), String> {
     );
     let again = cache.join("again.bin");
     measure("  encode and write for the disk tier", || {
-        std::fs::write(&again, encode_maps(&maps))
+        // As the disk tier writes it: a piece at a time (#2144)
+        use std::io::Write;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&again)?);
+        write_maps(&mut out, &maps)?;
+        out.flush()
     })
     .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_file(&again);
