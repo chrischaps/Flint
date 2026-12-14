@@ -264,7 +264,12 @@ jobs:
   # kernel's `api`); the run names the crate, the item, the package and the
   # bump. Only a crate the branch touched is built (its baseline and itself,
   # each a rustdoc build of its dependencies), and none when the package is
-  # already a minor ahead. Every feature but the unstable ones, so the device
+  # already a minor ahead. The kernel crates package crates name (flint-core,
+  # flint-ecs, flint-render, flint-runtime, flint-script; #2141) are held to
+  # the PR's base the same way, each finding naming the package source that
+  # uses the item or that none does; only an item a package crate uses, gone
+  # or changed, fails (scripts/CLAUDE.md, "The bump check", has the
+  # measurement that decided it). Every feature but the unstable ones, so the device
   # headers go in first. Full history: the baseline commit is checked out
   # from it. `cargo install` is refused on the machine most agents work on,
   # so locally `python3 scripts/package-api-check.py --rust` says it skipped.
