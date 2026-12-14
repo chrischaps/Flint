@@ -383,8 +383,76 @@ mod tests {
             ("ground_fog_texel", offset_of!(U, ground_fog_texel)),
             ("ground_fog_max_lod", offset_of!(U, ground_fog_max_lod)),
             ("ground_fog_enabled", offset_of!(U, ground_fog_enabled)),
+            ("volumetric_over_fog", offset_of!(U, volumetric_over_fog)),
         ] {
             assert_eq!(offset(name), rust, "{name}");
+        }
+    }
+
+    /// The members of `name` in `source`, by name: (offset, the struct's span).
+    fn wgsl_struct_offsets(source: &str, name: &str) -> (Vec<(String, usize)>, usize) {
+        let module = naga::front::wgsl::parse_str(source).unwrap();
+        let found = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+            naga::TypeInner::Struct { members, span } if ty.name.as_deref() == Some(name) => {
+                Some((
+                    members
+                        .iter()
+                        .map(|m| (m.name.clone().unwrap_or_default(), m.offset as usize))
+                        .collect(),
+                    *span as usize,
+                ))
+            }
+            _ => None,
+        });
+        found.unwrap_or_else(|| panic!("{name} not in the WGSL"))
+    }
+
+    #[test]
+    fn volumetric_uniforms_and_the_lamps_volumetric_match_the_wgsl() {
+        // The march's three keys and the spot's and point's `volumetric`
+        // took pads (#2312): each must sit where the Rust struct puts it.
+        use crate::pipeline::{PointLight, SpotLight};
+        use crate::postprocess::VolumetricUniforms as V;
+        use std::mem::{offset_of, size_of};
+        let source = crate::wgsl_sources::VOLUMETRIC;
+        for (name, rust_size, fields) in [
+            (
+                "VolumetricUniforms",
+                size_of::<V>(),
+                vec![
+                    ("far", offset_of!(V, far)),
+                    ("anisotropy", offset_of!(V, anisotropy)),
+                    ("sun_shadowed", offset_of!(V, sun_shadowed)),
+                    ("extinction", offset_of!(V, extinction)),
+                ],
+            ),
+            (
+                "SpotLight",
+                size_of::<SpotLight>(),
+                vec![
+                    ("shadow", offset_of!(SpotLight, shadow)),
+                    ("volumetric", offset_of!(SpotLight, volumetric)),
+                ],
+            ),
+            (
+                "PointLight",
+                size_of::<PointLight>(),
+                vec![
+                    ("shadow", offset_of!(PointLight, shadow)),
+                    ("volumetric", offset_of!(PointLight, volumetric)),
+                ],
+            ),
+        ] {
+            let (members, span) = wgsl_struct_offsets(source, name);
+            assert_eq!(span, rust_size, "{name}'s size");
+            for (field, rust) in fields {
+                let wgsl = members
+                    .iter()
+                    .find(|(n, _)| n == field)
+                    .unwrap_or_else(|| panic!("{name}.{field} not in the WGSL"))
+                    .1;
+                assert_eq!(wgsl, rust, "{name}.{field}");
+            }
         }
     }
 

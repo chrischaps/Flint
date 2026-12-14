@@ -168,6 +168,51 @@ pub struct SceneSchemas {
     /// a constraint file that doesn't read or a query that doesn't parse
     /// (`bad-constraint`).
     pub problems: Vec<Diagnostic>,
+    /// Why there are none, when the load failed on a mistake the run has
+    /// already reported (#2147): the scene's `no-schemas` then names it.
+    unloaded: Option<Unloaded>,
+}
+
+/// Why a scene's schemas didn't load, said once already as an error of its
+/// own.
+#[derive(Debug, Clone)]
+enum Unloaded {
+    /// `[packages]` in this `flint.toml` doesn't resolve: its `bad-manifest`s.
+    Packages(PathBuf),
+    /// Any other schema error: the scene's `bad-schemas`.
+    Schemas,
+}
+
+impl Unloaded {
+    /// `d`, a `no-schemas` warning, saying why no schema is loaded and
+    /// where that was reported, in place of the hint to pass `--schemas`,
+    /// which can't help here.
+    fn explain(&self, d: Diagnostic) -> Diagnostic {
+        let (why, hint) = match self {
+            Self::Packages(file) => (
+                format!(
+                    "{}'s [packages] doesn't resolve (its bad-manifest error)",
+                    shown(&from_here(file))
+                ),
+                "fix the [packages] line as its bad-manifest error says: the scene is checked \
+                 once the schemas load"
+                    .to_string(),
+            ),
+            Self::Schemas => (
+                "the schemas failed to load (the scene's bad-schemas error)".to_string(),
+                "fix what its bad-schemas error names: the scene is checked once the schemas \
+                 load"
+                    .to_string(),
+            ),
+        };
+        Diagnostic {
+            message: format!(
+                "no schema is loaded because {why}, so no archetype or component was checked"
+            ),
+            hint: Some(hint),
+            ..d
+        }
+    }
 }
 
 impl SceneSchemas {
@@ -186,14 +231,33 @@ impl SceneSchemas {
     }
 
     /// No schema at all: what a scene is checked against when its schemas
-    /// could not be loaded (the reason is its own diagnostic).
-    fn none() -> Self {
+    /// could not be loaded (the reason is its own diagnostic, `why`).
+    fn none(why: Unloaded) -> Self {
         Self {
             registry: SchemaRegistry::new(),
             dirs: SchemaDirs::default(),
             constraints: ConstraintRegistry::new(),
             problems: Vec::new(),
+            unloaded: Some(why),
         }
+    }
+
+    /// `found`, a scene's diagnostics, with its `no-schemas` saying why
+    /// none loaded when the run knows (#2147).
+    fn explain_none(&self, found: Vec<Diagnostic>) -> Vec<Diagnostic> {
+        let Some(why) = &self.unloaded else {
+            return found;
+        };
+        found
+            .into_iter()
+            .map(|d| {
+                if d.code == codes::NO_SCHEMAS {
+                    why.explain(d)
+                } else {
+                    d
+                }
+            })
+            .collect()
     }
 
     fn with_constraints(mut registry: SchemaRegistry, dirs: SchemaDirs) -> Self {
@@ -247,6 +311,7 @@ impl SceneSchemas {
             dirs,
             constraints,
             problems,
+            unloaded: None,
         }
     }
 }
@@ -449,6 +514,18 @@ pub(crate) fn package_problems(e: &flint_core::FlintError) -> Option<&[Diagnosti
     }
 }
 
+/// The `flint.toml` whose `[packages]` didn't resolve, if that is what `e`
+/// is.
+fn packages_file(e: &flint_core::FlintError) -> Option<PathBuf> {
+    match e {
+        flint_core::FlintError::SchemaDirs(flint_core::project::SchemaDirsError::Packages {
+            file,
+            ..
+        }) => Some(file.clone()),
+        _ => None,
+    }
+}
+
 /// `path` as a `/`-separated path under `root`, if it is under it (`""` for
 /// the root itself). The two may be spelled differently (one relative, one
 /// absolute), so they are compared as absolute paths.
@@ -550,7 +627,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
                     }
                 };
                 let schemas = Rc::new(schemas.unwrap_or_else(|e| {
-                    match package_problems(&e) {
+                    let why = match package_problems(&e) {
                         // `[packages]`'s own lines, once for the project
                         Some(problems) => {
                             for d in problems {
@@ -558,14 +635,18 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
                                     found.push(d.clone());
                                 }
                             }
+                            Unloaded::Packages(packages_file(&e).unwrap_or_default())
                         }
-                        None => found.push(
-                            Diagnostic::error(codes::BAD_SCHEMAS, e.to_string())
-                                .file(&path)
-                                .hint("the scene is checked without schemas until they load"),
-                        ),
-                    }
-                    SceneSchemas::none()
+                        None => {
+                            found.push(
+                                Diagnostic::error(codes::BAD_SCHEMAS, e.to_string())
+                                    .file(&path)
+                                    .hint("the scene is checked without schemas until they load"),
+                            );
+                            Unloaded::Schemas
+                        }
+                    };
+                    SceneSchemas::none(why)
                 }));
                 loaded.insert(dir, schemas.clone());
                 schemas
@@ -603,7 +684,7 @@ pub fn run(subject: &Subject, checks: Checks) -> Report {
         if let Some(began) = began {
             timing::scene(shown(&path), began.elapsed().as_secs_f64() * 1000.0);
         }
-        found.extend(scene.diagnostics);
+        found.extend(schemas.explain_none(scene.diagnostics));
         allowed += scene.allowed;
         asked.insert(key.clone(), scene.asked);
         named.extend(scene.named);

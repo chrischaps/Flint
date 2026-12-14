@@ -23,7 +23,8 @@ struct PointLight {
     source_radius: f32,
     // 1.0 on the point light whose cube shadow map is drawn (#1112)
     shadow: f32,
-    _pad1: f32,
+    // How strongly it lights the air round it: 0 = no glow (#2312)
+    volumetric: f32,
     _pad2: f32,
 };
 
@@ -39,7 +40,9 @@ struct SpotLight {
     source_radius: f32,
     // 1.0 on the spot whose shadow map is drawn (#504)
     shadow: f32,
-    _pad2: f32,
+    // How strongly its beam lights the air it passes through: 0 = no beam
+    // (#2312)
+    volumetric: f32,
 };
 
 struct LightUniforms {

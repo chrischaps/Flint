@@ -1754,6 +1754,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-cave"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-physics",
+ "flint-render",
+ "flint-script",
+ "naga",
+ "rhai",
+ "serde",
+ "serde_json",
+ "toml",
+ "tracing",
+ "web-time",
+ "wgpu",
+]
+
+[[package]]
 name = "flint-cli"
 version = "0.2.0"
 dependencies = [
@@ -2246,6 +2267,7 @@ dependencies = [
  "flint-asset",
  "flint-audio",
  "flint-audio-worklet",
+ "flint-cave",
  "flint-contour",
  "flint-core",
  "flint-debug-ui",

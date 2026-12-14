@@ -1,0 +1,72 @@
+# A grotto: one hall hung with stone, a skylight in its roof, and a crawl
+# leading off into the dark. The cave package's golden and its playtest
+# (crates/flint-player/tests/cave.rs) both read it: small enough to bake in
+# a moment, and every part of a recipe in it once.
+
+[cave]
+seed = 11
+cell = 0.35
+blend = 1.8
+# The skylight's shaft opens to the sky above this height
+open_above = 2.0
+
+[rock]
+warp = 0.7
+scale = 5.0
+detail = 0.16
+detail_scale = 1.3
+strata = 0.22
+strata_height = 1.4
+
+[look]
+rock = [0.31, 0.27, 0.22]
+bed = [0.15, 0.14, 0.13]
+formation = [0.56, 0.49, 0.37]
+silt = [0.35, 0.31, 0.24]
+roughness = 0.82
+grain = 0.55
+
+[[room]]
+name = "hall"
+center = [0.0, -5.0, 0.0]
+size = [7.0, 4.5, 6.5]
+floor = -8.0
+
+# The skylight: a shaft from the hall's roof up through the rock
+[[passage]]
+name = "skylight"
+points = [[-1.5, 4.0, 1.0], [-1.0, 0.0, 0.5], [-1.0, -2.0, 0.5]]
+radii = [2.2, 1.8, 2.0]
+
+# The crawl: a low bedding plane off the hall's far side
+[[passage]]
+name = "crawl"
+points = [[5.5, -6.5, -2.0], [11.0, -7.5, -5.0], [17.0, -8.0, -4.0]]
+radius = 1.8
+squash = 0.5
+
+[[formations]]
+in = "hall"
+kind = "stalactite"
+count = 40
+length = [0.4, 2.0]
+radius = [0.08, 0.26]
+
+[[formations]]
+in = "hall"
+kind = "stalagmite"
+count = 12
+length = [0.4, 1.4]
+radius = [0.14, 0.32]
+seed = 2
+
+[[formations]]
+in = "hall"
+kind = "column"
+count = 2
+radius = [0.25, 0.4]
+seed = 3
+
+[[place]]
+name = "pool"
+position = [1.5, -7.5, 1.0]

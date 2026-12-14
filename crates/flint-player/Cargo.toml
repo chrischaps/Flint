@@ -43,16 +43,17 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 # between the markers: add or delete a package folder and run the script.
 # package-sync:features
 packages = [
-    "animation", "ascii", "audio", "contour", "debug-hud", "display-bloom", "first-person",
-    "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean", "palette-style",
-    "panels", "particles", "pencil", "physics", "procgen", "reality", "rig", "rig-2d",
-    "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
+    "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
+    "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
+    "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
 packages-gamepad = []
 packages-sound = ["flint-audio?/device", "flint-music?/device"]
 animation = ["dep:flint-animation", "flint-animation?/player"]
 ascii = ["dep:flint-ascii", "flint-ascii?/player"]
 audio = ["dep:flint-audio", "flint-audio?/player"]
+cave = ["physics", "dep:flint-cave", "flint-cave?/player"]
 contour = ["dep:flint-contour", "flint-contour?/player"]
 debug-hud = ["dep:flint-debug-ui", "flint-debug-ui?/player", "flint-living?/debug-hud"]
 display-bloom = ["dep:flint-display-bloom", "flint-display-bloom?/player"]
@@ -152,6 +153,7 @@ tracing-subscriber = { workspace = true }
 flint-animation = { workspace = true, optional = true }
 flint-ascii = { workspace = true, optional = true }
 flint-audio = { workspace = true, optional = true }
+flint-cave = { workspace = true, optional = true }
 flint-contour = { workspace = true, optional = true }
 flint-debug-ui = { workspace = true, optional = true }
 flint-display-bloom = { workspace = true, optional = true }

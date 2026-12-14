@@ -224,6 +224,23 @@ fn a_mistake_in_the_list_is_named_with_the_nearest_package() {
     assert_eq!(bad.len(), 1, "{doc:#}");
     assert_eq!(bad[0]["field"], "packages.livng");
     assert_eq!(bad[0]["hint"], "did you mean `living`?");
+    // The scene's warning is the error's knock-on, and says so (#2147):
+    // never the hint to pass --schemas, which `[project] schemas` makes
+    // wrong here
+    let none = with_code(&doc, "no-schemas");
+    assert!(!none.is_empty(), "{doc:#}");
+    for d in none {
+        let message = d["message"].as_str().unwrap();
+        assert!(
+            message.contains("flint.toml's [packages] doesn't resolve"),
+            "{message}"
+        );
+        let hint = d["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("bad-manifest") && !hint.contains("--schemas"),
+            "{hint}"
+        );
+    }
     // Every command that reads schemas stops on it, saying the line
     let o = flint(&game, &["schema", "--list"]);
     assert_eq!(o.status.code(), Some(1));
@@ -538,7 +555,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(
         stdout(&o).contains(
             "left out  animation, ascii, audio, contour, display-bloom, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
-             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, living, music, rig-2d, vehicle"
+             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, cave, living, music, rig-2d, vehicle"
         ),
         "{}",
         said(&o)
@@ -568,7 +585,7 @@ fn build_dry_run_for_procgen_alone_leaves_the_feature_packages_out() {
         assert!(!line.contains(left_out), "{left_out}: {line}");
     }
     assert!(
-        text.contains("left out  ai, living, music, rig-2d"),
+        text.contains("left out  ai, cave, living, music, rig-2d"),
         "{text}"
     );
     assert!(text.contains("--dry-run built nothing"), "{text}");
@@ -686,7 +703,7 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         assert!(features.contains(&kept), "{kept}: {line}");
     }
     assert!(
-        text.contains("left out  procgen, ai, living, music, rig-2d, vehicle"),
+        text.contains("left out  procgen, ai, cave, living, music, rig-2d, vehicle"),
         "{text}"
     );
     assert!(text.contains("--dry-run built nothing"), "{text}");
@@ -705,7 +722,7 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         .collect();
     assert_eq!(
         lacks,
-        ["procgen", "living", "music", "rig-2d", "vehicle"],
+        ["procgen", "cave", "living", "music", "rig-2d", "vehicle"],
         "ai has no part in the player, so the player never lacks it"
     );
     let dist = doc["dist"].as_str().unwrap();

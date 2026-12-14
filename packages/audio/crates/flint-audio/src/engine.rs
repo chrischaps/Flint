@@ -930,6 +930,7 @@ impl AudioEngine {
             self.snap_bus_volume(bus);
         }
         self.send_main_volume(0.0);
+        self.settle_before_the_first_sound();
     }
 
     /// What the mixer is given for a bus: the game's volume times the
@@ -973,6 +974,7 @@ impl AudioEngine {
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
         self.send_main_volume(0.0);
+        self.settle_before_the_first_sound();
     }
 
     /// Whether [`set_muted`](Self::set_muted) holds the run silent.
@@ -983,10 +985,16 @@ impl AudioEngine {
     /// The run's own factor for `sfx` or `music` (#2071; `--sfx-volume`,
     /// `--music-volume`): under every volume the game or the player sets
     /// that bus to, for the whole run. A game's own bus has none.
+    ///
+    /// At once, as the player's saved volumes are: it is set before the
+    /// first sound, after them. kira keeps only a level's latest command,
+    /// so a frame's fade here replaced their snap with a fade from unity,
+    /// and the first frame was heard at full volume (#2153).
     pub fn set_run_scale(&mut self, bus: Bus, scale: f64) {
         if let Some(slot) = self.run_scales.get_mut(bus.index()) {
             *slot = scale.max(0.0);
-            self.send_bus_volume(bus, 0.0);
+            self.snap_bus_volume(bus);
+            self.settle_before_the_first_sound();
         }
     }
 
@@ -999,6 +1007,21 @@ impl AudioEngine {
     fn send_main_volume(&mut self, tween: f64) {
         let volume = if self.muted { 0.0 } else { self.main_mix() };
         self.mixer.set_main_volume(amplitude_to_db(volume), tween);
+    }
+
+    /// Let a mixer on the game clock take the levels sent so far, before
+    /// it has mixed or started anything (#2153). kira keeps only a level's
+    /// latest command and moves the level from where it is over the next
+    /// chunk it renders, and before a stepped mix's first render every
+    /// level is where the mixer opened it: unity. So the player's saved
+    /// volumes, sent at once, were heard rising from unity across the
+    /// first chunk, and a frame's fade sent next (a race's own
+    /// `set_bus_volume("music", 0.0)` at its start) began from unity, not
+    /// from them, and let the first frame through.
+    fn settle_before_the_first_sound(&mut self) {
+        if self.mixer.game_clock() == Some(0.0) && self.account().started == 0 {
+            self.mixer.settle();
+        }
     }
 
     /// Hold the mix (FlintKart#27): every top-level bus fades out and stays

@@ -2004,6 +2004,8 @@ mod tests {
     // A standard package (#1619): in unless a list says `audio = false`
     const AUDIO: &str = "engine/packages/audio/schemas";
     const CONTOUR: &str = "engine/packages/contour/schemas";
+    // A feature package (#2311): in when a list says `cave = "*"`
+    const CAVE: &str = "engine/packages/cave/schemas";
     const KUWAHARA: &str = "engine/packages/kuwahara/schemas";
     const FLIPBOOK: &str = "engine/packages/flipbook/schemas";
     // A standard package (#1742): in unless a list says `grass = false`
@@ -2206,7 +2208,7 @@ mod tests {
     /// and lists every package's schemas as before.
     #[test]
     fn with_no_packages_table_a_bundle_packs_every_package() {
-        let all = "living = \"*\"\nmusic = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\n";
+        let all = "living = \"*\"\nmusic = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\ncave = \"*\"\n";
         let no_table = package_game("no_table", None, OAKS);
         let every = package_game("every", Some(all), OAKS);
         let none = gather_game(&args(&no_table)).unwrap();
@@ -2218,6 +2220,7 @@ mod tests {
                 ANIMATION,
                 ASCII,
                 AUDIO,
+                CAVE,
                 CONTOUR,
                 FIRST_PERSON,
                 FLIPBOOK,

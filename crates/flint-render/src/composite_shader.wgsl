@@ -61,7 +61,9 @@ struct PostProcessUniforms {
     // `exposure` (#1891; the former _pad3)
     auto_exposure: f32,
     grade_gain: vec3<f32>,
-    _pad4: f32,
+    // 1 = the shafts are added over the fog, not under it
+    // (volumetric_over_fog, #2312; the former _pad4)
+    volumetric_over_fog: f32,
     // Aerial tint and height fog density (ADR 0101), two appended rows.
     // fog_tint_strength 0 = no tint; fog_tint_end is kept > fog_tint_start
     // on the CPU so smoothstep is defined.
@@ -549,8 +551,13 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     color = color * ao;
 
     // ── Volumetric (God Rays) — additive blend before bloom ──
+    // Over the fog instead (volumetric_over_fog, #2312): a lamp's beam in a
+    // dark fog is otherwise behind the dark at the far wall
     let vol = textureSample(volumetric_texture, volumetric_sampler, uv).rgb;
-    color = color + vol;
+    let vol_over_fog = params.volumetric_over_fog > 0.5;
+    if (!vol_over_fog) {
+        color = color + vol;
+    }
 
     // ── Bloom ──
     let bloom = textureSample(bloom_texture, bloom_sampler, uv).rgb;
@@ -600,6 +607,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     }
     if (veiled) {
         color = veiled_color;
+    }
+    if (vol_over_fog) {
+        color = color + vol;
     }
 
     // ── Exposure → Tonemapping ──

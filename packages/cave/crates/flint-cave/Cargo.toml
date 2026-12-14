@@ -1,0 +1,48 @@
+[package]
+name = "flint-cave"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The cave package: a cave carved from a recipe as a signed distance field, meshed by surface nets, drawn by its own render feature and stood in the physics world as one solid"
+publish = false
+
+[features]
+default = []
+# Its render half (ADR 0141, `render`): the renderer's cave feature, its
+# pipeline and rock shader, over flint-render's seam. The `player` part
+# turns it on; without it the crate is the recipe, the field and the mesher
+# as plain data, and links no renderer.
+render = ["dep:flint-render", "dep:wgpu", "dep:serde_json", "dep:bytemuck"]
+# Its player part (`player::PACKAGE`): the render feature registered for
+# every host's renderer, the subsystem that stands the cave in the physics
+# world, and the `cave` script module. flint-player's generated `cave`
+# feature turns it on.
+player = [
+    "render", "dep:flint-package", "dep:flint-script", "dep:rhai",
+    "dep:flint-physics", "flint-physics?/player",
+]
+
+# The kernel only (#1624's rule), and physics' crate, which the manifest
+# requires
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+tracing = { workspace = true }
+web-time = { workspace = true }
+bytemuck = { workspace = true, optional = true }
+flint-render = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
+flint-physics = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The render half's shader test (`render::tests`)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+
+[lints]
+workspace = true

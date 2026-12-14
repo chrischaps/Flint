@@ -1,0 +1,41 @@
+# The cave: a cave carved out of solid rock by a recipe (`*.cave.toml`:
+# rooms, the passages between them, the formations in them, the rock's
+# character), as a signed distance field meshed by surface nets. A feature
+# package: in a game only when its flint.toml lists `cave`.
+#
+# Its crate is in this folder: crates/flint-cave. Without a feature it is
+# the recipe, the field and the mesher as plain data; `render` is the
+# renderer's cave feature (its pipeline and rock shader), drawn in the
+# opaque band; its `player` part (`flint_cave::player::PACKAGE`) registers
+# that feature for every host's renderer, the subsystem that stands a
+# cave's wall in the physics world as one solid, and the `cave` script
+# module, which answers from the field.
+
+[package]
+name = "cave"
+version = "0.1.0"
+tier = "feature"
+summary = "A cave from a recipe: rooms, passages and formations as a distance field, meshed, drawn, solid, and cave_distance for scripts"
+engine = ">=0.1, <0.3"
+
+# Its wall stands in the physics world
+[requires]
+physics = "*"
+
+[build]
+features = ["cave"]
+
+[rust]
+player = "flint-cave"
+
+[provides]
+crates = ["flint-cave"]
+components = ["cave"]
+script_modules = ["cave"]
+# Every function the module declares (#1641)
+script_functions = ["cave_distance", "cave_normal", "cave_has_place", "cave_place"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with a `cave` hears once that it draws none.
+[without]
+does = "draw no cave and stand no wall"

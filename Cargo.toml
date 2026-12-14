@@ -264,6 +264,10 @@ flint-grass = { path = "packages/grass/crates/flint-grass", default-features = f
 # feature, `player` registers it with the subsystem and the `ocean` module,
 # `physics` the hulls' solver velocities
 flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = false }
+# The cave package (#2311): a cave from a recipe as a distance field, meshed
+# by surface nets; `render` its render feature, `player` its subsystem (the
+# wall as one static solid) and the `cave` module
+flint-cave = { path = "packages/cave/crates/flint-cave", default-features = false }
 # The sprite package (#1665): the sprite component and its 2D UI, the 2D
 # sprite pass as a render feature; `player` registers it with the `sprite`
 # and `screen_ui` modules
@@ -398,6 +402,14 @@ opt-level = 3
 [profile.dev.package.rapier3d]
 opt-level = 3
 [profile.dev.package.parry3d]
+opt-level = 3
+
+# And the cave (#2311): a bake samples the field a few million times and
+# every sample is noise and a loop over the openings. Unoptimized a cave a
+# hundred metres long takes most of a minute to load; optimized, about a
+# second. Integer hashes and the same float maths in the same order at every
+# opt-level, so a debug bake is a release bake's bytes.
+[profile.dev.package.flint-cave]
 opt-level = 3
 
 # A sampling profiler's build (#1101; book: guides/profiling.md, "When

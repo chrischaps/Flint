@@ -226,6 +226,21 @@ impl LightState {
         }
     }
 
+    /// Whether a spot or a point light this camera uploaded lights the air
+    /// round it (`volumetric_intensity`, #2312): the volumetric pass runs
+    /// for these with no sun shadow to march through. Read after
+    /// [`Self::upload`].
+    pub(crate) fn local_volumetric(&self) -> bool {
+        let spots = (self.uniforms.spot_count as usize).min(MAX_SPOT_LIGHTS);
+        let points = (self.uniforms.point_count as usize).min(MAX_POINT_LIGHTS);
+        self.uniforms.spot_lights[..spots]
+            .iter()
+            .any(|s| s.volumetric > 0.0 && s.intensity > 0.0)
+            || self.uniforms.point_lights[..points]
+                .iter()
+                .any(|p| p.volumetric > 0.0 && p.intensity > 0.0)
+    }
+
     /// The spot whose shadow map this camera draws (#504): the one
     /// `cast_shadows` chose, if it is among the spots uploaded and gives any
     /// light. Read after [`Self::upload`].
@@ -680,7 +695,7 @@ pub(crate) fn gather(world: &FlintWorld, motion_hold: &mut MotionHold) -> Gather
                     intensity,
                     source_radius,
                     shadow: if point_shadow { 1.0 } else { 0.0 },
-                    _pad1: 0.0,
+                    volumetric: light.f32("volumetric_intensity", 0.0).max(0.0),
                     _pad2: 0.0,
                 },
             }),
@@ -701,7 +716,7 @@ pub(crate) fn gather(world: &FlintWorld, motion_hold: &mut MotionHold) -> Gather
                     intensity,
                     source_radius,
                     shadow: if spot_shadow { 1.0 } else { 0.0 },
-                    _pad2: 0.0,
+                    volumetric: light.f32("volumetric_intensity", 0.0).max(0.0),
                 },
             }),
         }
