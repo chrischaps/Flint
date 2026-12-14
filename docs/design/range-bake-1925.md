@@ -125,6 +125,31 @@ change.
   - #2142: the bake on every core. The per-texel layers and the splat are
     most of the 5 s and have no order between texels.
   - #2143: a streamed tile places the whole range's trees again; place them
-    once a recipe, as the bind does.
+    once a recipe, as the bind does. Done: below.
+
+## After #2143: the range's trees placed once a bake
+
+`scatter::range_placements` now keeps a range's placing beside its bake
+(`source::KeptByBake`, the store rock's `placed_once` uses too: the last 4,
+keyed by the bake's maps held weakly, the scatter and rock rules, the seed,
+the range's drawn size and its tiles). The first tile of a range places it;
+every later tile, and the bind's out tiles, take a share of the same one.
+`range_cost` now forgets the placing before timing it afresh, so its
+"placed afresh" line is what every tile paid before.
+
+| The Range at 2 m, three tiles, two runs each alternated | before | after |
+|---|---:|---:|
+| The first tile's load | 366-402 ms, peak 303.0 MB | 420-600 ms, peak 303.0 MB |
+| Each later tile's load | 358-536 ms, peak 303.0 MB | 123-205 ms, peak 210-214 MB |
+| Heap a later tile hands over | 221.4 MB | 213.9 MB |
+| The range placed afresh, alone | 225-260 ms, 92.8 MB peak | 266-404 ms, 92.8 MB peak |
+
+A shared machine (some 130 `rustc` and `cargo` processes) slowed every
+time here by 1.5-3x against the table above. The heap counts are exact. The
+first tile's load is unchanged but for the machine. A later tile no longer
+pays the placing's 93 MB peak, and it hands over 7.5 MB less: `retain`
+left each tile's share in a vector the whole range's size, which a filtered
+copy of the share doesn't. The store holds one range's placements for as
+long as its bake is in memory, about 14 MB for the Range's 66,311 trees.
   - #2144: the disk tier keeps 16 bakes whatever their size (4.6 GB at
     1 m); cap it by bytes, and read a bake without holding the file twice.

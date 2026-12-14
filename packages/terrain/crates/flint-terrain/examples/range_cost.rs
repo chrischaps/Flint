@@ -225,9 +225,13 @@ fn run(path: &Path, tiles: &[[u32; 2]]) -> Result<(), String> {
             trees,
             (bake.terrain.heightmap.width * bake.terrain.heightmap.depth * 4) as f64 / MB
         );
-        // Its scatter alone: the whole range placed, its share kept
+        // Its scatter alone: the whole range placed, its share kept. A
+        // range is placed once a bake (#2143), so only the first tile's
+        // load above placed it; placed again here with nothing kept, as
+        // every tile's load did before
         let made = &bake.made;
-        let all = measure("  its scatter: the range placed", || {
+        flint_terrain::scatter::forget_range_placements();
+        let all = measure("  its scatter: the range placed afresh", || {
             flint_terrain::scatter::range_placed(made)
         });
         if let Some(all) = all {
