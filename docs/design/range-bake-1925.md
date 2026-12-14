@@ -115,6 +115,25 @@ once a recipe and machine, the disk cache answers in 50 to 260 ms, and
 what grows at 1 m is each tile's own load, which a bake per tile would not
 change.
 
+## Since: the bake on every core (#2142, 2026-12-14)
+
+The per-texel layers and the splat pass now run in bands of rows on every
+core but one (`flint-terrain/src/bands.rs`), and thermal erosion is a gather
+that adds each texel's sums in the old scatter's order, so every bake is the
+same bytes (all 22 recipes in the tree hashed alike against main's binary,
+`range_cost --hash`). Hydraulic erosion stays on one thread. Release, the
+same laptop, best of two runs alternated with main's binary once the CPU was
+under 20%:
+
+| | 3073² | 4097² | 6145² |
+|---|---:|---:|---:|
+| Heights | 4.14 s to 0.41 s | 7.17 to 0.69 | 16.3 to 1.87 |
+| Splat | 0.43 to 0.04 | 0.75 to 0.07 | 1.77 to 0.15 |
+| The cold bake with its disk write | 4.6 to 0.61 | 8.3 to 0.91 | 18.2 to 4.4 |
+
+At 1 m the disk tier's 288 MB write is now most of a cold bake (2-3 s, and
+9 s once with the disk busy); it runs on the loading thread, after the bake.
+
 ## What to take from it
 
 - **#1889 cuts tiles from one bake, as it does.** Nothing changes.

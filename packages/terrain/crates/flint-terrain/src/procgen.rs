@@ -1,5 +1,6 @@
 //! Procedural heightmap generation from terrain spec layers
 
+use crate::bands::in_bands;
 use crate::spec::{
     BlendMode, ErosionKind, FalloffBlend, FalloffLayer, FalloffShape, FlattenMode, HeightLayer,
     NoiseType, TerrainSpec,
@@ -26,7 +27,7 @@ pub fn generate_heightmap(spec: &TerrainSpec, seed: u64) -> Vec<f32> {
     }
 
     // Normalize to [0..1]
-    normalize(&mut buffer);
+    normalize(&mut buffer, res);
     buffer
 }
 
@@ -39,9 +40,11 @@ fn apply_noise(buffer: &mut [f32], res: usize, layer: &crate::spec::NoiseLayer, 
         .map(|octave| OctaveNoise::new(layer.noise_type, seed_u32.wrapping_add(octave)))
         .collect();
 
-    // Generate FBM noise values
-    let noise_values: Vec<f32> = (0..res * res)
-        .map(|idx| {
+    // FBM at each texel's map coordinates, blended into it: no texel reads
+    // another, so the rows go in bands on every core (#2142)
+    in_bands(buffer, res, |row, band| {
+        for (k, h) in band.iter_mut().enumerate() {
+            let idx = row * res + k;
             let x = (idx % res) as f64 / res as f64;
             let y = (idx / res) as f64 / res as f64;
             let raw = fbm_sample(x, y, layer, &octaves);
@@ -49,14 +52,9 @@ fn apply_noise(buffer: &mut [f32], res: usize, layer: &crate::spec::NoiseLayer, 
                 Some(to) => remap(raw, layer.noise_type.raw_range(), to),
                 None => raw,
             };
-            shaped as f32 * layer.amplitude as f32
-        })
-        .collect();
-
-    // Blend into buffer
-    for (i, &val) in noise_values.iter().enumerate() {
-        buffer[i] = blend(buffer[i], val, layer.blend);
-    }
+            *h = blend(*h, shaped as f32 * layer.amplitude as f32, layer.blend);
+        }
+    });
 }
 
 /// One octave's noise function, seeded.
@@ -139,7 +137,11 @@ fn blend(base: f32, value: f32, mode: BlendMode) -> f32 {
     }
 }
 
-fn apply_flatten(buffer: &mut [f32], _res: usize, layer: &crate::spec::FlattenLayer) {
+fn apply_flatten(buffer: &mut [f32], res: usize, layer: &crate::spec::FlattenLayer) {
+    in_bands(buffer, res, |_, band| flatten(band, layer));
+}
+
+fn flatten(buffer: &mut [f32], layer: &crate::spec::FlattenLayer) {
     let threshold = layer.height as f32;
     let falloff = layer.falloff as f32;
 
@@ -263,18 +265,23 @@ fn apply_falloff(buffer: &mut [f32], res: usize, layer: &FalloffLayer) {
     // The border's texels sit at exactly 0 and 1, so `edge` and `island`
     // zero them whatever the resolution
     let span = (res - 1).max(1) as f64;
-    // `sink`'s floor: the lowest height so far, which normalizing makes 0
+    // `sink`'s floor: the lowest height so far, which normalizing makes 0.
+    // Folded on one thread, in the buffer's order, so even a 0 and a -0
+    // land as they always did.
     let floor = buffer.iter().copied().fold(f32::MAX, f32::min);
-    for (idx, h) in buffer.iter_mut().enumerate() {
-        let u = (idx % res) as f64 / span;
-        let v = (idx / res) as f64 / span;
-        let m = falloff_mask(layer, u, v) as f32;
-        *h = match layer.blend {
-            FalloffBlend::Sink => floor + (*h - floor) * m,
-            FalloffBlend::Multiply => *h * m,
-            FalloffBlend::Add => *h + m * layer.amplitude as f32,
-        };
-    }
+    in_bands(buffer, res, |row, band| {
+        for (k, h) in band.iter_mut().enumerate() {
+            let idx = row * res + k;
+            let u = (idx % res) as f64 / span;
+            let v = (idx / res) as f64 / span;
+            let m = falloff_mask(layer, u, v) as f32;
+            *h = match layer.blend {
+                FalloffBlend::Sink => floor + (*h - floor) * m,
+                FalloffBlend::Multiply => *h * m,
+                FalloffBlend::Add => *h + m * layer.amplitude as f32,
+            };
+        }
+    });
 }
 
 fn apply_erosion(
@@ -290,48 +297,133 @@ fn apply_erosion(
     }
 }
 
+/// Thermal erosion: each pass, every inner texel steeper than the talus
+/// over a neighbour sheds material onto it, all measured on the pass's
+/// snapshot.
+///
+/// It was written as a scatter, texel by texel in row order, each adding
+/// into its neighbours. Here each texel gathers instead (#2142): its new
+/// height is its snapshot height plus what each neighbour sheds onto it
+/// less what it sheds, added in the order the scatter added them (the
+/// texel above, whose row ran first, the one before it, its own loss, the
+/// one after it, the one below), so every texel is the same f32 sums in
+/// the same order, to the bit, and the rows go in bands on every core.
 fn thermal_erosion(buffer: &mut [f32], res: usize, layer: &crate::spec::ErosionLayer) {
+    // No inner texel sheds on a map under 3x3
+    if res < 3 {
+        return;
+    }
     let talus = layer.talus_angle as f32 / res as f32;
     let strength = layer.strength as f32;
-
-    // Neighbor offsets (4-connected)
-    let offsets: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+    let mut snapshot = vec![0.0f32; buffer.len()];
 
     for _ in 0..layer.iterations {
-        let snapshot = buffer.to_vec();
-
-        for y in 1..res as i32 - 1 {
-            for x in 1..res as i32 - 1 {
-                let idx = y as usize * res + x as usize;
-                let h = snapshot[idx];
-
-                let mut max_diff = 0.0f32;
-                let mut total_diff = 0.0f32;
-                let mut diffs = [0.0f32; 4];
-
-                for (i, (dx, dy)) in offsets.iter().enumerate() {
-                    let ni = (y + dy) as usize * res + (x + dx) as usize;
-                    let diff = h - snapshot[ni];
-                    if diff > talus {
-                        diffs[i] = diff - talus;
-                        total_diff += diffs[i];
-                        max_diff = max_diff.max(diffs[i]);
-                    }
-                }
-
-                if total_diff > 0.0 {
-                    let amount = max_diff * strength * 0.5;
-                    buffer[idx] -= amount;
-                    for (i, (dx, dy)) in offsets.iter().enumerate() {
-                        if diffs[i] > 0.0 {
-                            let ni = (y + dy) as usize * res + (x + dx) as usize;
-                            buffer[ni] += amount * (diffs[i] / total_diff);
-                        }
-                    }
-                }
+        snapshot.copy_from_slice(buffer);
+        let snapshot = &snapshot;
+        // A row's sheds, each worked out once: a band keeps the rows above,
+        // at and below the one it is on
+        let row_of = |y: usize, out: &mut Vec<Option<Shed>>| {
+            out.clear();
+            if y < res {
+                out.extend((0..res).map(|x| shed(snapshot, res, x, y, talus, strength)));
             }
+        };
+        // A neighbour that sheds nothing here adds nothing: not even a 0,
+        // which would turn a -0 height into a +0
+        let take = |h: &mut f32, from: &Option<Shed>, way: usize| {
+            if let Some(share) = from.as_ref().and_then(|s| s.onto(way)) {
+                *h += share;
+            }
+        };
+        in_bands(buffer, res, |first, band| {
+            let (mut above, mut here, mut below) = (Vec::new(), Vec::new(), Vec::new());
+            if first > 0 {
+                row_of(first - 1, &mut above);
+            }
+            row_of(first, &mut here);
+            for (r, row) in band.chunks_exact_mut(res).enumerate() {
+                let y = first + r;
+                row_of(y + 1, &mut below);
+                for (x, h) in row.iter_mut().enumerate() {
+                    if y > 0 {
+                        take(h, &above[x], PLUS_Y);
+                    }
+                    if x > 0 {
+                        take(h, &here[x - 1], PLUS_X);
+                    }
+                    if let Some(own) = &here[x] {
+                        *h -= own.amount;
+                    }
+                    if x + 1 < res {
+                        take(h, &here[x + 1], MINUS_X);
+                    }
+                    if y + 1 < res {
+                        take(h, &below[x], MINUS_Y);
+                    }
+                }
+                std::mem::swap(&mut above, &mut here);
+                std::mem::swap(&mut here, &mut below);
+            }
+        });
+    }
+}
+
+/// A texel's four neighbours, in the order thermal erosion weighs them,
+/// and each one's place in that order (the texel below a shedding one is
+/// its `PLUS_Y`).
+const THERMAL_OFFSETS: [(isize, isize); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+const MINUS_X: usize = 0;
+const PLUS_X: usize = 1;
+const MINUS_Y: usize = 2;
+const PLUS_Y: usize = 3;
+
+/// What one texel sheds in a thermal pass: `amount` off itself, onto each
+/// neighbour past the talus a share by how far past it stands.
+struct Shed {
+    amount: f32,
+    diffs: [f32; 4],
+    total: f32,
+}
+
+impl Shed {
+    /// The share neighbour `i` (of [`THERMAL_OFFSETS`]) takes, if it takes
+    /// any.
+    fn onto(&self, i: usize) -> Option<f32> {
+        (self.diffs[i] > 0.0).then(|| self.amount * (self.diffs[i] / self.total))
+    }
+}
+
+/// Texel (x, y)'s shed on `snapshot`, as the serial pass computed it: none
+/// on the map's edge, or with no neighbour past the talus.
+fn shed(
+    snapshot: &[f32],
+    res: usize,
+    x: usize,
+    y: usize,
+    talus: f32,
+    strength: f32,
+) -> Option<Shed> {
+    if x == 0 || y == 0 || x + 1 >= res || y + 1 >= res {
+        return None;
+    }
+    let h = snapshot[y * res + x];
+    let mut max_diff = 0.0f32;
+    let mut total = 0.0f32;
+    let mut diffs = [0.0f32; 4];
+    for (i, (dx, dy)) in THERMAL_OFFSETS.iter().enumerate() {
+        let ni = (y as isize + dy) as usize * res + (x as isize + dx) as usize;
+        let diff = h - snapshot[ni];
+        if diff > talus {
+            diffs[i] = diff - talus;
+            total += diffs[i];
+            max_diff = max_diff.max(diffs[i]);
         }
     }
+    (total > 0.0).then_some(Shed {
+        amount: max_diff * strength * 0.5,
+        diffs,
+        total,
+    })
 }
 
 // The droplet model's constants (#1693), for heights measured in texels.
@@ -528,11 +620,13 @@ fn erosion_brush(radius: f32) -> Vec<(i32, i32, f32)> {
     brush
 }
 
-fn normalize(buffer: &mut [f32]) {
+fn normalize(buffer: &mut [f32], res: usize) {
     if buffer.is_empty() {
         return;
     }
 
+    // The bounds folded on one thread in the buffer's order, as `sink`'s
+    // floor is; the division in bands
     let mut min_val = f32::MAX;
     let mut max_val = f32::MIN;
 
@@ -544,15 +638,15 @@ fn normalize(buffer: &mut [f32]) {
     let range = max_val - min_val;
     if range < 1e-10 {
         // All values same — set to 0.5
-        for v in buffer.iter_mut() {
-            *v = 0.5;
-        }
+        buffer.fill(0.5);
         return;
     }
 
-    for v in buffer.iter_mut() {
-        *v = (*v - min_val) / range;
-    }
+    in_bands(buffer, res, |_, band| {
+        for v in band.iter_mut() {
+            *v = (*v - min_val) / range;
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1140,5 +1234,131 @@ mod tests {
             42,
         );
         assert!(raw.iter().any(|v| *v < 0.0));
+    }
+
+    /// Thermal erosion as it was written until #2142: a scatter, texel by
+    /// texel in row order, each adding into its neighbours.
+    fn thermal_scatter(buffer: &mut [f32], res: usize, layer: &ErosionLayer) {
+        let talus = layer.talus_angle as f32 / res as f32;
+        let strength = layer.strength as f32;
+        let offsets: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+        for _ in 0..layer.iterations {
+            let snapshot = buffer.to_vec();
+            for y in 1..res as i32 - 1 {
+                for x in 1..res as i32 - 1 {
+                    let idx = y as usize * res + x as usize;
+                    let h = snapshot[idx];
+                    let mut max_diff = 0.0f32;
+                    let mut total_diff = 0.0f32;
+                    let mut diffs = [0.0f32; 4];
+                    for (i, (dx, dy)) in offsets.iter().enumerate() {
+                        let ni = (y + dy) as usize * res + (x + dx) as usize;
+                        let diff = h - snapshot[ni];
+                        if diff > talus {
+                            diffs[i] = diff - talus;
+                            total_diff += diffs[i];
+                            max_diff = max_diff.max(diffs[i]);
+                        }
+                    }
+                    if total_diff > 0.0 {
+                        let amount = max_diff * strength * 0.5;
+                        buffer[idx] -= amount;
+                        for (i, (dx, dy)) in offsets.iter().enumerate() {
+                            if diffs[i] > 0.0 {
+                                let ni = (y + dy) as usize * res + (x + dx) as usize;
+                                buffer[ni] += amount * (diffs[i] / total_diff);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn bits(h: &[f32]) -> Vec<u32> {
+        h.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// #2142: thermal erosion gathers what the scatter added, the same f32
+    /// sums in the same order, so every texel is the scatter's to the bit
+    /// on any number of threads, a -0 kept where nothing slides onto it.
+    #[test]
+    fn thermal_erosion_gathers_what_the_scatter_added_to_the_bit() {
+        for res in [1, 2, 3, 4, 37, 96] {
+            let mut rng = ChaCha8Rng::seed_from_u64(res as u64);
+            let start: Vec<f32> = (0..res * res)
+                .map(|i| match i % 11 {
+                    0 => -0.0,
+                    1 => 0.0,
+                    _ => rand::Rng::random::<f32>(&mut rng) * 2.0 - 1.0,
+                })
+                .collect();
+            let layer = ErosionLayer {
+                kind: ErosionKind::Thermal,
+                iterations: 7,
+                talus_angle: 4.0,
+                strength: 0.5,
+                ..ErosionLayer::default()
+            };
+            let mut want = start.clone();
+            thermal_scatter(&mut want, res, &layer);
+            if res > 4 {
+                assert_ne!(bits(&want), bits(&start), "{res}²: nothing slid");
+                assert!(want.iter().any(|h| h.to_bits() == (-0.0f32).to_bits()));
+            }
+            for threads in [1, 2, 5, 24] {
+                let mut got = start.clone();
+                crate::bands::with_threads(threads, || thermal_erosion(&mut got, res, &layer));
+                assert_eq!(bits(&got), bits(&want), "{res}², {threads} threads");
+            }
+        }
+    }
+
+    /// #2142's done-when in small: the Range's recipe (its falloffs, its
+    /// noise and its thermal erosion) with a flatten, a `sink`, a
+    /// `multiply` and hydraulic erosion added, baked at 97² on one thread
+    /// and on several, heights and splat the same bytes.
+    #[test]
+    fn a_bake_is_the_same_bytes_on_one_thread_or_many() {
+        let text = include_str!("../../../../terrain/examples/range/range.terrain.toml");
+        let (mut spec, _) = TerrainSpec::parse_checked(text).unwrap();
+        spec.geometry.resolution = 97;
+        spec.geometry.tiles = None;
+        let falloff = |blend| {
+            HeightLayer::Falloff(FalloffLayer {
+                shape: FalloffShape::Island,
+                blend,
+                radius: 0.3,
+                width: 0.2,
+                ..FalloffLayer::default()
+            })
+        };
+        spec.height_layers.extend([
+            falloff(FalloffBlend::Sink),
+            falloff(FalloffBlend::Multiply),
+            HeightLayer::Flatten(FlattenLayer {
+                height: 0.1,
+                falloff: 0.05,
+                mode: FlattenMode::Below,
+            }),
+            HeightLayer::Erosion(hydraulic(0.5)),
+        ]);
+        let bake = |threads| {
+            crate::bands::with_threads(threads, || {
+                let heights = generate_heightmap(&spec, 7);
+                let splat = crate::splatgen::generate_splat_map(&heights, 97, 97, &spec, 7);
+                (bits(&heights), splat)
+            })
+        };
+        let one = bake(1);
+        assert!(
+            one.1.rgba.iter().any(|&b| b != 0 && b != 255),
+            "no blend painted"
+        );
+        for threads in [2, 3, 8, 24] {
+            let many = bake(threads);
+            assert!(one.0 == many.0, "heights differ on {threads} threads");
+            assert!(one.1 == many.1, "splat differs on {threads} threads");
+        }
     }
 }

@@ -21,6 +21,7 @@
 pub const PACKAGE_NAME: &str = "terrain";
 
 pub mod bake;
+mod bands;
 pub mod brush;
 pub mod chunk;
 #[cfg(feature = "cli")]
