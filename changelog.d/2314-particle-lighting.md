@@ -1,4 +1,0 @@
-### `particle_emitter.lighting` lights particles: they show where a lamp or the sun finds them (#2314)
-**Package.** particles
-**What changed.** The key was read and drawn by no shader, so `lighting = 1.0` changed nothing. Now each particle's colour is tinted by the light arriving at its centre: the ambient, every directional, point and spot light with its falloff and cone, and the sun's, casting spot's and casting point light's shadows. At `1.0` a mote under a lone spot shows inside the cone and is dark outside it; between, the colour goes part way to the light. The value is clamped to [0, 1]. An emitter at `0.0` (the default) draws exactly as before.
-**What to do.** Nothing, unless a scene set `lighting` above 0 and liked the glow it didn't have: that emitter now darkens away from lights. Set it back to `0.0` to keep it unlit.
