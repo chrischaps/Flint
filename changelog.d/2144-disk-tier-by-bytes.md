@@ -1,4 +1,0 @@
-### The terrain bake cache keeps at most 1 GB on disk, and reads a bake at half the memory (#2144)
-**Package.** terrain
-**What changed.** A recipe's cached bakes in `.flint/procgen-cache/` (`<hash>.terrain-maps`, 8 bytes a texel) were kept 16 at a time whatever their size, so an afternoon tuning a 1 m range could leave 4.6 GB there. The cache now keeps the newest bakes while they come to at most 1 GB as well as at most 16: 14 of the Range's 72 MB bakes, 7 at 4097², 3 at 6145². A bake bigger than 1 GB on its own is still written, and kept alone. Reading a cached bake no longer holds the file's bytes beside the maps, so its peak memory is the maps' size (the Range's 144 MB to 72 MB), and writing one no longer builds the whole file in memory first. The file format is unchanged: existing cached bakes still read.
-**What to do.** Nothing. The next bake written trims a folder that is over.
