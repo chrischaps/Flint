@@ -255,7 +255,7 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// How many times [`install`] has run. It changes whenever the process-wide
 /// files may have: the web player installs a grown source when a late bundle
 /// (audio) arrives, and the player then loads what it couldn't find before.
-pub fn generation_count() -> u64 {
+pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
 
@@ -274,8 +274,7 @@ pub fn scoped<R>(source: Arc<dyn FileSource>, f: impl FnOnce() -> R) -> R {
 }
 
 /// The source reads go to right now on this thread.
-#[allow(dead_code)]
-pub(crate) fn current() -> Arc<dyn FileSource> {
+pub fn current() -> Arc<dyn FileSource> {
     SCOPED
         .with(|s| s.borrow().last().cloned())
         .unwrap_or_else(|| global().read().unwrap_or_else(|e| e.into_inner()).clone())

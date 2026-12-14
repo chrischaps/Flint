@@ -785,7 +785,7 @@ pub(super) struct AssetSources {
 impl AssetSources {
     /// `project`'s catalog and store, read now unless they are held.
     pub(super) fn of(&mut self, project: &Project) -> Option<&HeldAssets> {
-        let generation = flint_core::vfs::generation_count();
+        let generation = flint_core::vfs::generation();
         let held = matches!(&self.read,
             Some((root, read_at, _)) if *root == project.root && *read_at == generation);
         if !held {
