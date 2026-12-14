@@ -28,14 +28,28 @@
 //! bind kept in the terrain feature ([`Rim`](crate::far::Rim): the whole
 //! range's border, tiles in or not), in place of the one drawn; the ground,
 //! the heights and physics' surfaces don't move.
+//!
+//! **The frame only uploads** (#2154): the thread is handed each terrain's
+//! and ring's component as it was when the save was heard (cloned, as a
+//! streamed tile's work is, [`crate::stream::TileOrder`]), the ring's rim
+//! and the renderer's asset scope, and after the bake makes every terrain
+//! ([`made_from`]) and the meshes: a terrain's chunks ([`terrain_of`]), a
+//! ring's mesh with its forest placed and made into cards ([`far_made`]).
+//! When it is done the frame puts them in ([`build_made_terrain`],
+//! [`put_far`]). A streamed tile out when the save was heard and in when
+//! the bake is done is made on the frame, as every terrain was before.
 
 use crate::components as comp;
-use crate::far::FarRing;
+use crate::far::{FarRing, Rim};
 use crate::player::{Streamer, TerrainGround};
 use crate::render::TerrainFeature;
+#[cfg(doc)]
 use crate::scene::{build_far, build_terrain};
-use crate::source::{self, made_from, Recipe, SpecSource};
+use crate::scene::{build_made_terrain, far_made, put_far, terrain_of, FarMade};
+use crate::source::{self, made_from, MadeTerrain, Recipe, SpecSource};
+use crate::Terrain;
 use flint_core::file_watch::{self, Stamp};
+use flint_core::project::{AssetScope, Project};
 use flint_core::EntityId;
 use flint_package::bind::SceneGround;
 use flint_package::surfaces::{SurfaceGrid, Surfaces};
@@ -56,7 +70,105 @@ pub struct SpecWatch {
     path: PathBuf,
     stamp: Option<Stamp>,
     frames: u32,
-    job: Option<JoinHandle<Result<Recipe, String>>>,
+    job: Option<JoinHandle<Result<Remade, String>>>,
+}
+
+/// A terrain or far ring the watch's thread makes again (#2154): its
+/// component as it was when the save was heard.
+struct Order {
+    entity: EntityId,
+    name: String,
+    component: toml::Value,
+    /// Its entity's transform's position.
+    at: [f32; 3],
+}
+
+/// What the watch's thread is handed besides the recipe's path (#2154).
+struct Handed {
+    /// The terrains in when the save was heard (each that doesn't stream,
+    /// each streamed tile in).
+    terrains: Vec<Order>,
+    rings: Vec<(Order, FarRing)>,
+    /// The rim the bind kept, which a ring is built round.
+    rim: Option<Rim>,
+    project: Project,
+    scene_dir: PathBuf,
+    /// The renderer's: where a ring's tree models are found.
+    scope: AssetScope,
+    /// Whether to make meshes: a host lending no renderer or GPU builds
+    /// none, and only reads the recipe.
+    meshes: bool,
+}
+
+/// The thread's work, done: the recipe, and every terrain and ring made of
+/// it or why one couldn't be (then each stays as it was).
+struct Remade {
+    recipe: Recipe,
+    made: Result<Made, String>,
+}
+
+/// The terrains and rings made of a new recipe, with their meshes.
+#[derive(Default)]
+struct Made {
+    /// Each terrain handed, made, with its chunks (`None`: no meshes).
+    terrains: Vec<(EntityId, MadeTerrain, Option<Terrain>)>,
+    /// Each ring, entity and name, made with its mesh and cards (`None`:
+    /// no meshes, or a ring that can't be drawn, which was warned).
+    rings: Vec<(EntityId, String, Option<FarMade>)>,
+}
+
+impl Handed {
+    /// The recipe at `path` baked, then everything made of it.
+    fn remake(self, path: &Path, seed: Option<u64>, disk: Option<&Path>) -> Result<Remade, String> {
+        let recipe = Recipe::bake(path, seed, disk)?;
+        let made = self.make(&recipe);
+        Ok(Remade { recipe, made })
+    }
+
+    /// Every terrain and ring made of `recipe` first (so a recipe that no
+    /// longer cuts leaves them all as they were), then their meshes.
+    fn make(self, recipe: &Recipe) -> Result<Made, String> {
+        let reports = flint_ecs::ReadReports::new();
+        let made_of = |order: &Order| {
+            let view = flint_ecs::ComponentView::of(
+                &order.name,
+                comp::TERRAIN,
+                Some(&order.component),
+                &reports,
+            );
+            made_from(&view, Some(recipe.clone()), &self.project, &self.scene_dir)
+        };
+        let terrains = self
+            .terrains
+            .iter()
+            .map(made_of)
+            .collect::<Result<Vec<_>, _>>()?;
+        let rings = self
+            .rings
+            .iter()
+            .map(|(order, _)| made_of(order))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut made = Made::default();
+        for (order, terrain) in self.terrains.iter().zip(terrains) {
+            let chunks = self.meshes.then(|| terrain_of(&terrain));
+            made.terrains.push((order.entity, terrain, chunks));
+        }
+        for ((order, far), ring) in self.rings.iter().zip(rings) {
+            let ring = self.meshes.then(|| {
+                far_made(
+                    &order.name,
+                    ring,
+                    *far,
+                    self.rim.as_ref(),
+                    order.at,
+                    &self.scope,
+                )
+            });
+            made.rings
+                .push((order.entity, order.name.clone(), ring.flatten()));
+        }
+        Ok(made)
+    }
 }
 
 impl SpecWatch {
@@ -159,25 +271,76 @@ impl SpecWatch {
             "[terrain] {} saved: baking it again",
             flint_core::project::shown(&path)
         );
+        let handed = self.handed(ctx, streamer.as_deref());
         self.job = Some(std::thread::spawn(move || {
-            Recipe::bake(&path, seed, disk.as_deref())
+            handed.remake(&path, seed, disk.as_deref())
         }));
         None
+    }
+
+    /// What the thread makes again (#2154): every ring, and the terrains in
+    /// now, each component as it is now.
+    fn handed(&self, ctx: &StageCtx, streamer: Option<&Streamer>) -> Handed {
+        let order = |(entity, name): &(EntityId, String)| Order {
+            entity: *entity,
+            name: name.clone(),
+            component: ctx
+                .world
+                .get_component(*entity, comp::TERRAIN)
+                .cloned()
+                .unwrap_or_else(|| toml::Value::Table(Default::default())),
+            at: ctx
+                .world
+                .view(*entity, flint_core::components::TRANSFORM)
+                .vec3("position", [0.0; 3]),
+        };
+        let terrains = self
+            .terrains
+            .iter()
+            .filter(|(entity, _)| streamer.and_then(|s| s.is_in(*entity)).unwrap_or(true))
+            .map(order)
+            .collect();
+        let rings = self
+            .rings
+            .iter()
+            .filter_map(|ring| {
+                let far = FarRing::of(&ctx.world.view(ring.0, comp::TERRAIN))?;
+                Some((order(ring), far))
+            })
+            .collect();
+        let scene_dir = scene_dir(ctx.scene_path).to_path_buf();
+        let renderer = ctx.renderer.as_deref();
+        Handed {
+            terrains,
+            rings,
+            rim: renderer
+                .and_then(|r| r.feature::<TerrainFeature>())
+                .and_then(|f| f.rim().cloned()),
+            scope: renderer.map_or_else(
+                || AssetScope::new(ctx.project.clone(), scene_dir.clone()),
+                |r| AssetScope::clone(&r.asset_scope()),
+            ),
+            project: ctx.project.clone(),
+            scene_dir,
+            meshes: renderer.is_some() && ctx.gpu.is_some(),
+        }
     }
 
     /// The terrains built again from the new recipe (which it hands back),
     /// or left as they were: each that doesn't stream, and each streamed
     /// tile that is in now (#1950). A streamed tile on its way in starts
     /// over from the new recipe, and one out reads it when it comes in.
+    /// What the thread made is uploaded (#2154); a tile in now that wasn't
+    /// when the save was heard is made here.
     fn build(
         &self,
-        result: Result<Recipe, String>,
+        result: Result<Remade, String>,
         ctx: &mut StageCtx,
         mut streamer: Option<&mut Streamer>,
     ) -> Option<SpecSource> {
         let shown = flint_core::project::shown(&self.path);
-        let recipe = match result {
-            Ok(recipe) => recipe,
+        let Remade { recipe, made } = match result {
+            Ok(remade) => remade,
             Err(e) => {
                 tracing::warn!("[terrain] {shown}: {e}; the terrain stays as it was");
                 return None;
@@ -189,6 +352,16 @@ impl SpecWatch {
         }
         let words = recipe.words();
         let scene_dir = scene_dir(ctx.scene_path);
+        let Made {
+            terrains: mut made_terrains,
+            rings,
+        } = match made {
+            Ok(made) => made,
+            Err(e) => {
+                tracing::warn!("[terrain] {shown}: {e}; the terrain stays as it was");
+                return None;
+            }
+        };
         // Built again now: each terrain that doesn't stream, and each
         // streamed tile that is in
         let now: Vec<&(EntityId, String)> = self
@@ -199,19 +372,31 @@ impl SpecWatch {
                 is_in.unwrap_or(true)
             })
             .collect();
-        // Every terrain made first, so a recipe that no longer cuts leaves
-        // them all as they were
-        let mut made = Vec::with_capacity(now.len() + self.rings.len());
-        for (entity, _) in now.iter().copied().chain(&self.rings) {
-            let view = ctx.world.view(*entity, comp::TERRAIN);
-            match made_from(&view, Some(recipe.clone()), ctx.project, scene_dir) {
-                Ok(terrain) => made.push(terrain),
-                Err(e) => {
-                    tracing::warn!("[terrain] {shown}: {e}; the terrain stays as it was");
-                    return None;
+        // Each made: the thread's, else (a tile that came in during the
+        // bake) here, every one before any is built, so a recipe that no
+        // longer cuts leaves them all as they were
+        let mut made = Vec::with_capacity(now.len());
+        for (entity, _) in now.iter().copied() {
+            match made_terrains.iter().position(|(e, ..)| e == entity) {
+                Some(at) => {
+                    let (_, terrain, chunks) = made_terrains.swap_remove(at);
+                    made.push((terrain, chunks));
+                }
+                None => {
+                    let view = ctx.world.view(*entity, comp::TERRAIN);
+                    match made_from(&view, Some(recipe.clone()), ctx.project, scene_dir) {
+                        Ok(terrain) => made.push((terrain, None)),
+                        Err(e) => {
+                            tracing::warn!("[terrain] {shown}: {e}; the terrain stays as it was");
+                            return None;
+                        }
+                    }
                 }
             }
         }
+        // A tile that went out during the bake: its made terrain is let go
+        // of with the rest of what the thread handed back
+        drop(made_terrains);
         if ctx.renderer.is_none() || ctx.gpu.is_none() {
             return None;
         }
@@ -233,29 +418,13 @@ impl SpecWatch {
         let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) else {
             return None;
         };
-        let rings = made.split_off(now.len());
-        // The far rings (#1945), round the rim the bind kept: drawn, and
-        // nobody's ground, so nothing else moves for them
-        let rim = renderer
-            .feature::<TerrainFeature>()
-            .and_then(|f| f.rim().cloned());
-        for ((entity, name), made) in self.rings.iter().zip(rings) {
-            let Some(far) = FarRing::of(&ctx.world.view(*entity, comp::TERRAIN)) else {
+        // The far rings (#1945), made round the rim the bind kept: drawn,
+        // and nobody's ground, so nothing else moves for them
+        for (entity, name, ring) in rings {
+            let Some(ring) = ring else {
                 continue;
             };
-            if build_far(
-                renderer,
-                device,
-                queue,
-                ctx.world,
-                *entity,
-                name,
-                made,
-                far,
-                rim.as_ref(),
-            )
-            .is_some()
-            {
+            if put_far(renderer, device, queue, ctx.world, entity, &name, ring).is_some() {
                 tracing::info!(target: "player", "[terrain] far ring '{name}' rebuilt from {words}");
             }
         }
@@ -278,7 +447,7 @@ impl SpecWatch {
                 tiles: Vec::new(),
                 stand_ins: Vec::new(),
             });
-        for ((entity, name), made) in now.into_iter().zip(made) {
+        for ((entity, name), (made, chunks)) in now.into_iter().zip(made) {
             // What grows on it, again (#1825): the old placements despawned
             // (their bodies with them, below), the new ones spawned, whose
             // models the player loads this frame as any spawn's and whose
@@ -312,7 +481,10 @@ impl SpecWatch {
                 None,
             );
             let spec = made.recipe.as_ref().map(|r| r.source.spec.clone());
-            let loaded = build_terrain(renderer, device, queue, ctx.world, *entity, name, made);
+            let chunks = chunks.unwrap_or_else(|| terrain_of(&made));
+            let loaded = build_made_terrain(
+                renderer, device, queue, ctx.world, *entity, name, made, chunks,
+            );
             let tile = loaded.ground();
             grids.push(SurfaceGrid::of_ground(&tile));
             ground.put(tile);

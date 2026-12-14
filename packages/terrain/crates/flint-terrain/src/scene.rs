@@ -549,24 +549,50 @@ pub fn impostors(
     scope: &flint_core::project::AssetScope,
     far: Option<&FarCanopy>,
 ) {
-    use crate::render::impostor::{self, ImpostorFeature, ImpostorInstance, ImpostorKind};
-    let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
-        return;
-    };
-    feature.forget(entity);
-    let Some(recipe) = &made.recipe else {
-        return;
-    };
-    let ring = far.is_some();
-    let spec = &recipe.source.spec;
-    if !ring && (placed.is_none() || spec.scatter.iter().all(|r| r.impostor.is_none())) {
+    if renderer
+        .feature::<crate::render::impostor::ImpostorFeature>()
+        .is_none()
+    {
         return;
     }
-    flint_core::scope!("terrain::impostors");
-    let start = web_time::Instant::now();
     let at = world
         .view(entity, comp::TRANSFORM)
         .vec3("position", [0.0; 3]);
+    let cards = impostors_made(name, made, placed, at, scope, far);
+    put_impostors(renderer, device, queue, world, entity, cards);
+}
+
+/// The far trees [`impostors`] hands the renderer, made with no GPU and no
+/// world (#2154: the recipe watch makes a far ring's on its thread): each
+/// kind ready to upload, and the trees whose model couldn't be baked,
+/// which keep their meshes.
+pub struct ImpostorsMade {
+    ready: Vec<crate::render::impostor::ImpostorKind>,
+    /// Entity names of the trees whose `lod` comes off.
+    unbaked: Vec<String>,
+    name: String,
+    start: web_time::Instant,
+}
+
+/// [`impostors`]' work before the GPU, for the terrain `name` standing at
+/// `at` (its entity's transform): `None` when it has none to hand over.
+pub fn impostors_made(
+    name: &str,
+    made: &MadeTerrain,
+    placed: Option<&crate::scatter::Scattered>,
+    at: [f32; 3],
+    scope: &flint_core::project::AssetScope,
+    far: Option<&FarCanopy>,
+) -> Option<ImpostorsMade> {
+    use crate::render::impostor::{self, ImpostorInstance, ImpostorKind};
+    let recipe = made.recipe.as_ref()?;
+    let ring = far.is_some();
+    let spec = &recipe.source.spec;
+    if !ring && (placed.is_none() || spec.scatter.iter().all(|r| r.impostor.is_none())) {
+        return None;
+    }
+    flint_core::scope!("terrain::impostors");
+    let start = web_time::Instant::now();
     let models = crate::scatter::ModelAssets::of(spec, &recipe.source.path, &scope.scene_dir);
     // Each model's trees, by its forest tiles' distance and the thinning
     // its canopy follows, in the placements' order
@@ -623,6 +649,7 @@ pub fn impostors(
     // Each model baked once, whatever kinds it makes
     let mut atlases: Vec<(String, Result<impostor::bake::Atlas, String>)> = Vec::new();
     let mut ready = Vec::new();
+    let mut unbaked = Vec::new();
     for kind in kinds {
         let asset = kind.asset.clone();
         if !atlases.iter().any(|(a, _)| *a == asset) {
@@ -662,21 +689,47 @@ pub fn impostors(
                 tracing::warn!(
                     "Terrain '{name}': '{asset}' has no impostor ({why}); its trees are meshes at every distance"
                 );
-                for n in &kind.names {
-                    if let Some(id) = world.get_id(n) {
-                        let _ = world.remove_component(id, "lod");
-                    }
-                }
+                unbaked.extend(kind.names);
             }
         }
     }
+    Some(ImpostorsMade {
+        ready,
+        unbaked,
+        name: name.to_string(),
+        start,
+    })
+}
+
+/// [`impostors`]' upload: the terrain at `entity`'s far trees in place of
+/// the ones it drew (none with `cards` `None`), and the `lod` taken off
+/// trees that keep their meshes.
+pub fn put_impostors(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    entity: EntityId,
+    cards: Option<ImpostorsMade>,
+) {
+    use crate::render::impostor::ImpostorFeature;
     let Some(feature) = renderer.feature_mut::<ImpostorFeature>() else {
         return;
     };
-    feature.add_kinds(device, queue, entity, ready);
+    feature.forget(entity);
+    let Some(cards) = cards else {
+        return;
+    };
+    for n in &cards.unbaked {
+        if let Some(id) = world.get_id(n) {
+            let _ = world.remove_component(id, "lod");
+        }
+    }
+    feature.add_kinds(device, queue, entity, cards.ready);
     tracing::debug!(
-        "Terrain '{name}': impostors ready in {:.0} ms",
-        start.elapsed().as_secs_f64() * 1000.0
+        "Terrain '{}': impostors ready in {:.0} ms",
+        cards.name,
+        cards.start.elapsed().as_secs_f64() * 1000.0
     );
 }
 
@@ -1138,14 +1191,44 @@ pub fn build_far(
     far: FarRing,
     rim: Option<&Rim>,
 ) -> Option<FarMesh> {
+    let scope = renderer.asset_scope();
+    let at = world
+        .view(entity, comp::TRANSFORM)
+        .vec3("position", [0.0; 3]);
+    let ring = far_made(name, made, far, rim, at, &scope)?;
+    put_far(renderer, device, queue, world, entity, name, ring)
+}
+
+/// A far ring made, ready to upload (#2154): everything [`build_far`]
+/// does before the GPU, its forest's cards with it, which the recipe
+/// watch makes on its thread.
+pub struct FarMade {
+    made: MadeTerrain,
+    pos: [f32; 3],
+    mesh: FarMesh,
+    cards: Option<ImpostorsMade>,
+    /// It has no playable ground to stand round, so it is drawn whole.
+    whole: bool,
+}
+
+/// [`build_far`]'s work with no GPU and no world: the ring `name` made of
+/// `made` round `rim`, its entity's transform at `at`; its mesh, and its
+/// forest placed on it and made into cards. `None` (warned) for a tile.
+pub fn far_made(
+    name: &str,
+    made: MadeTerrain,
+    far: FarRing,
+    rim: Option<&Rim>,
+    at: [f32; 3],
+    scope: &flint_core::project::AssetScope,
+) -> Option<FarMade> {
     if made.tile.is_some() {
         tracing::warn!(
             "terrain '{name}': a far ring can't be a tile of a range, so it isn't drawn"
         );
         return None;
     }
-    let scope = renderer.asset_scope();
-    let pos = position_of(world, entity, &made);
+    let pos = made.position(at);
     let mesh = far_mesh_around(&made.heightmap, &made.config, pos, rim, far);
     // Its forest, on the heights just made (#1944): cards near the ground,
     // forest tiles past them (#1936)
@@ -1155,18 +1238,37 @@ pub fn build_far(
         ground: ground.as_ref(),
         pos,
     };
-    impostors(
-        renderer,
-        device,
-        queue,
-        world,
-        entity,
-        name,
-        &made,
-        trees.as_ref(),
-        &scope,
-        Some(&canopy),
-    );
+    let cards = impostors_made(name, &made, trees.as_ref(), at, scope, Some(&canopy));
+    Some(FarMade {
+        made,
+        pos,
+        mesh,
+        cards,
+        whole: rim.is_none(),
+    })
+}
+
+/// [`build_far`]'s upload: the ring made in `ring` (its mesh and its
+/// forest's cards) put in place of the one `entity` drew. Returns the
+/// mesh's numbers, `None` when the renderer has no terrain feature.
+pub fn put_far(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    ring: FarMade,
+) -> Option<FarMesh> {
+    let FarMade {
+        made,
+        pos,
+        mesh,
+        cards,
+        whole,
+    } = ring;
+    let scope = renderer.asset_scope();
+    put_impostors(renderer, device, queue, world, entity, cards);
     let scene_dir = scope.scene_dir.as_path();
     let MadeTerrain {
         config,
@@ -1175,7 +1277,7 @@ pub fn build_far(
         recipe,
         ..
     } = made;
-    if rim.is_none() {
+    if whole {
         tracing::warn!(
             "terrain '{name}': a far ring with no playable terrain in the scene to stand around; drawn whole"
         );
@@ -1322,6 +1424,29 @@ pub fn build_terrain(
     name: &str,
     made: MadeTerrain,
 ) -> LoadedTerrain {
+    let terrain = terrain_of(&made);
+    build_made_terrain(renderer, device, queue, world, entity, name, made, terrain)
+}
+
+/// The chunks [`build_terrain`] makes of `made`: no GPU, so the recipe
+/// watch makes them on its thread (#2154).
+pub fn terrain_of(made: &MadeTerrain) -> Terrain {
+    let range = made.tile.as_ref().map(|t| t.range.clone());
+    Terrain::generate_tile(&made.heightmap, &made.config, range)
+}
+
+/// [`build_terrain`] with its chunks made already ([`terrain_of`]).
+#[allow(clippy::too_many_arguments)]
+pub fn build_made_terrain(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: MadeTerrain,
+    terrain: Terrain,
+) -> LoadedTerrain {
     let scope = renderer.asset_scope();
     let project = &scope.project;
     let scene_dir = scope.scene_dir.as_path();
@@ -1331,12 +1456,9 @@ pub fn build_terrain(
         heightmap,
         splat,
         recipe,
-        tile,
         ..
     } = made;
-    let range = tile.map(|t| t.range);
-    let beside = range.as_ref().map_or(0, |r| r.neighbours());
-    let terrain = Terrain::generate_tile(&heightmap, &config, range);
+    let beside = terrain.range.as_ref().map_or(0, |r| r.neighbours());
 
     let transform = Transform {
         position: Vec3::new(pos[0], pos[1], pos[2]),

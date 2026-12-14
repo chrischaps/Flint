@@ -848,6 +848,7 @@ impl TerrainRenderer {
             .buffers
             .as_ref()
             .expect("begin_chunks made the chunks' buffers");
+        let skirts = Skirts::of(chunk);
         let written = {
             flint_core::scope!("terrain::chunk::write");
             buffers.write(
@@ -860,7 +861,7 @@ impl TerrainRenderer {
                 uvs,
                 // A skirt's vertices marked (#1922)
                 |i| {
-                    if is_skirt(chunk, i) {
+                    if skirts.holds(i) {
                         SKIRT_ALPHA
                     } else {
                         1.0
@@ -1003,18 +1004,53 @@ impl TerrainRenderer {
 /// `skirts`, and every vertex past the chunk's (its levels' skirts).
 #[cfg(test)]
 fn skirt_vertices(chunk: &flint_geometry::terrain_chunk::TerrainChunk, count: usize) -> Vec<bool> {
-    (0..count).map(|i| is_skirt(chunk, i)).collect()
+    let skirts = Skirts::of(chunk);
+    (0..count).map(|i| skirts.holds(i)).collect()
 }
 
-/// Whether vertex `i` of `chunk`'s list (its levels' when it has them) is
-/// a skirt's: [`skirt_vertices`]'s answer a vertex at a time, so a chunk's
-/// upload makes no list of its own (#1948).
-fn is_skirt(chunk: &flint_geometry::terrain_chunk::TerrainChunk, i: usize) -> bool {
-    i >= chunk.positions.len()
-        || chunk
+/// A chunk's skirt vertices (#1922), asked a vertex at a time, so a
+/// chunk's upload makes no list of its own (#1948): its runs sorted and
+/// joined, each answer a binary search. A far ring is one chunk of 650,000
+/// vertices with a run at each seam between two of its steps; looking
+/// through every run for every vertex took 90-130 ms of the frame a
+/// ring's recipe was saved on (#2154).
+struct Skirts {
+    /// Where the chunk's own vertices end: every vertex past is a skirt's.
+    own: usize,
+    runs: Vec<std::ops::Range<usize>>,
+}
+
+impl Skirts {
+    fn of(chunk: &flint_geometry::terrain_chunk::TerrainChunk) -> Self {
+        let mut sorted: Vec<std::ops::Range<usize>> = chunk
             .skirts
             .iter()
-            .any(|run| (run.start as usize..run.end as usize).contains(&i))
+            .filter(|r| r.start < r.end)
+            .map(|r| r.start as usize..r.end as usize)
+            .collect();
+        sorted.sort_unstable_by_key(|r| r.start);
+        let mut runs: Vec<std::ops::Range<usize>> = Vec::with_capacity(sorted.len());
+        for run in sorted {
+            match runs.last_mut() {
+                Some(last) if run.start <= last.end => last.end = last.end.max(run.end),
+                _ => runs.push(run),
+            }
+        }
+        Self {
+            own: chunk.positions.len(),
+            runs,
+        }
+    }
+
+    /// Whether vertex `i` of the chunk's list (its levels' when it has
+    /// them) is a skirt's.
+    fn holds(&self, i: usize) -> bool {
+        if i >= self.own {
+            return true;
+        }
+        let after = self.runs.partition_point(|r| r.start <= i);
+        after > 0 && i < self.runs[after - 1].end
+    }
 }
 
 #[cfg(test)]
@@ -1046,6 +1082,11 @@ mod tests {
         assert_eq!(
             skirt_vertices(&chunk(3, vec![]), 5),
             [false, false, false, true, true]
+        );
+        // Runs in any order, touching or overlapping, empty ones too
+        assert_eq!(
+            skirt_vertices(&chunk(9, vec![6..8, 1..3, 2..4, 5..5, 4..5]), 10),
+            [false, true, true, true, true, false, true, true, false, true]
         );
     }
 
