@@ -92,6 +92,10 @@ impl BetweenSteps {
         let t = alpha as f32;
         let mut offsets = Vec::new();
         for (id, before) in &self.before {
+            // A body its package draws between steps itself (`draw_itself`)
+            if sync.draw_themselves.contains(id) {
+                continue;
+            }
             let Some(body) = sync
                 .body_map
                 .get(id)

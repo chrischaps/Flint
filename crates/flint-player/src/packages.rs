@@ -1036,6 +1036,18 @@ mod tests {
         );
     }
 
+    /// The packages' flags leave `flint-player`'s description its own
+    /// (#2140): living's and audio's groups are documented, and clap would
+    /// have made the last one's comment the player's `--help` line.
+    #[test]
+    fn the_packages_flags_leave_the_players_description_alone() {
+        use clap::CommandFactory;
+        let bare = crate::PlayerCli::command();
+        let joined = player_flags(crate::PlayerCli::command());
+        assert_eq!(joined.get_about(), bare.get_about());
+        assert_eq!(joined.get_long_about(), bare.get_long_about());
+    }
+
     /// Every policy name a manifest's `[without]` gives registers in any
     /// run, even one whose launcher lists no package (#727, #1585).
     #[test]

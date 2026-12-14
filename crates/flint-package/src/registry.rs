@@ -392,11 +392,12 @@ impl Registry {
     // ── What the kernel reads ─────────────────────────────────────────
 
     /// `command` with every package's player flags added, in registration
-    /// order: what `flint-player` and `flint play` parse.
+    /// order: what `flint-player` and `flint play` parse. The command keeps
+    /// its own description: a group's doc comment never becomes it (#2140).
     pub fn augment_player_args(&self, command: clap::Command) -> clap::Command {
-        self.player_args
-            .iter()
-            .fold(command, |command, (_, args)| (args.augment)(command))
+        self.player_args.iter().fold(command, |command, (_, args)| {
+            crate::cli::flags::join(command, args.augment)
+        })
     }
 
     /// Each package's player flags, read back from `matches` (of a

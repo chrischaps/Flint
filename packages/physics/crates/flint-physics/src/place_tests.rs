@@ -251,3 +251,41 @@ fn a_static_or_kinematic_body_is_not_placed_this_way() {
     assert_eq!(body(&sys, wall).translation().y, 0.0);
     assert!((body(&sys, lift).translation().y - 3.0).abs() < 1e-4);
 }
+
+// ----------------------------------------------------------------------
+// A body its package draws itself (`draw_itself`, #2303): a game's ski
+// package writes its skier's transform each frame where the frame shows
+// it, between steps. That write is no move, and the body falls bit for
+// bit as one nobody wrote
+// ----------------------------------------------------------------------
+
+#[test]
+fn a_body_its_package_draws_falls_as_if_its_transform_were_never_written() {
+    let run = |drawn_by_package: bool| {
+        let mut world = FlintWorld::new();
+        let mut sys = PhysicsSystem::new();
+        let id = spawn(&mut world, "skier", &ball_at(20.0));
+        sys.initialize(&mut world).unwrap();
+        sys.draw_itself(id);
+        for _ in 0..30 {
+            steps(&mut sys, &mut world, 1);
+            if drawn_by_package {
+                // Drawn half a metre up and off to the side: where a frame
+                // between two steps might show it
+                let p = pos(&world, id);
+                let at = format!("[{}, {}, {}]", p[0] + 0.5, p[1] + 0.5, p[2]);
+                set(&mut world, id, "transform", "position", &at);
+                sys.draw_between_steps(&mut world, 0.5);
+                assert!(
+                    world.drawn_offset(id).is_none(),
+                    "its package draws it: no offset of physics' own"
+                );
+            }
+        }
+        let b = body(&sys, id);
+        (*b.translation(), *b.linvel())
+    };
+    let (alone, written) = (run(false), run(true));
+    assert_eq!(alone, written);
+    assert!(alone.0.y < 19.0, "it fell: {}", alone.0.y);
+}

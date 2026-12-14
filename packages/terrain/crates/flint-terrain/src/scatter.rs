@@ -52,6 +52,7 @@ use flint_geometry::ground::SplatWeights;
 use noise::Perlin;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The most placements one terrain spawns, whatever its rules ask: past it
 /// the rest are left out and said.
@@ -581,38 +582,96 @@ impl<'a> Tested<'a> {
 /// `[start, end)` of x and z, the last ones the end too), so no tree stands
 /// on two tiles and none is two trees. Positions stay in the range's frame,
 /// the tiles' entity's transform. A tile places at most what
-/// [`SCATTER_LIMIT`] lets the range place, a tile's share each.
+/// [`SCATTER_LIMIT`] lets the range place, a tile's share each. The range
+/// is placed once a bake ([`range_placements`], #2143), so the range's
+/// other tiles, streamed in or left out at the bind, take their shares of
+/// the same placing.
 fn tile_placements(
     spec: &TerrainSpec,
     recipe: &crate::source::Recipe,
     made: &crate::source::MadeTerrain,
     tile: &crate::tile::MadeTile,
 ) -> Scattered {
-    let mut all = range_placements(spec, recipe, made, tile);
-    keep_tiles(&mut all, made, tile);
-    all
+    share_of(&range_placements(spec, recipe, made, tile), made)
 }
 
+/// What a range's placing reads past its bake (#2143): the rules, the
+/// rock's (the range's rock is placed from the bake, those and the
+/// size), the seed, the range's drawn size (width, depth and height scale,
+/// as bits) and its tiles (the limit is a tile's times their count).
+#[derive(PartialEq)]
+struct RangeKey {
+    scatter: Vec<ScatterRule>,
+    rock: Vec<crate::rock::RockRule>,
+    seed: u64,
+    size: [u32; 3],
+    tiles: u32,
+}
+
+/// How many ranges' placements are kept: a scene's few recipes. A range's
+/// is about 14 MB for the Range's 66,000 trees.
+const RANGE_PLACED_KEPT: usize = 4;
+
+/// The ranges placed last, beside their bakes.
+static RANGES_PLACED: crate::source::KeptByBake<RangeKey, Scattered> =
+    crate::source::KeptByBake::new(RANGE_PLACED_KEPT);
+
 /// Every placement over the whole range `tile` is cut from: what
-/// [`tile_placements`] keeps a tile's share of.
-fn range_placements(
+/// [`tile_placements`] keeps a tile's share of. Placed once a bake
+/// (#2143): the same bake (by `Arc`) under the same [`RangeKey`] hands
+/// back what it placed, since the placing reads nothing else (its heights
+/// and splat are the bake's, its rock placed once from them too).
+pub(crate) fn range_placements(
+    spec: &TerrainSpec,
+    recipe: &crate::source::Recipe,
+    made: &crate::source::MadeTerrain,
+    tile: &crate::tile::MadeTile,
+) -> Arc<Scattered> {
+    let range = range_config(made, tile);
+    let key = RangeKey {
+        scatter: spec.scatter.clone(),
+        rock: spec.rock.clone(),
+        seed: recipe.seed,
+        size: [
+            range.width.to_bits(),
+            range.depth.to_bits(),
+            range.height_scale.to_bits(),
+        ],
+        tiles: tile.range.tiles,
+    };
+    RANGES_PLACED.get_or(&recipe.maps, key, || {
+        Arc::new(place_range(spec, recipe, made, tile))
+    })
+}
+
+/// The drawn config of the whole range tile `made` is cut from: the
+/// tile's, its width and depth times the tiles a side.
+fn range_config(made: &crate::source::MadeTerrain, tile: &crate::tile::MadeTile) -> TerrainConfig {
+    let tiles = tile.range.tiles as f32;
+    let mut range = made.config.clone();
+    range.width *= tiles;
+    range.depth *= tiles;
+    range
+}
+
+/// [`range_placements`]' placing, kept nowhere: the range's rules over its
+/// bake at its size, with its rock.
+pub(crate) fn place_range(
     spec: &TerrainSpec,
     recipe: &crate::source::Recipe,
     made: &crate::source::MadeTerrain,
     tile: &crate::tile::MadeTile,
 ) -> Scattered {
+    flint_core::scope!("terrain::scatter::range");
     let maps = &recipe.maps;
     let tiles = tile.range.tiles;
     let heights = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
-    let mut range = made.config.clone();
-    range.width *= tiles as f32;
-    range.depth *= tiles as f32;
     let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
     place_up_to(
         spec,
         &Tested::bake(maps),
         &heights,
-        &range,
+        &range_config(made, tile),
         recipe.seed,
         limit,
         None,
@@ -620,28 +679,34 @@ fn range_placements(
     )
 }
 
-/// `all`'s placements that stand on `tile`, kept.
-fn keep_tiles(
-    all: &mut Scattered,
+/// Forget every range placed (#2143): the next tile of each places its
+/// range again. For a bench timing the placing, and tests.
+pub fn forget_range_placements() {
+    RANGES_PLACED.forget();
+}
+
+/// Whether a placement at `position` stands on `tile` of `made`'s range:
+/// on its `[start, end)` of x and z, the range's far edges' tiles the end
+/// too.
+fn on_tile(
     made: &crate::source::MadeTerrain,
     tile: &crate::tile::MadeTile,
-) {
+) -> impl Fn(&Placement) -> bool {
     let tiles = tile.range.tiles;
     let [c, r] = tile.range.tile;
-    let holds = |at: f32, i: u32, size: f32| {
+    let holds = move |at: f32, i: u32, size: f32| {
         let (from, to) = (i as f32 * size, (i + 1) as f32 * size);
         at >= from && (at < to || (i + 1 == tiles && at <= to))
     };
     let (w, d) = (made.config.width, made.config.depth);
-    all.placements
-        .retain(|p| holds(p.position[0], c, w) && holds(p.position[2], r, d));
+    move |p: &Placement| holds(p.position[0], c, w) && holds(p.position[2], r, d)
 }
 
 /// What a range's rules place over the whole range a tile `made` is cut
-/// from (#1893), with no world: placed once, it is every tile's
-/// [`placed`] by [`share_of`], where `placed` places the range again for
-/// each tile. `None` for a terrain that isn't a tile, has no recipe, or
-/// whose recipe has no rule.
+/// from (#1893), with no world: every tile's [`placed`] by [`share_of`].
+/// Placed once a bake, as `placed` places a tile's (#2143), so the bind's
+/// out tiles and the streamer's take the one placing. `None` for a
+/// terrain that isn't a tile, has no recipe, or whose recipe has no rule.
 pub fn range_placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
     let recipe = made.recipe.as_ref()?;
     let spec = &recipe.source.spec;
@@ -649,18 +714,23 @@ pub fn range_placed(made: &crate::source::MadeTerrain) -> Option<Scattered> {
     if spec.scatter.is_empty() {
         return None;
     }
-    flint_core::scope!("terrain::scatter::range");
-    Some(range_placements(spec, recipe, made, tile))
+    Some(Scattered::clone(&range_placements(
+        spec, recipe, made, tile,
+    )))
 }
 
 /// The share of `all` (a [`range_placed`]) that tile `made` holds: its
-/// [`placed`], to the placement.
+/// [`placed`], to the placement. All of it for a terrain that isn't a
+/// tile.
 pub fn share_of(all: &Scattered, made: &crate::source::MadeTerrain) -> Scattered {
-    let mut share = all.clone();
-    if let Some(tile) = &made.tile {
-        keep_tiles(&mut share, made, tile);
+    let Some(tile) = &made.tile else {
+        return all.clone();
+    };
+    let on = on_tile(made, tile);
+    Scattered {
+        placements: all.placements.iter().filter(|p| on(p)).cloned().collect(),
+        capped: all.capped.clone(),
     }
-    share
 }
 
 /// Every placement `spec`'s scatter rules make over `tested` (the maps
