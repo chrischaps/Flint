@@ -127,7 +127,7 @@ check "b then a merge with no conflict" "merge b 2026-12-02 && merge a 2026-12-0
 git checkout -q -b nf main
 at 2026-12-09 merge -q --no-ff a -m "merge commit a"
 check "a merge commit dates the entry by the merge, not the branch's commit" \
-    "bash scripts/changelog.sh since 2026-12-09 2>/dev/null | grep -q '^## 2026-12-09'"
+    "grep -q '^## 2026-12-09' <<< \"\$(bash scripts/changelog.sh since 2026-12-09 2>/dev/null)\""
 git checkout -q main
 check "a, an assembly, then b (branched before it) merge with no conflict" \
     "merge a 2026-12-02 && bash scripts/changelog.sh assemble >/dev/null && git add -A && at 2026-12-02 commit -qm assemble && merge b 2026-12-05"
@@ -135,12 +135,12 @@ git reset -q --hard ab
 
 # --- since, fragments only ---
 check "since 2026-12-03 is the one entry merged after it" \
-    "[ \"\$(bash scripts/changelog.sh since 2026-12-03 2>/dev/null | grep -c '^### ')\" = 1 ] && bash scripts/changelog.sh since 2026-12-03 2>/dev/null | grep -q '^### Change 902'"
+    "[ \"\$(bash scripts/changelog.sh since 2026-12-03 2>/dev/null | grep -c '^### ')\" = 1 ] && grep -q '^### Change 902' <<< \"\$(bash scripts/changelog.sh since 2026-12-03 2>/dev/null)\""
 check "since 2026-12-02 includes that day's merge" \
     "[ \"\$(bash scripts/changelog.sh since 2026-12-02 2>/dev/null | grep -c '^### ')\" = 2 ]"
 check "since 2026-12-06 prints nothing" "[ -z \"\$(bash scripts/changelog.sh since 2026-12-06 2>/dev/null)\" ]"
 check "since is newest first" \
-    "bash scripts/changelog.sh since 2026-12-01 2>/dev/null | grep '^## ' | tr '\n' ' ' | grep -q '^## 2026-12-05 ## 2026-12-02 \$'"
+    "grep -q '^## 2026-12-05 ## 2026-12-02 \$' <<< \"\$(bash scripts/changelog.sh since 2026-12-01 2>/dev/null | grep '^## ' | tr '\n' ' ')\""
 real_days=$(awk '/^## / { on = ($2 >= "2026-11-10") } on && /^### /' changelog/2026-11.md | wc -l | tr -d ' ')
 check "since 2026-11-10 prints the old entries of the 10th on and the two new ones ($real_days + 2)" \
     "[ \"\$(bash scripts/changelog.sh since 2026-11-10 2>/dev/null | grep -c '^### ')\" = $((real_days + 2)) ]"
@@ -154,13 +154,13 @@ check "assembly removes the fragments and keeps the README" \
 check "assembly writes December's file, dated by the merges" \
     "grep -q '^## 2026-12-05' changelog/2026-12.md && grep -q '^## 2026-12-02' changelog/2026-12.md && grep -q '^# Changelog: December 2026' changelog/2026-12.md"
 check "CHANGELOG.md lists December above November" \
-    "grep -n '^- \\[' CHANGELOG.md | tr '\n' ' ' | grep -q 'December 2026.*November 2026'"
+    "grep -q 'December 2026.*November 2026' <<< \"\$(grep -n '^- \\[' CHANGELOG.md | tr '\n' ' ')\""
 check "CHANGELOG.md stays under 3 KB" "[ \$(wc -c < CHANGELOG.md) -le 3072 ]"
 check "since prints the same before and after assembly" \
     "[ \"\$(bash scripts/changelog.sh since 2026-11-01 2>/dev/null)\" = \"\$before_since\" ]"
 check "November's file is untouched by December's assembly" \
     "diff -q changelog/2026-11.md '$src/changelog/2026-11.md' >/dev/null"
-check "a second assembly does nothing" "bash scripts/changelog.sh assemble | grep -q 'no fragments'"
+check "a second assembly does nothing" "grep -q 'no fragments' <<< \"\$(bash scripts/changelog.sh assemble)\""
 
 # --- a same-month assembly keeps the day's older entries below the new ---
 git add -A
@@ -170,7 +170,7 @@ git add -A
 at 2026-12-05 commit -qm "merge 905"
 bash scripts/changelog.sh assemble >/dev/null
 check "a later entry on an assembled day goes above that day's earlier one" \
-    "awk '/^### /' changelog/2026-12.md | head -2 | tr '\n' ' ' | grep -q 'Later the same day.*Change 902'"
+    "grep -q 'Later the same day.*Change 902' <<< \"\$(awk '/^### /' changelog/2026-12.md | head -2 | tr '\n' ' ')\""
 check "and the day has one heading" "[ \"\$(grep -c '^## 2026-12-05' changelog/2026-12.md)\" = 1 ]"
 
 # --- a fragment a merge brings back after its assembly (#994) ---
@@ -207,9 +207,9 @@ check "against main after s1's assembly, the check fails s3 for carrying s1's fr
     "! bash scripts/changelog-check.sh main >/dev/null 2>&1"
 said=$(bash scripts/changelog-check.sh main 2>&1 || true)
 check "and names the fragment and its heading" \
-    "printf '%s\n' \"\$said\" | grep -qF 'changelog.d/906-t906.md: ### Stacked under two branches (#906)'"
+    "grep -qF 'changelog.d/906-t906.md: ### Stacked under two branches (#906)' <<< \"\$said\""
 check "and doesn't name s3's own fragment" \
-    "! printf '%s\n' \"\$said\" | grep -q '908-t908'"
+    "! grep -q '908-t908' <<< \"\$said\""
 git checkout -q s2
 check "s2 changes nothing a game reads, and still fails for carrying it" \
     "! bash scripts/changelog-check.sh main >/dev/null 2>&1"
@@ -224,7 +224,7 @@ git checkout -q -b s3-fixed s3
 git rm -q changelog.d/906-t906.md
 at 2026-12-06 commit -qm "drop s1's fragment"
 check "once s3 drops it, the check passes s3 on its own entry" \
-    "bash scripts/changelog-check.sh main 2>/dev/null | grep -q '908-t908'"
+    "grep -q '908-t908' <<< \"\$(bash scripts/changelog-check.sh main 2>/dev/null)\""
 git checkout -q s2
 git rm -q changelog.d/906-t906.md
 at 2026-12-06 commit -qm "drop s1's fragment"
@@ -232,7 +232,7 @@ at 2026-12-06 commit -qm "drop s1's fragment"
 # (no entry of its own), no longer on the returned fragment.
 said=$(bash scripts/changelog-check.sh main 2>&1 || true)
 check "and s2, dropped, is no longer failed for a returned fragment" \
-    "! printf '%s\n' \"\$said\" | grep -q 'already in changelog/' && printf '%s\n' \"\$said\" | grep -q 'adds no changelog entry'"
+    "! grep -q 'already in changelog/' <<< \"\$said\" && grep -q 'adds no changelog entry' <<< \"\$said\""
 git reset -q --hard HEAD~1
 git checkout -q main
 git branch -q -D s2-crlf s3-fixed
@@ -256,12 +256,12 @@ at 2026-12-09 commit -qm assemble
 
 # --- packages (#1564) ---
 check "new --package living writes a fragment naming living, after its title" \
-    "bash scripts/changelog.sh new 1 demo --package living >/dev/null && sed -n 2p changelog.d/1-demo.md | grep -qxF '**Package.** living'"
+    "bash scripts/changelog.sh new 1 demo --package living >/dev/null && [ \"\$(sed -n 2p changelog.d/1-demo.md)\" = '**Package.** living' ]"
 said=$(bash scripts/changelog.sh new 2 demo --package nope 2>&1 && echo "exit=0" || echo "exit=$?")
 check "new --package nope is refused (exit 2), naming the packages there are" \
-    "printf '%s\n' \"\$said\" | grep -qF \"no package 'nope'; the packages are: engine, living, music\" && printf '%s\n' \"\$said\" | grep -qx 'exit=2' && [ ! -e changelog.d/2-demo.md ]"
+    "grep -qF \"no package 'nope'; the packages are: engine, living, music\" <<< \"\$said\" && grep -qx 'exit=2' <<< \"\$said\" && [ ! -e changelog.d/2-demo.md ]"
 check "new with no --package files the entry under engine" \
-    "bash scripts/changelog.sh new 3 demo >/dev/null && sed -n 2p changelog.d/3-demo.md | grep -qxF '**Package.** engine'"
+    "bash scripts/changelog.sh new 3 demo >/dev/null && [ \"\$(sed -n 2p changelog.d/3-demo.md)\" = '**Package.** engine' ]"
 check "check passes the two" "bash scripts/changelog.sh check >/dev/null 2>&1"
 rm changelog.d/1-demo.md changelog.d/3-demo.md
 entry 913 "Misnamed" nope
@@ -270,7 +270,7 @@ printf '### Late (#914)\n**What changed.** Late.\n**Package.** living\n' > chang
 rm changelog.d/913-t913.md
 said=$(bash scripts/changelog.sh check 2>&1 && echo "exit=0" || echo "exit=$?")
 check "and one that isn't right after the title" \
-    "printf '%s\n' \"\$said\" | grep -qF '914-t914.md:3: put the' && printf '%s\n' \"\$said\" | grep -qx 'exit=1'"
+    "grep -qF '914-t914.md:3: put the' <<< \"\$said\" && grep -qx 'exit=1' <<< \"\$said\""
 rm changelog.d/914-t914.md
 
 git checkout -q -b pk main
@@ -280,19 +280,19 @@ git add -A
 at 2026-12-10 commit -qm "a living change filed under engine"
 said=$(bash scripts/changelog-check.sh main 2>&1 || true)
 check "the check notes a fragment filed under engine on a branch that changes only packages/living/" \
-    "printf '%s\n' \"\$said\" | grep -qF 'changelog.d/918-t918.md is filed under engine, but this branch changes only packages/living/'"
+    "grep -qF 'changelog.d/918-t918.md is filed under engine, but this branch changes only packages/living/' <<< \"\$said\""
 entry 918 "Living's own" living
 git add -A
 at 2026-12-10 commit -qm "filed under living"
 said=$(bash scripts/changelog-check.sh main 2>&1 || true)
-check "and doesn't once it is filed under living" "! printf '%s\n' \"\$said\" | grep -q 'note:'"
+check "and doesn't once it is filed under living" "! grep -q 'note:' <<< \"\$said\""
 echo 'y = 2' >> schemas/a.toml
 entry 918 "Living's own"
 git add -A
 at 2026-12-10 commit -qm "and a kernel change"
 said=$(bash scripts/changelog-check.sh main 2>&1 || true)
 check "nor when the branch changes the kernel too" \
-    "printf '%s\n' \"\$said\" | grep -q 'entry present' && ! printf '%s\n' \"\$said\" | grep -q 'note:'"
+    "grep -q 'entry present' <<< \"\$said\" && ! grep -q 'note:' <<< \"\$said\""
 git checkout -q main
 git branch -q -D pk
 
@@ -306,12 +306,12 @@ before_since=$(bash scripts/changelog.sh since 2026-12-10 2>/dev/null)
 check "since --package living prints living's entry alone, under its heading" \
     "[ \"\$(bash scripts/changelog.sh since 2026-12-10 --package living 2>/dev/null | grep -E '^##')\" = \"\$(printf '## 2026-12-10 \\302\\267 living\n### Living 910 (#910)')\" ]"
 check "since --package engine,music prints the kernel's two and music's" \
-    "[ \"\$(bash scripts/changelog.sh since 2026-12-10 --package engine,music 2>/dev/null | grep -c '^### ')\" = 3 ] && ! bash scripts/changelog.sh since 2026-12-10 --package engine --package music 2>/dev/null | grep -q Living"
+    "[ \"\$(bash scripts/changelog.sh since 2026-12-10 --package engine,music 2>/dev/null | grep -c '^### ')\" = 3 ] && ! grep -q Living <<< \"\$(bash scripts/changelog.sh since 2026-12-10 --package engine --package music 2>/dev/null)\""
 check "since --package nope is refused" "! bash scripts/changelog.sh since 2026-12-10 --package nope >/dev/null 2>&1"
 count=$(bash scripts/changelog.sh count)
 said=$(bash scripts/changelog.sh assemble)
 check "assembly says it assembled each of the four, none 'already in changelog/'" \
-    "[ \"\$(printf '%s\n' \"\$said\" | grep -c '^changelog: assembled changelog.d/91[0-5]-')\" = 4 ] && ! printf '%s\n' \"\$said\" | grep -q 'already in'"
+    "[ \"\$(printf '%s\n' \"\$said\" | grep -c '^changelog: assembled changelog.d/91[0-5]-')\" = 4 ] && ! grep -q 'already in' <<< \"\$said\""
 day=$(awk '/^## 2026-12-10/ { on = 1 } /^## 2026-12-0/ { on = 0 } on && /^##/' changelog/2026-12.md)
 check "assembly files each entry under its package: the kernel's unnamed and first, then by name" \
     "[ \"\$day\" = \"\$(printf '## 2026-12-10\n### Kernel 912 (#912)\n### Kernel 915 (#915)\n## 2026-12-10 \\302\\267 living\n### Living 910 (#910)\n## 2026-12-10 \\302\\267 music\n### Music 911 (#911)')\" ]"
@@ -335,7 +335,7 @@ git add -A
 at 2026-12-10 commit -qm "merge 916, the same day"
 bash scripts/changelog.sh assemble >/dev/null
 check "a later entry of a package on an assembled day joins its heading, above the earlier" \
-    "[ \"\$(grep -c '^## 2026-12-10 ' changelog/2026-12.md)\" = 2 ] && awk '/^## 2026-12-10 [^ ]+ living/ { on = 1; next } /^## / { on = 0 } on && /^### /' changelog/2026-12.md | tr '\n' ' ' | grep -q '^### Living 916.*### Living 910'"
+    "[ \"\$(grep -c '^## 2026-12-10 ' changelog/2026-12.md)\" = 2 ] && grep -q '^### Living 916.*### Living 910' <<< \"\$(awk '/^## 2026-12-10 [^ ]+ living/ { on = 1; next } /^## / { on = 0 } on && /^### /' changelog/2026-12.md | tr '\n' ' ')\""
 nov_before=$(sed 's/\r$//' changelog/2026-11.md)
 git add -A
 at 2026-12-10 commit -qm assemble
@@ -359,13 +359,13 @@ check "with no flint.toml around, since prints every package's entries" \
 printf '[project]\nid = "g"\n' > "$work/flint.toml"
 said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
 check "a game's flint.toml with no [packages] carries every package, and says so" \
-    "[ \"\$(since_heads)\" = \"\$all_heads\" ] && printf '%s\n' \"\$said\" | grep -qF 'no [packages] table, so it carries every package'"
+    "[ \"\$(since_heads)\" = \"\$all_heads\" ] && grep -qF 'no [packages] table, so it carries every package' <<< \"\$said\""
 printf '[project]\nid = "g"\n\n[packages] # none listed\n' > "$work/flint.toml"
 said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
 check "an empty [packages] beside the engine: the kernel's entries alone, read with no flag" \
     "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
 check "and it names the file and what it leaves out" \
-    "printf '%s\n' \"\$said\" | grep -qF \"reading $work/flint.toml: it carries 1 of the 3 packages, all but living, music\" && printf '%s\n' \"\$said\" | grep -qF 'entries dated 2026-12-10 or later in the packages it carries'"
+    "grep -qF \"reading $work/flint.toml: it carries 1 of the 3 packages, all but living, music\" <<< \"\$said\" && grep -qF 'entries dated 2026-12-10 or later in the packages it carries' <<< \"\$said\""
 printf '[packages]\r\nmusic = "*"\r\n' > "$work/flint.toml"
 check "music listed (CRLF): the kernel's and music's" \
     "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ### Music 911 ' ]"
@@ -394,7 +394,7 @@ check "a game's own package brings what it requires: living, and music with it" 
 printf '[packages]\nnope = "*"\n' > "$work/flint.toml"
 said=$(bash scripts/changelog.sh since 2026-12-10 2>&1 >/dev/null)
 check "a name no package has is said, and the rest read" \
-    "printf '%s\n' \"\$said\" | grep -qF 'lists nope, which is no package here' && [ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
+    "grep -qF 'lists nope, which is no package here' <<< \"\$said\" && [ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
 mkdir -p crates/flint-core && touch crates/flint-core/Cargo.toml && cp "$work/other/flint.toml" flint.toml
 check "run inside an engine checkout, its own flint.toml is passed over for the game's beside it" \
     "[ \"\$(since_heads)\" = '### Kernel 912 ### Kernel 915 ' ]"
