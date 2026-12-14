@@ -183,7 +183,7 @@ for bin in flint-player flint-cli; do
         for p in "${applicable[@]}"; do
             in_list "$p" $on && continue
             for c in ${CRATES[$p]}; do
-                printf '%s\n' "$tree" | grep -qx "$c" || continue
+                grep -qx -- "$c" <<< "$tree" || continue
                 if [ -n "${EXCEPTIONS[$bin $c]:-}" ]; then
                     EXCUSED_SEEN[$bin $c]=1
                     continue
@@ -236,11 +236,11 @@ api_tree=$(cargo tree -q -p flint-package -e normal,build,dev --prefix none | cu
 api_bad=()
 for p in "${PACKAGES[@]}"; do
     for c in ${CRATES[$p]}; do
-        printf '%s\n' "$api_tree" | grep -qx "$c" && api_bad+=("$c ($p)")
+        grep -qx -- "$c" <<< "$api_tree" && api_bad+=("$c ($p)")
     done
 done
 for c in flint-player flint-cli; do
-    printf '%s\n' "$api_tree" | grep -qx "$c" && api_bad+=("$c")
+    grep -qx -- "$c" <<< "$api_tree" && api_bad+=("$c")
 done
 if [ ${#api_bad[@]} -gt 0 ]; then
     echo "FAIL flint-package links ${api_bad[*]}; who pulls each: cargo tree -p flint-package -e normal,build,dev -i <crate>" >&2

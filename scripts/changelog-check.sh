@@ -107,8 +107,9 @@ if [ -n "$fragments" ] && [ -n "$owner" ] && [ "$(printf '%s\n' "$owner" | wc -l
     [ "$owner" != - ] && [ "$owner" != engine ]; then
     while IFS= read -r f; do
         [ -f "$f" ] || continue
-        if ! sed 's/\r$//' "$f" | grep -qE '^\*\*Package\.\*\* *`?[a-z0-9-]+`?$' ||
-            sed 's/\r$//' "$f" | grep -qE '^\*\*Package\.\*\* *`?engine`?$'; then
+        text=$(sed 's/\r$//' "$f") # a here-string below, never a pipe (#2200)
+        if ! grep -qE '^\*\*Package\.\*\* *`?[a-z0-9-]+`?$' <<< "$text" ||
+            grep -qE '^\*\*Package\.\*\* *`?engine`?$' <<< "$text"; then
             echo "changelog: note: $f is filed under engine, but this branch changes only packages/$owner/;"
             echo "  if it is $owner's entry, its line after the title is: **Package.** $owner"
         fi
