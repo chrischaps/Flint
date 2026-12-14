@@ -646,6 +646,63 @@ impl Commands {
 }
 
 #[cfg(test)]
+mod about_tests {
+    use super::*;
+
+    /// Every engine command the stock tree shares with the bare one, at
+    /// its words, with its description short and long.
+    fn abouts(cmd: &clap::Command, words: &str, out: &mut Vec<(String, String, String)>) {
+        let text = |s: Option<&clap::builder::StyledStr>| s.map(|s| s.to_string());
+        out.push((
+            words.to_string(),
+            text(cmd.get_about()).unwrap_or_default(),
+            text(cmd.get_long_about()).unwrap_or_default(),
+        ));
+        for sub in cmd.get_subcommands() {
+            abouts(sub, &format!("{words} {}", sub.get_name()), out);
+        }
+    }
+
+    /// A package's flags never rename the command they join (#2140): with
+    /// every stock package's groups in (living's and audio's on `play`, the
+    /// ai package's on `gen` and `render`), each engine command describes
+    /// itself as it does with none, and `flint play --help` opens with
+    /// play's own line, not living's `CompareArgs` doc comment.
+    #[test]
+    fn the_packages_flags_leave_every_commands_description_alone() {
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                let mut bare = Vec::new();
+                abouts(&Cli::command(), "flint", &mut bare);
+                let mut stock = Vec::new();
+                abouts(&stock_command(), "flint", &mut stock);
+                let mut shared = 0;
+                for (words, about, long_about) in &bare {
+                    let Some((_, a, l)) = stock.iter().find(|(w, _, _)| w == words) else {
+                        continue;
+                    };
+                    assert_eq!((a, l), (about, long_about), "`{words}`'s description");
+                    shared += 1;
+                }
+                assert!(shared > 30, "the walk saw only {shared} commands");
+
+                let help = stock_command()
+                    .try_get_matches_from(["flint", "play", "--help"])
+                    .unwrap_err()
+                    .render()
+                    .to_string();
+                let play = bare.iter().find(|(w, _, _)| w == "flint play").unwrap();
+                let first = help.lines().next().unwrap_or_default();
+                assert!(!play.1.is_empty() && play.1.starts_with(first), "{help}");
+            })
+            .unwrap()
+            .join()
+            .unwrap_or_else(|e| std::panic::resume_unwind(e));
+    }
+}
+
+#[cfg(test)]
 mod stack_tests {
     use super::*;
 

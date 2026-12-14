@@ -63,6 +63,8 @@ mod tests {
     use crate::Registry;
     use clap::{CommandFactory, FromArgMatches};
 
+    /// A pendulum's flags. Documented, as a package's group is: clap would
+    /// make this the command's description (#2140).
     #[derive(clap::Args, Clone, Debug, Default, PartialEq)]
     struct Swing {
         /// How far the bob swings
@@ -131,5 +133,26 @@ mod tests {
         let bare = Registry::default();
         let refused = parse(&bare, &["player", "--reach", "1"]).unwrap_err();
         assert_eq!(refused.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
+    /// A package's group brings flags, never the command's words: the
+    /// player's description, short and long, is its own with the group in,
+    /// and a command with none gets none from the group's doc comment
+    /// (#2140: `flint play --help` opened with living's).
+    #[test]
+    fn a_packages_flags_leave_the_commands_description_alone() {
+        let registry = Registry::of(&[&Toy]);
+        let described = clap::Command::new("player")
+            .about("Play a scene")
+            .long_about("Play a scene in a window, with physics and sound");
+        let joined = registry.augment_player_args(described);
+        assert!(joined.get_arguments().any(|a| a.get_id() == "reach"));
+        assert_eq!(joined.get_about().unwrap().to_string(), "Play a scene");
+        assert_eq!(
+            joined.get_long_about().unwrap().to_string(),
+            "Play a scene in a window, with physics and sound"
+        );
+        let plain = registry.augment_player_args(Kernel::command());
+        assert!(plain.get_about().is_none() && plain.get_long_about().is_none());
     }
 }
