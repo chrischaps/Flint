@@ -199,6 +199,10 @@ struct Game {
 struct GamePackages<'a> {
     listed: Vec<&'a flint_core::package::Package>,
     left_out: Vec<&'a flint_core::package::Package>,
+    /// Each game package crate a source build wrote out (#2199), by crate
+    /// name, and the packages taken from a source that made it.
+    written: BTreeMap<String, PathBuf>,
+    sourced: Vec<String>,
 }
 
 /// What `flint build` does, worked out before anything runs.
@@ -651,7 +655,13 @@ fn plan_with(
     } else {
         let listed = |name: &str| included.iter().any(|i| i.name == name);
         Some(launch::plan(
-            project, &engine, &own, &player, &cli, &listed,
+            project,
+            &engine,
+            &own,
+            &player,
+            &cli,
+            &listed,
+            &sources.crates,
         )?)
     };
 
@@ -759,6 +769,14 @@ fn plan_with(
         p.tier == Tier::Game && (p.player.is_some() || p.cli.is_some())
     };
     let game_packages = GamePackages {
+        written: sources.crates.clone(),
+        sourced: sources
+            .fetched
+            .packages
+            .iter()
+            .filter(|r| r.source != flint_core::package::lock::ENGINE && !r.for_cargo_only())
+            .map(|r| r.name.clone())
+            .collect(),
         listed: own.clone(),
         left_out: packages
             .packages
@@ -1149,6 +1167,34 @@ fn own_packages(
                     p.name
                 );
             };
+            // A crate a source build wrote out, pointed at a replaced
+            // package's copy (#2199): the launcher builds the copy, and a
+            // line naming the original would link the replaced one beside it
+            if let Some(copy) = game_packages.written.get(krate) {
+                let at = d["path"].as_str().map(|p| sources::plain(Path::new(p)));
+                if at.as_ref() != Some(&sources::plain(copy)) {
+                    let from = normal(manifest.parent().unwrap_or(Path::new("")));
+                    let copy = sources::plain(copy);
+                    let rel = copy.strip_prefix(&from).unwrap_or(&copy);
+                    bail!(
+                        "{shown}: its dependency `{}` is {}, the crate of the game's own `{}` \
+                         package, which depends on {} from a source. This build writes that \
+                         crate out to {}, pointed at the source's copy, and a binary on the \
+                         original would link the carried {} beside it. Write `{krate} = {{ path \
+                         = \"{}\" }}` under [dependencies], or list the engine's {}",
+                        named(d),
+                        at.as_deref()
+                            .map(project::shown)
+                            .unwrap_or_else(|| "not a path".into()),
+                        p.name,
+                        game_packages.sourced.join(", "),
+                        project::shown(&copy),
+                        game_packages.sourced.join(", "),
+                        rel.to_string_lossy().replace('\\', "/"),
+                        game_packages.sourced.join(", "),
+                    );
+                }
+            }
             let declares = cargo_toml(&p.dir().join("crates").join(krate))
                 .map(|toml| has_feature(&toml, part))
                 .unwrap_or(false);
@@ -1799,6 +1845,7 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
                     "name": c.name,
                     "package": c.package,
                     "features": c.features,
+                    "path": project::shown(&c.path),
                 })).collect::<Vec<_>>(),
                 "packages": plan.launcher,
             }),
@@ -2738,13 +2785,25 @@ mod tests {
             "{text}"
         );
         let doc = answer(&every, &Outcome::DryRun).json;
+        let first = &doc["launcher"]["crates"][0];
         assert_eq!(
-            doc["launcher"]["crates"][0],
+            json!({
+                "name": first["name"],
+                "package": first["package"],
+                "features": first["features"],
+            }),
             json!({
                 "name": "flint-toy",
                 "package": "toy",
                 "features": ["player", "cli", "device", "debug-hud", "living"],
             })
+        );
+        // The folder its line names: the package's own (#2199)
+        assert!(
+            first["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("packages/toy/crates/flint-toy")),
+            "{first}"
         );
 
         // Without the devices, and listing only the toy (a standard package
@@ -2801,5 +2860,69 @@ mod tests {
             said.contains("[with.living] names `flint-living/living`"),
             "{said}"
         );
+    }
+
+    /// A game's own binary on the original crate of a game package a source
+    /// build wrote out (#2199) is refused before cargo, naming its line and
+    /// the copy; on the copy, it passes.
+    #[test]
+    fn a_games_binary_on_a_written_out_crate_is_refused_naming_the_copy() {
+        let root = Path::new(if cfg!(windows) { "C:/game" } else { "/game" });
+        let toy = flint_core::package::parse(
+            "[package]\nname = \"toy\"\nversion = \"0.1.0\"\ntier = \"game\"\nsummary = \"A toy\"\n\
+             engine = \"*\"\n\n[rust]\nplayer = \"flint-toy\"\n\n[provides]\n\
+             crates = [\"flint-toy\"]\n",
+            &root.join("packages/toy/package.toml"),
+        )
+        .unwrap();
+        let copy = root.join(".flint/packages/toy-0.1.0/crates/flint-toy");
+        let game_packages = GamePackages {
+            listed: vec![&toy],
+            written: BTreeMap::from([("flint-toy".to_string(), copy.clone())]),
+            sourced: vec!["physics".into()],
+            ..GamePackages::default()
+        };
+        let binary = |path: &Path| {
+            json!({
+                "name": "game",
+                "dependencies": [{
+                    "name": "flint-toy",
+                    "kind": null,
+                    "rename": null,
+                    "path": path.to_string_lossy(),
+                }],
+            })
+        };
+        let manifest = root.join("Cargo.toml");
+        let original = root.join("packages/toy/crates/flint-toy");
+        let err = own_packages(
+            &binary(&original),
+            &manifest,
+            &[PLAYER],
+            &game_packages,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        let said = format!("{err:#}");
+        assert!(
+            said.contains("its dependency `flint-toy`")
+                && said.contains("packages/toy/crates/flint-toy")
+                && said.contains(".flint/packages/toy-0.1.0/crates/flint-toy")
+                && said.contains("physics"),
+            "{said}"
+        );
+        assert!(
+            said.contains("path = \".flint/packages/toy-0.1.0/crates/flint-toy\""),
+            "{said}"
+        );
+        let built = own_packages(
+            &binary(&copy),
+            &manifest,
+            &[PLAYER],
+            &game_packages,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert_eq!(built, ["toy"]);
     }
 }
