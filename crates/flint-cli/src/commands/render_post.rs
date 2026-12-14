@@ -57,14 +57,14 @@ impl Set {
 
     /// A style key as the `--style` word that would also turn the style on:
     /// what [`StyleSpec`] checks and parses it with.
-    fn style_word(&self) -> Option<String> {
+    pub(crate) fn style_word(&self) -> Option<String> {
         match &self.key {
             SetKey::Style { style, key } => Some(format!("{style}:{key}={}", self.value)),
             SetKey::Post(_) | SetKey::Entity(_) => None,
         }
     }
 
-    fn at(&self) -> String {
+    pub(crate) fn at(&self) -> String {
         format!("--set {}={}", self.name(), self.value)
     }
 

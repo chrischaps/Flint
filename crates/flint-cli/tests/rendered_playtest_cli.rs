@@ -276,3 +276,20 @@ fn without_render_the_frame_checks_say_why_and_shots_fail() {
         "{d:#}"
     );
 }
+
+/// #2315: `--set post.<key>=v` is laid over the post a rendered run draws,
+/// as `flint render --set` lays it: the red box is grey with the colour
+/// taken out. The script's own `set_post_style` still turns invert on.
+#[test]
+fn a_post_set_is_drawn_in_a_rendered_playtest() {
+    let dir = project("post-set", INPUT);
+    let Some((out, d)) = rendered(&dir, &["--set", "post.desaturate=1"]) else {
+        return;
+    };
+    assert!(out.status.success(), "{d:#}");
+    let [r, g, b] = rgb(&dir.join("shots/lap1.png"), 160, 90);
+    assert!(
+        r.abs_diff(g) < 12 && g.abs_diff(b) < 12,
+        "grey, not red, at t=0.5: {r},{g},{b}"
+    );
+}

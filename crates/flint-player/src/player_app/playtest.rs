@@ -24,6 +24,11 @@
 //! `strict` any warning while the scene loaded. The [`PlaytestReport`] is
 //! the same bytes for the same run: everything in it is on game time, and
 //! the wall clock only with `timings`.
+//!
+//! A run can be staged (#2315), as `flint render --set` stages a picture:
+//! `stage` writes into the first scene's world after it loads and settles,
+//! before anything binds it or a script's `on_init` runs, and `post_sets`
+//! are laid over every post config the run makes.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +41,27 @@ use serde_json::Value;
 use super::input_checks::CheckOutcome;
 use super::playtest_warnings::{self as warnings, Phase, Warning};
 use super::scene_entry::SceneEntry;
-use super::PlayerApp;
+use super::{PlayerApp, PostSet};
+
+/// What a run writes into the first scene's world before it starts
+/// (#2315): `flint playtest --set <entity>.<component>.<field>=v`, which the
+/// CLI checks against the world and the component's schema as `flint render
+/// --set` does. An error is the run's start failure.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+pub struct StageWorld(
+    pub  std::sync::Arc<
+        dyn Fn(&mut flint_ecs::FlintWorld, &flint_schema::SchemaRegistry) -> anyhow::Result<()>
+            + Send
+            + Sync,
+    >,
+);
+
+impl std::fmt::Debug for StageWorld {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StageWorld(..)")
+    }
+}
 
 /// The step when none is given: the player's fixed physics step.
 pub const DEFAULT_STEP: f64 = 1.0 / 60.0;
@@ -149,6 +174,14 @@ pub struct PlaytestOptions {
     /// `on_persist_migrate`, a file that doesn't parse), and the file is
     /// never written.
     pub save_from: Option<PathBuf>,
+    /// Written into the first scene's world before it starts (#2315):
+    /// after its load and the packages' settle, before the scene enters,
+    /// so its subsystems are built from it and `on_init` reads it. A
+    /// transition's scene is as its file says.
+    pub stage: Option<StageWorld>,
+    /// Post and style keys laid over every post config the run makes
+    /// (#2315), as [`LaunchOptions::post_sets`](super::LaunchOptions::post_sets).
+    pub post_sets: Vec<PostSet>,
 }
 
 impl PlaytestOptions {
@@ -173,6 +206,8 @@ impl PlaytestOptions {
             screenshot_at: 0.0,
             screenshot_every: None,
             save_from: None,
+            stage: None,
+            post_sets: Vec::new(),
         }
     }
 }
@@ -535,10 +570,15 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
             })
         })
         .transpose()?;
-    let (world, mut scene_file) = flint_scene::load_scene(&scene, &registry)
+    let (mut world, mut scene_file) = flint_scene::load_scene(&scene, &registry)
         .with_context(|| flint_scene::load_failed(&scene))?;
     crate::settle_scene(&mut scene_file, scene_path)
         .with_context(|| flint_scene::load_failed(scene_path))?;
+    // Staged (#2315) where `flint render --set` lays its fields: loaded and
+    // settled, nothing bound, no script started
+    if let Some(stage) = &options.stage {
+        (stage.0)(&mut world, &registry)?;
+    }
 
     let scene_at = scene_path.to_path_buf();
     let mut app = PlayerApp::with_audio(
@@ -573,7 +613,16 @@ fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     launch.scene_file_writable = false;
     // The scene's own `look` of a left-out package names it (#2017)
     crate::packages::leave_out_looks(&scene_at, &schema_dirs);
+    app.launch.post_sets = options.post_sets.clone();
     app.apply_scene_settings(&scene_file);
+    // A style key read against the scene's user styles, now registered,
+    // as `flint render --set` reads one: a typo fails the start
+    for set in &options.post_sets {
+        if let PostSet::Style(word) = set {
+            flint_render::stylize::StyleSpec::parse(word, &app.core.styles)
+                .map_err(|e| anyhow::anyhow!("--set {}: {e}", word.replacen(':', ".", 1)))?;
+        }
+    }
     app.capture.input_script = input_script;
     app.launch.test_scripts = options.test_scripts.clone();
     // The run's, as the player's: a subsystem from the first scene on

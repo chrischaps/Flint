@@ -74,7 +74,7 @@ pub use player_app::inspect::InspectListener;
 pub use player_app::perf::{Phase, STAGE_PHASES};
 pub use player_app::playtest::{
     run as playtest, Ended as PlaytestEnded, Failure as PlaytestFailure, PlaytestOptions,
-    PlaytestReport, SaveReport as PlaytestSave, DEFAULT_STEP as PLAYTEST_STEP,
+    PlaytestReport, SaveReport as PlaytestSave, StageWorld, DEFAULT_STEP as PLAYTEST_STEP,
 };
 pub use player_app::playtest_warnings::warning_layer as playtest_warning_layer;
 pub use player_app::render_scale::{RenderScaleSetting, WEB_DPR_CAP};
@@ -98,7 +98,7 @@ pub use player_app::web_startup::WEB_CANVAS_ID;
 pub use player_app::world_dump::WorldDump;
 pub use player_app::ProcGenMode;
 pub use player_app::StatsView;
-pub use player_app::{CaptureConfig, GameCore, LaunchOptions, PlayerApp, SceneSettings};
+pub use player_app::{CaptureConfig, GameCore, LaunchOptions, PlayerApp, PostSet, SceneSettings};
 pub use player_args::{launch, launch_bundle, PlayerArgs, PlayerCli, Prepared};
 pub use points_args::PointsArgs;
 pub use present_args::PresentArgs;
