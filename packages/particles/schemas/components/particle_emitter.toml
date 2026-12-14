@@ -28,7 +28,7 @@ on_death = { type = "table", description = "Spawn into a sibling emitter when a 
 on_birth = { type = "table", description = "Spawn into a sibling emitter when a particle is born: { emitter, count, inherit_velocity }" }
 on_life = { type = "table", description = "Spawn into a sibling emitter while a particle lives, a trail: { emitter, rate (per second), per_meter (per metre travelled), inherit_velocity }" }
 trail = { type = "table", description = "Reserved for ribbon trails ({ length, width }); read and ignored with a warning" }
-lighting = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "How much scene lighting tints the particles (0 = unlit)" }
+lighting = { type = "f32", default = 0.0, min = 0.0, max = 1.0, description = "How much the scene's light at each particle's centre tints it: 0 = unlit (its colour), 1 = its colour times the light arriving there (ambient, every light with its falloff and cone, the shadows), so it shows where a lamp or the sun finds it and is dark elsewhere" }
 fog = { type = "bool", default = false, description = "Particles take the scene's fog" }
 emission_rate = { type = "f32", default = 10.0, min = 0.0, max = 10000.0, description = "Particles emitted per second (0 = burst-only)" }
 burst_count = { type = "i32", default = 0, min = 0, max = 10000, description = "Particles per burst" }

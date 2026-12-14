@@ -486,6 +486,7 @@ mod tests {
             ("fn direct_light(", "direct_light.wgsl"),
             ("fn point_light_at(", "local_lights.wgsl"),
             ("fn spot_light_at(", "local_lights.wgsl"),
+            ("fn light_at(", "light_at.wgsl"),
             ("fn attenuation(", "brdf.wgsl"),
             ("fn aces_filmic(", "tonemap.wgsl"),
         ] {
