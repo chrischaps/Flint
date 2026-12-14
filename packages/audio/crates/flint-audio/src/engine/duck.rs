@@ -12,6 +12,7 @@
 //! volume the game asked for.
 
 use super::bus_level::{fade_secs, MIN_TWEEN};
+use super::jump::Knob;
 use super::{AudioEngine, Bus};
 use crate::bus::clamp_lowpass;
 use flint_core::Result;
@@ -39,7 +40,7 @@ impl AudioEngine {
             return;
         }
         *slot = hz;
-        self.mixer.set_bus_lowpass(bus, hz as f32, fade_secs(secs));
+        self.send_level(Knob::BusLowpass(bus), hz as f32, fade_secs(secs));
     }
 
     /// [`set_bus_lowpass`](Self::set_bus_lowpass) by name (a script's
@@ -108,8 +109,10 @@ impl AudioEngine {
             }
             self.send_bus_volume(bus, tween);
         }
-        // A fade's next stretch, past a duck's turn in it (#2074)
+        // A fade's next stretch, past a duck's turn in it (#2074), and a
+        // fade that waited for a set to land (#2158)
         self.follow_bus_levels(self.now());
+        self.follow_jumps();
     }
 }
 
@@ -149,6 +152,11 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The last bus volume sent since the last look.
+    fn last(link: &Link) -> (u8, f32, f32) {
+        *volumes(link).last().expect("a bus volume")
+    }
+
     const DUCKING: &str = r#"
         [audio.buses.music]
         volume = 0.5
@@ -177,7 +185,8 @@ pub(super) mod tests {
         };
         e.play_keyed(1, "line", play).unwrap();
         e.update_ducks([]);
-        let (_, db, _) = volumes(&link)[0];
+        // After a jump to the slider's level, sent a moment ago (#2158).
+        let (_, db, _) = last(&link);
         assert!((db - (20.0 * 0.2f32.log10() - 12.0)).abs() < 1e-3, "{db}");
 
         // The slider moves while the line plays: still ducked.
@@ -187,7 +196,7 @@ pub(super) mod tests {
 
         e.stop_keyed(1, Duration::ZERO);
         e.update_ducks([]);
-        let (_, db, _) = volumes(&link)[0];
+        let (_, db, _) = last(&link);
         assert!((db - 20.0 * 0.4f32.log10()).abs() < 1e-3, "{db}");
         assert_eq!(e.user_bus_volume("music"), 0.8);
     }
@@ -210,8 +219,12 @@ pub(super) mod tests {
         // 0.5, twelve decibels down, over the attack.
         let down = 20.0 * 0.5f32.log10() - 12.0;
         let sent = volumes(&link);
-        assert_eq!(sent.len(), 1, "{sent:?}");
-        let (bus, db, tween) = sent[0];
+        // The level the mixer was opened with a frame's tween to a moment
+        // ago goes first as a jump (#2158), so the attack starts from it.
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!((sent[0].0, sent[0].2), (Bus::MUSIC.code(), 0.0));
+        assert!((sent[0].1 - 20.0 * 0.5f32.log10()).abs() < 1e-3);
+        let (bus, db, tween) = sent[1];
         assert_eq!(bus, Bus::MUSIC.code());
         assert!((db - down).abs() < 1e-3 && (tween - 0.08).abs() < 1e-6);
         e.update_ducks([]);
@@ -225,7 +238,7 @@ pub(super) mod tests {
         e.stop_keyed(1, Duration::ZERO);
         e.update_ducks([]);
         assert!(!e.is_ducked(Bus::MUSIC));
-        let (_, db, tween) = volumes(&link)[0];
+        let (_, db, tween) = last(&link);
         assert!((db - 20.0 * 0.25f32.log10()).abs() < 1e-3 && (tween - 0.6).abs() < 1e-6);
     }
 
@@ -243,7 +256,8 @@ pub(super) mod tests {
         e.cleanup_finished_oneshots();
         e.update_ducks([]);
         assert!(!e.is_ducked(Bus::MUSIC), "back once it has played out");
-        assert_eq!(volumes(&link).len(), 2);
+        // A jump to the opening level (#2158), down, and back.
+        assert_eq!(volumes(&link).len(), 3);
 
         // What the host says is sounding (an audio_source's bus) counts.
         let voice = e.bus("voice").unwrap();
@@ -317,7 +331,11 @@ pub(super) mod tests {
             // A line on voice, heard so quietly it adds nothing.
             e.play_keyed(2, "line", looping(voice, 0.0)).unwrap();
             e.update_ducks([]);
-            ear.loudness(40); // the 80 ms attack
+            // A frame on: a duck a moment after the opening level waits
+            // for kira here to take it (#2158).
+            ear.loudness(6);
+            e.update_ducks([]);
+            ear.loudness(34); // the 80 ms attack
             let ducked = ear.loudness(40);
             assert!(
                 (ducked / full - 0.2512).abs() < 0.02,
@@ -381,7 +399,11 @@ pub(super) mod tests {
                 e.bus_duck_db(Bus::MUSIC) > -1.0,
                 "{mixer}: the attack starts at 0"
             );
-            ear.loudness(40); // the 80 ms attack, mixed
+            // A frame on: a duck a moment after a set waits for kira here
+            // to take it (#2158).
+            ear.loudness(6);
+            e.update_ducks([]);
+            ear.loudness(34); // the 80 ms attack, mixed
             std::thread::sleep(Duration::from_millis(100)); // and on the clock
             assert!((e.bus_duck_db(Bus::MUSIC) + 12.0).abs() < 1e-9, "{mixer}");
             assert_eq!(e.bus_duck_db(voice), 0.0);
@@ -562,6 +584,41 @@ pub(super) mod tests {
         }
     }
 
+    /// #2158: `set_bus_volume("music", 0.0)` and then
+    /// `set_bus_volume("music", 0.3, 1.0)` on one frame is heard rising
+    /// from silence, as the engine has it (-60 to -10.46 dB over the
+    /// second: -40.2 at 0.4 s, -20.4 at 0.8 s), not falling from where the
+    /// bus was (-4.2 at 0.4 s before), on both mixers. The engine follows
+    /// once a frame; the ear renders one between.
+    #[test]
+    fn a_set_and_a_fade_on_one_frame_rise_from_the_set_on_both_mixers() {
+        for (mut e, mut ear, mixer) in both_mixers("") {
+            e.play_keyed(1, "line", looping(Bus::MUSIC, 1.0)).unwrap();
+            ear.loudness(8);
+            let full = ear.loudness(40);
+
+            e.set_bus_volume_named("music", 0.0).unwrap();
+            e.fade_bus_volume_named("music", 0.3, 1.0).unwrap();
+            let model = 20.0 * e.bus_amplitude(Bus::MUSIC, e.now()).log10();
+            assert!(model < -59.0, "{mixer}: from silence: {model}");
+            // A frame's mixing (6 quanta), then the frame's follow.
+            ear.loudness(6);
+            e.update_ducks([]);
+            let first = db_of(ear.loudness(4) / full);
+            assert!(first < -50.0, "{mixer}: just after: {first} dB");
+            // 0.38 s to 0.42 s in, and 0.78 s to 0.82 s.
+            for (quanta, want) in [(150 - 10, -40.2), (150, -20.4)] {
+                let heard = db_of(tail_loudness(&mut ear, quanta, 16) / full);
+                assert!(
+                    (heard - want).abs() < 2.0,
+                    "{mixer}: {heard} dB, not {want}"
+                );
+            }
+            let end = db_of(tail_loudness(&mut ear, 120, 16) / full);
+            assert!((end - -10.46).abs() < 0.5, "{mixer}: at the end {end}");
+        }
+    }
+
     /// A low-pass glides in pitch: from 20 kHz to 500 Hz over a second it
     /// is at 3.2 kHz (their geometric mean) half-way, where a 3 kHz tone
     /// is about 5.6 dB down; a glide in Hz would be at 10 kHz there and
@@ -613,10 +670,11 @@ pub(super) mod tests {
         let voice = e.bus("voice").unwrap();
         e.fade_bus_volume(Bus::MUSIC, 0.05, 2.0);
         let sent = volumes(&link);
-        // 0.5 (-6 dB) to 0.05 (-26 dB): one command, the whole fade.
-        assert_eq!(sent.len(), 1);
+        // 0.5 (-6 dB) to 0.05 (-26 dB): one command, the whole fade, after
+        // a jump to the level the mixer opened at a moment ago (#2158).
+        assert_eq!(sent.len(), 2);
         assert!(
-            (sent[0].1 - -26.02).abs() < 0.01 && sent[0].2 == 2.0,
+            (sent[1].1 - -26.02).abs() < 0.01 && sent[1].2 == 2.0,
             "{sent:?}"
         );
 

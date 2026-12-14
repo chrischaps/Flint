@@ -202,7 +202,11 @@ fn a_duck_that_is_down_comes_up_with_its_scene_on_both_mixers() {
         };
         e.play_keyed(2, "line", call).unwrap();
         e.update_ducks([]);
-        ear.loudness(40);
+        // A frame on: a duck a moment after the scene's level waits for
+        // kira here to take it (#2158).
+        ear.loudness(6);
+        e.update_ducks([]);
+        ear.loudness(34);
         let ducked = ear.loudness(40);
         assert!(
             (ducked / full - 0.2512).abs() < 0.02,
