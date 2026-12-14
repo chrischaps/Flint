@@ -169,11 +169,22 @@ struct Run {
     bins: Vec<Bin>,
 }
 
-/// A binary a run writes, by its target name, and where it lands.
+/// A binary a run writes, by the name a user runs it by, and where it
+/// lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Bin {
     name: String,
     path: PathBuf,
+    /// Where the game's own copy goes, named `name` (#2216): a launcher's
+    /// bins are linked under its crate's name and copied here after.
+    kept: Option<PathBuf>,
+}
+
+impl Bin {
+    /// Where the binary the game runs is.
+    fn shown(&self) -> &Path {
+        self.kept.as_deref().unwrap_or(&self.path)
+    }
 }
 
 /// A game's own binary crate at the project root (#1532).
@@ -241,6 +252,9 @@ struct Plan {
     /// Where it waits between builds (#1608): in the engine's target
     /// folder, outside the workspace, so the engine is left as it was found.
     parked: PathBuf,
+    /// Where the game's own pair is copied after a launcher's build
+    /// (#2216): a build with no launcher takes away one left there.
+    kept: PathBuf,
     /// The packages taken from a source (#2171), written out under the
     /// game's `.flint/packages/`, and a line each saying which and why.
     sources: sources::Sourced,
@@ -715,6 +729,7 @@ fn plan_with(
             .map(|name| Bin {
                 name: name.to_string(),
                 path: dir.join(exe_name(name, args.target.as_deref())),
+                kept: None,
             })
             .collect()
     };
@@ -724,16 +739,27 @@ fn plan_with(
         if let Some(why) = &split {
             bail!("a game's launcher builds the player and flint in one run, and {why}");
         }
+        // Each game's bins under its launcher's name, kept as the game's
+        // own `flint-player` and `flint` (#2216)
+        let kept = launch::kept_in(&engine_out, project);
+        let args_target = args.target.as_deref();
         let mut args = vec!["build".to_string(), "-p".into(), launch.krate.clone()];
-        for bin in [PLAYER, CLI_BIN] {
+        let mut bins = Vec::new();
+        for (linked, name) in launch::bins_of(&launch.krate) {
             args.push("--bin".into());
-            args.push(bin.into());
+            args.push(linked.clone());
+            let exe = |n: &str| exe_name(n, args_target);
+            bins.push(Bin {
+                name: name.into(),
+                path: engine_out.join(exe(&linked)),
+                kept: Some(kept.join(exe(name))),
+            });
         }
         tail(&mut args);
         runs.push(Run {
             args,
             dir: engine.clone(),
-            bins: bins_in(&engine_out, &[PLAYER, CLI_BIN]),
+            bins,
         });
     } else if split.is_some() {
         runs.push(Run {
@@ -856,6 +882,7 @@ fn plan_with(
         package_lock,
         launch_dir: launch::dir_for(project, &engine),
         parked: launch::parked_in(&engine_target, project),
+        kept: launch::kept_in(&engine_out, project),
         lock: engine_target.join(LOCK_FILE),
         sources,
         engine,
@@ -1448,7 +1475,7 @@ impl Plan {
         self.bins()
             .into_iter()
             .find(|b| b.name == bin)
-            .map(|b| b.path.clone())
+            .map(|b| b.shown().to_path_buf())
             .expect("a binary the plan writes")
     }
 
@@ -1468,6 +1495,7 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let Some(launch) = &plan.launch else {
         launch::remove_stale(&plan.launch_dir)?;
         launch::remove_stale(&plan.parked)?;
+        launch::forget_kept(&plan.kept);
         return build_runs(plan);
     };
     // Another game's launcher left in the workspace with one of this
@@ -1479,10 +1507,6 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     // launcher as it compiled it and relinks nothing when nothing changed
     launch::unpark(&plan.parked, &launch.dir)?;
     launch::write(launch)?;
-    // The binaries in the target folder may be another launcher's, which
-    // a fresh launcher wouldn't replace (#2174)
-    let bins: Vec<PathBuf> = plan.bins().iter().map(|b| b.path.clone()).collect();
-    launch::relink_unless_ours(launch, &bins)?;
     // The launcher joins the engine's lock while cargo runs; the lock goes
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
     let lock = plan.engine.join("Cargo.lock");
@@ -1500,7 +1524,13 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let parked = launch::park(&launch.dir, &plan.parked);
     let built = built?;
     parked?;
-    launch::record_linked(launch, &bins)?;
+    // The game's own pair, beside no other game's (#2216)
+    let kept: Vec<(PathBuf, PathBuf)> = plan
+        .bins()
+        .iter()
+        .filter_map(|b| Some((b.path.clone(), b.kept.clone()?)))
+        .collect();
+    launch::keep(&kept)?;
     Ok(built)
 }
 
@@ -1739,7 +1769,7 @@ fn binaries_text(plan: &Plan) -> String {
     let width = plan.bins().iter().map(|b| b.name.len()).max().unwrap_or(0);
     plan.bins()
         .iter()
-        .map(|b| format!("  {:width$}  {}\n", b.name, project::shown(&b.path)))
+        .map(|b| format!("  {:width$}  {}\n", b.name, project::shown(b.shown())))
         .collect()
 }
 
@@ -1768,7 +1798,7 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
     let binaries: serde_json::Map<String, Value> = plan
         .bins()
         .iter()
-        .map(|b| (b.name.clone(), json!(project::shown(&b.path))))
+        .map(|b| (b.name.clone(), json!(project::shown(b.shown()))))
         .collect();
     let argv = |r: &Run| {
         let mut words = vec!["cargo".to_string()];
@@ -2812,6 +2842,50 @@ mod tests {
                 ("flint-toy-pad", &["rumble"]),
             ])
         );
+    }
+
+    /// #2216: a launcher links bins named for its crate, which no other
+    /// game's launcher or stock build writes, and the build's binaries are
+    /// the game's own copies in `<profile>/flint-games/<id>/`, named
+    /// `flint-player` and `flint`. A game with no launcher keeps the stock
+    /// pair in the profile folder.
+    #[test]
+    fn a_launchers_binaries_are_the_games_own_pair_in_a_folder_of_its_own() {
+        let project = game_with_toy("toy_kept", None);
+        let p = plan(&project, engine(), "test", &args()).unwrap();
+        let krate = p.launch.as_ref().unwrap().krate.clone();
+        let id = krate.trim_start_matches("flint-launch-").to_string();
+        let manifest = &p.launch.as_ref().unwrap().files[0].1;
+        for bin in [format!("{krate}-player"), format!("{krate}-flint")] {
+            assert!(
+                manifest.contains(&format!("[[bin]]\nname = \"{bin}\"")),
+                "{manifest}"
+            );
+        }
+        let command = command_line(&p.runs[0].args);
+        assert!(
+            command.contains(&format!("--bin {krate}-player --bin {krate}-flint")),
+            "{command}"
+        );
+        let debug = target_dir(&engine()).join("debug");
+        let exe = |n: &str| exe_name(n, None);
+        assert_eq!(p.kept, debug.join("flint-games").join(&id));
+        for (name, linked) in [(PLAYER, "player"), (CLI_BIN, "flint")] {
+            let bin = p.bins().into_iter().find(|b| b.name == name).unwrap();
+            assert_eq!(bin.path, debug.join(exe(&format!("{krate}-{linked}"))));
+            assert_eq!(bin.kept.as_deref(), Some(p.kept.join(exe(name)).as_path()));
+            assert_eq!(p.binary(name), p.kept.join(exe(name)));
+        }
+        let doc = answer(&p, &Outcome::DryRun).json;
+        let shown = doc["binaries"][CLI_BIN].as_str().unwrap();
+        assert!(
+            shown.ends_with(&format!("debug/flint-games/{id}/{}", exe(CLI_BIN))),
+            "{shown}"
+        );
+        assert_eq!(doc["runs"][0]["binaries"], json!([PLAYER, CLI_BIN]));
+
+        let stock = plan(&project_with("stock_kept", None), engine(), "test", &args()).unwrap();
+        assert_eq!(stock.binary(CLI_BIN), debug.join(exe(CLI_BIN)));
     }
 
     /// A device name no launcher has as an option, or a line that isn't

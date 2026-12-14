@@ -574,8 +574,9 @@ fn a_fetched_package_builds_and_plays() {
     let again = build();
     assert!(!again.contains("Compiling flint-toy"), "{again}");
 
+    // The game's own flint, in its folder of the profile's (#2216)
     let built = target
-        .join("debug")
+        .join("debug/flint-games/toy-game")
         .join(format!("flint{}", std::env::consts::EXE_SUFFIX));
     let scene = game.join("scenes/spring.scene.toml");
     let scene = scene.to_string_lossy().into_owned();
