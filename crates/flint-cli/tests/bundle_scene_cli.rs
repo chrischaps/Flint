@@ -264,6 +264,58 @@ fn a_scene_pack_takes_a_name_and_an_out_dir_and_refuses_scene() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #2194: a script's `load_ui` names a layout, and the layout names its
+/// style file, both from the project root; the pack follows the chain to
+/// the style file, and leaves out a style file nothing names.
+#[test]
+fn a_scene_packs_the_style_file_its_ui_document_names() {
+    let dir = project("ui");
+    write(
+        &dir,
+        "scripts/gate.rhai",
+        "fn on_init() {\n    load_ui(\"ui/gate.ui.toml\");\n}\n",
+    );
+    write(
+        &dir,
+        "ui/gate.ui.toml",
+        "[ui]\nstyle = \"ui/gate.style.toml\"\n\n[elements.sign]\ntype = \"text\"\n\
+         class = \"sign\"\ntext = \"Open\"\n",
+    );
+    write(
+        &dir,
+        "ui/gate.style.toml",
+        "[styles.sign]\nfont_size = 18\n",
+    );
+    write(
+        &dir,
+        "ui/unused.style.toml",
+        "[styles.sign]\nfont_size = 9\n",
+    );
+    let said = ok(&flint(&dir, &["bundle", "levels/meadow.scene.toml"]));
+    let (_, files) = packed(&dir.join("levels/dist/meadow.flintpack"));
+    for reached in ["ui/gate.ui.toml", "ui/gate.style.toml"] {
+        assert!(
+            files.contains(reached),
+            "{reached} not packed: {said}\n{files:?}"
+        );
+    }
+    assert!(!files.contains("ui/unused.style.toml"), "{files:?}");
+
+    // A style file that is nowhere is still refused, naming where it looked
+    std::fs::remove_file(dir.join("ui/gate.style.toml")).unwrap();
+    let _ = std::fs::remove_dir_all(dir.join("levels/dist"));
+    let o = flint(&dir, &["bundle", "levels/meadow.scene.toml"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("error[missing-file]"), "{err}");
+    assert!(
+        err.contains("`[ui] style` names `ui/gate.style.toml`, which isn't there"),
+        "{err}"
+    );
+    assert!(!dir.join("levels/dist").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_scene_naming_a_missing_file_writes_nothing() {
     let dir = project("missing");
