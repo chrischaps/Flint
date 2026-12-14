@@ -8,7 +8,7 @@
 //! and a sorted draw call each, so the draw-to-GPU mapping lives in exactly
 //! one place.
 
-use super::pipeline::{sort_particle_draws, ParticleDrawCall};
+use super::pipeline::{sort_particle_draws, DrawParams, ParticleDrawCall};
 use super::ParticlesFeature;
 use crate::frame::{ParticleBlendMode, ParticleFrame};
 use std::path::PathBuf;
@@ -67,14 +67,30 @@ impl ParticlesFeature {
                 texture_bind_group,
                 blend: data.blend_mode,
                 sort_key: data.sort_key,
+                lighting: data.lighting.clamp(0.0, 1.0),
             });
         }
+        // A draw's slot is its place in the sorted list, its item's index
+        sort_particle_draws(&mut calls);
 
         if let (Some(pipeline), Some(buffers)) = (&self.pipeline, &mut self.buffers) {
-            buffers.ensure_capacity(device, pipeline, scratch.len() as u32);
+            buffers.ensure_capacity(device, pipeline, scratch.len() as u32, calls.len() as u32);
             buffers.write_instances(queue, &scratch);
+            // Each draw's slot (#2314): its `lighting`, the rest zeros
+            let stride = buffers.draw_stride() as usize;
+            let mut slots = std::mem::take(&mut self.draw_scratch);
+            slots.clear();
+            slots.resize(calls.len() * stride, 0);
+            for (n, call) in calls.iter().enumerate() {
+                let params = DrawParams {
+                    params: [call.lighting, 0.0, 0.0, 0.0],
+                };
+                slots[n * stride..n * stride + std::mem::size_of::<DrawParams>()]
+                    .copy_from_slice(bytemuck::bytes_of(&params));
+            }
+            buffers.write_draws(queue, &slots);
+            self.draw_scratch = slots;
         }
-        sort_particle_draws(&mut calls);
         self.draws = calls;
         self.scratch = scratch;
     }

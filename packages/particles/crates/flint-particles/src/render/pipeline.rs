@@ -18,15 +18,22 @@ use std::sync::Arc;
 
 pub use crate::frame::{ParticleBlendMode, ParticleInstance};
 
-/// The particles' WGSL: the style frame's veil stages (`wgsl::COVERAGE`
-/// over `wgsl::FOG_VEIL`'s texels, ADR 0141 section 7, #1914) and the
-/// package's own shader, which draws the particles and answers the veils'
-/// two questions (`coverage_of`, `light_coverage_of`), with no veil stage
-/// of its own.
+/// The particles' WGSL: the core's light at a point (`wgsl::LIGHT_AT` and
+/// the lighting it reads, group 2, #2314), the style frame's veil stages
+/// (`wgsl::COVERAGE` over `wgsl::FOG_VEIL`'s texels, ADR 0141 section 7,
+/// #1914) and the package's own shader, which draws the particles and
+/// answers the veils' two questions (`coverage_of`, `light_coverage_of`),
+/// with no veil stage of its own.
 pub fn source() -> String {
-    flint_render::wgsl::compose(&[
-        flint_render::wgsl::FOG_VEIL,
-        flint_render::wgsl::COVERAGE,
+    use flint_render::wgsl;
+    wgsl::compose(&[
+        wgsl::LIGHTS,
+        wgsl::LIGHT_BINDINGS,
+        wgsl::BRDF,
+        wgsl::SHADOWS,
+        wgsl::LIGHT_AT,
+        wgsl::FOG_VEIL,
+        wgsl::COVERAGE,
         include_str!("particle_shader.wgsl"),
     ])
 }
@@ -42,6 +49,15 @@ pub struct ParticleUniforms {
     pub _pad1: f32,
 }
 
+/// One draw's own values (#2314), a slot of [`ParticleBuffers`]' draw
+/// buffer bound at a dynamic offset: `params[0]` is the emitter's
+/// `lighting`. Must match the shader's `ParticleDrawParams`.
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default, Pod, Zeroable)]
+pub(crate) struct DrawParams {
+    pub params: [f32; 4],
+}
+
 /// A particle draw call (one per emitter with alive particles), indexing a
 /// range of the shared instance buffer.
 pub(crate) struct ParticleDrawCall {
@@ -50,35 +66,53 @@ pub(crate) struct ParticleDrawCall {
     pub texture_bind_group: Arc<wgpu::BindGroup>,
     pub blend: ParticleBlendMode,
     pub sort_key: f32,
+    /// How much the scene's light tints it (0 = unlit)
+    pub lighting: f32,
 }
 
 /// The particle rendering pipeline (one variant per blend mode) and the
 /// layouts its bind groups are made against. The sample count is baked in,
 /// so the feature's `build_pipelines` makes it, at every MSAA change too
-/// (#735); what the draws read stays in [`ParticleBuffers`].
+/// (#735); what the draws read stays in [`ParticleBuffers`]. Groups: 0 the
+/// camera, 1 the instances and the draw's slot, 2 the core's lights
+/// (`FeatureLayouts::lights`, #2314), 3 the sprite.
 pub(crate) struct ParticlePipeline {
     pipelines: [wgpu::RenderPipeline; 4],
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     pub instance_bind_group_layout: wgpu::BindGroupLayout,
+    pub lights_bind_group_layout: wgpu::BindGroupLayout,
     pub texture_bind_group_layout: wgpu::BindGroupLayout,
 }
 
-/// What every particle draw reads: the quad, the camera uniforms and the one
-/// instance buffer all emitters are packed into (ADR 0068). It outlives an
-/// MSAA change, so instances uploaded before one still draw after it.
+/// What every particle draw reads: the quad, the camera uniforms, the one
+/// instance buffer all emitters are packed into (ADR 0068) and a slot of
+/// [`DrawParams`] a draw (#2314), both in group 1. It outlives an MSAA
+/// change, so instances uploaded before one still draw after it.
 pub(crate) struct ParticleBuffers {
     pub quad_index_buffer: CountedBuffer,
     pub uniform_buffer: CountedBuffer,
     pub uniform_bind_group: wgpu::BindGroup,
     instance_buffer: CountedBuffer,
     instance_capacity: u32,
+    draw_buffer: CountedBuffer,
+    draw_capacity: u32,
+    /// A draw slot's bytes: the device's uniform offset alignment
+    draw_stride: u64,
     instance_bind_group: wgpu::BindGroup,
 }
 
 const INITIAL_INSTANCE_CAPACITY: u32 = 1024;
+/// The shader's `ParticleDrawParams`.
+const DRAW_PARAMS_SIZE: u64 = std::mem::size_of::<DrawParams>() as u64;
+const INITIAL_DRAW_CAPACITY: u32 = 16;
 
 impl ParticlePipeline {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, sample_count: u32) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        sample_count: u32,
+        lights: &wgpu::BindGroupLayout,
+    ) -> Self {
         let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Particle Shader"),
             source: wgpu::ShaderSource::Wgsl(source().into()),
@@ -100,23 +134,36 @@ impl ParticlePipeline {
                 label: Some("Particle Uniform Bind Group Layout"),
             });
 
-        // Group 1: Instance storage buffer (read-only)
+        // Group 1: Instance storage buffer (read-only), and the draw's slot
+        // of `DrawParams` at a dynamic offset (#2314)
         let instance_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: true,
+                            min_binding_size: wgpu::BufferSize::new(DRAW_PARAMS_SIZE),
+                        },
+                        count: None,
+                    },
+                ],
                 label: Some("Particle Instance Bind Group Layout"),
             });
 
-        // Group 2: Texture + sampler
+        // Group 3: Texture + sampler (group 2 is the core's lights)
         let texture_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 entries: &[
@@ -145,6 +192,7 @@ impl ParticlePipeline {
             bind_group_layouts: &[
                 Some(&uniform_bind_group_layout),
                 Some(&instance_bind_group_layout),
+                Some(lights),
                 Some(&texture_bind_group_layout),
             ],
             immediate_size: 0,
@@ -208,6 +256,7 @@ impl ParticlePipeline {
             pipelines,
             uniform_bind_group_layout,
             instance_bind_group_layout,
+            lights_bind_group_layout: lights.clone(),
             texture_bind_group_layout,
         }
     }
@@ -275,10 +324,15 @@ impl ParticleBuffers {
             label: Some("Particle Uniform Bind Group"),
         });
 
-        let (instance_buffer, instance_bind_group) = Self::create_instance_buffer(
+        let draw_stride =
+            (device.limits().min_uniform_buffer_offset_alignment as u64).max(DRAW_PARAMS_SIZE);
+        let instance_buffer = Self::create_instance_buffer(device, INITIAL_INSTANCE_CAPACITY);
+        let draw_buffer = Self::create_draw_buffer(device, draw_stride, INITIAL_DRAW_CAPACITY);
+        let instance_bind_group = Self::create_bind_group(
             device,
             &pipeline.instance_bind_group_layout,
-            INITIAL_INSTANCE_CAPACITY,
+            &instance_buffer,
+            &draw_buffer,
         );
 
         Self {
@@ -287,54 +341,113 @@ impl ParticleBuffers {
             uniform_bind_group,
             instance_buffer,
             instance_capacity: INITIAL_INSTANCE_CAPACITY,
+            draw_buffer,
+            draw_capacity: INITIAL_DRAW_CAPACITY,
+            draw_stride,
             instance_bind_group,
         }
     }
 
-    fn create_instance_buffer(
-        device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        capacity: u32,
-    ) -> (CountedBuffer, wgpu::BindGroup) {
-        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+    fn create_instance_buffer(device: &wgpu::Device, capacity: u32) -> CountedBuffer {
+        device.create_buffer_counted(&wgpu::BufferDescriptor {
             label: Some("Particle Instance Buffer"),
             size: capacity as u64 * std::mem::size_of::<ParticleInstance>() as u64,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let bind_group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+        })
+    }
+
+    fn create_draw_buffer(device: &wgpu::Device, stride: u64, capacity: u32) -> CountedBuffer {
+        device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Particle Draw Buffer"),
+            size: capacity as u64 * stride,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn create_bind_group(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        instances: &wgpu::Buffer,
+        draws: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
             layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: instances.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: draws,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(DRAW_PARAMS_SIZE),
+                    }),
+                },
+            ],
             label: Some("Particle Instance Bind Group"),
-        });
-        (buffer, bind_group)
+        })
     }
 
     pub fn instance_bind_group(&self) -> &wgpu::BindGroup {
         &self.instance_bind_group
     }
 
-    /// Grow the shared instance buffer (next power of two) so it holds at
-    /// least `needed` instances. Returns `true` when it was reallocated.
+    /// The dynamic offset of draw `slot`'s [`DrawParams`].
+    pub fn draw_offset(&self, slot: u32) -> u32 {
+        (slot as u64 * self.draw_stride) as u32
+    }
+
+    /// A draw slot's bytes.
+    pub fn draw_stride(&self) -> u64 {
+        self.draw_stride
+    }
+
+    /// Grow the shared instance buffer and the draws' (next power of two)
+    /// so they hold at least `instances` instances and `draws` draws.
+    /// Returns `true` when either was reallocated (and the group made again).
     pub fn ensure_capacity(
         &mut self,
         device: &wgpu::Device,
         pipeline: &ParticlePipeline,
-        needed: u32,
+        instances: u32,
+        draws: u32,
     ) -> bool {
-        if needed <= self.instance_capacity {
+        let grow_instances = instances > self.instance_capacity;
+        let grow_draws = draws > self.draw_capacity;
+        if !grow_instances && !grow_draws {
             return false;
         }
-        let capacity = needed.max(INITIAL_INSTANCE_CAPACITY).next_power_of_two();
-        let (buffer, bind_group) =
-            Self::create_instance_buffer(device, &pipeline.instance_bind_group_layout, capacity);
-        self.instance_buffer = buffer;
-        self.instance_bind_group = bind_group;
-        self.instance_capacity = capacity;
+        if grow_instances {
+            let capacity = instances.max(INITIAL_INSTANCE_CAPACITY).next_power_of_two();
+            self.instance_buffer = Self::create_instance_buffer(device, capacity);
+            self.instance_capacity = capacity;
+        }
+        if grow_draws {
+            let capacity = draws.max(INITIAL_DRAW_CAPACITY).next_power_of_two();
+            self.draw_buffer = Self::create_draw_buffer(device, self.draw_stride, capacity);
+            self.draw_capacity = capacity;
+        }
+        self.instance_bind_group = Self::create_bind_group(
+            device,
+            &pipeline.instance_bind_group_layout,
+            &self.instance_buffer,
+            &self.draw_buffer,
+        );
         true
+    }
+
+    /// Upload the frame's draw slots, [`draw_stride`](Self::draw_stride)
+    /// bytes each (call after `ensure_capacity`).
+    pub fn write_draws(&self, queue: &wgpu::Queue, slots: &[u8]) {
+        if slots.is_empty() {
+            return;
+        }
+        debug_assert!(slots.len() as u64 <= self.draw_capacity as u64 * self.draw_stride);
+        queue.write_buffer_counted(&self.draw_buffer, 0, slots);
     }
 
     /// Upload the frame's packed instances (call after `ensure_capacity`).
@@ -372,6 +485,7 @@ impl VeilPipelines {
             bind_group_layouts: &[
                 Some(&pp.uniform_bind_group_layout),
                 Some(&pp.instance_bind_group_layout),
+                Some(&pp.lights_bind_group_layout),
                 Some(&pp.texture_bind_group_layout),
             ],
             immediate_size: 0,
@@ -558,12 +672,18 @@ mod tests {
             );
         }
         assert!(own.contains("fn coverage_of(") && own.contains("fn light_coverage_of("));
+        use flint_render::wgsl;
         assert_eq!(
             source,
             format!(
-                "{}\n{}\n{own}\n",
-                flint_render::wgsl::FOG_VEIL,
-                flint_render::wgsl::COVERAGE
+                "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{own}\n",
+                wgsl::LIGHTS,
+                wgsl::LIGHT_BINDINGS,
+                wgsl::BRDF,
+                wgsl::SHADOWS,
+                wgsl::LIGHT_AT,
+                wgsl::FOG_VEIL,
+                wgsl::COVERAGE
             )
         );
     }

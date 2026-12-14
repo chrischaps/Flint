@@ -22,8 +22,11 @@
 //! `replay/particles.bin`).
 //!
 //! It binds its own groups 0 (the camera, [`ParticleUniforms`]), 1 (the
-//! instances) and 2 (the sprite), which ADR 0141 section 5 allows a kind
-//! that no core pass redraws; the core puts the lights back after it.
+//! instances, and each draw's slot at a dynamic offset) and 3 (the sprite),
+//! which ADR 0141 section 5 allows a kind that no core pass redraws, and the
+//! core's lights at group 2 in every pass it draws in: an emitter's
+//! `lighting` tints each particle by the light at its centre (#2314,
+//! `wgsl::LIGHT_AT`, in the vertex stage).
 
 mod pipeline;
 mod upload;
@@ -82,6 +85,8 @@ pub struct ParticlesFeature {
     texture_binds: HashMap<String, Arc<wgpu::BindGroup>>,
     /// Reused CPU staging for the per-frame instance upload.
     scratch: Vec<ParticleInstance>,
+    /// Reused CPU staging for the draws' slots (#2314).
+    draw_scratch: Vec<u8>,
     /// The sprites, its own cache (the renderer's held them until #1738).
     textures: Option<flint_render::TextureCache>,
 }
@@ -128,12 +133,13 @@ impl ParticlesFeature {
         }
     }
 
-    /// The quad, the camera and the instances, bound once for a run.
-    fn bind_shared<'p>(&self, pass: &mut wgpu::RenderPass<'p>) -> Option<()> {
+    /// The quad, the camera and the core's lights, bound once for a run
+    /// (the instances go with each draw's slot).
+    fn bind_shared(&self, pass: &mut wgpu::RenderPass<'_>, lights: &wgpu::BindGroup) -> Option<()> {
         let pp = self.buffers.as_ref()?;
         pass.set_index_buffer(pp.quad_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.set_bind_group(0, &pp.uniform_bind_group, &[]);
-        pass.set_bind_group(1, pp.instance_bind_group(), &[]);
+        pass.set_bind_group(2, lights, &[]);
         Some(())
     }
 }
@@ -153,12 +159,14 @@ impl RenderFeature for ParticlesFeature {
 
     fn build_pipelines(&mut self, cx: &PipelineCx<'_>) {
         let (device, format, samples) = (cx.device, cx.format, cx.samples);
-        // Kept across renderers on the device by the set's key (#911)
+        let lights = cx.layouts.lights;
+        // Kept across renderers on the device by the set's key (#911); a
+        // later renderer's light group fits, its layout pooled by entries
         let pipeline = flint_render::pipeline_cache::shared(
             device,
             "scene: particles",
             cx.cache_key(),
-            || ParticlePipeline::new(device, format, samples),
+            || ParticlePipeline::new(device, format, samples, lights),
         );
         if self.buffers.is_none() {
             self.buffers = Some(ParticleBuffers::new(device, &pipeline));
@@ -282,9 +290,12 @@ impl RenderFeature for ParticlesFeature {
     }
 
     fn draw_items(&self, pass: PassKind, cx: &mut PassCx<'_, '_>, items: &[&FeatureDraw]) {
-        if self.bind_shared(cx.pass).is_none() {
+        if self.bind_shared(cx.pass, cx.lights).is_none() {
             return;
         }
+        let Some(buffers) = &self.buffers else {
+            return;
+        };
         let additive = |d: &ParticleDrawCall| d.blend == ParticleBlendMode::Additive;
         for item in items {
             let Some(d) = self.draws.get(item.index as usize) else {
@@ -314,8 +325,13 @@ impl RenderFeature for ParticlesFeature {
             if !cx.set_pipeline(pipeline) {
                 continue;
             }
+            cx.pass.set_bind_group(
+                1,
+                buffers.instance_bind_group(),
+                &[buffers.draw_offset(item.index)],
+            );
             cx.pass
-                .set_bind_group(2, d.texture_bind_group.as_ref(), &[]);
+                .set_bind_group(3, d.texture_bind_group.as_ref(), &[]);
             let first = d.first_instance;
             cx.pass
                 .draw_indexed(0..6, 0, first..first + d.instance_count);
