@@ -4,6 +4,10 @@
 //! brightens what's behind it, and premultiplied draws the soft disc as alpha
 //! does, since its disc is the same one premultiplied.
 //!
+//! And an emitter's `lighting` (#2314): at 1 a particle shows the light at
+//! its centre, so under a lone spot it shows inside the cone and not outside
+//! it; at 0 it draws its colour, whatever the lights.
+//!
 //! These need a GPU adapter. Without one each test prints a note and passes.
 
 #![allow(clippy::disallowed_methods)] // the test's own targets and read-backs, not the renderer's, so uncounted (#1091)
@@ -84,21 +88,6 @@ fn camera() -> Camera {
 /// One frame over `backdrop`, with one untextured 3 m particle at the
 /// origin in `mode`, or none.
 fn frame(gpu: &Gpu, backdrop: [f32; 4], mode: Option<ParticleBlendMode>) -> Vec<u8> {
-    // Drawn by the particles package's render feature (#1738)
-    let mut renderer = SceneRenderer::new_headless(
-        gpu.device,
-        gpu.queue,
-        FORMAT,
-        SIZE,
-        SIZE,
-        RendererConfig {
-            features: vec![Box::new(flint_particles::render::ParticlesFeature::new())],
-            ..Default::default()
-        },
-    );
-    renderer.set_clear_color(backdrop);
-    let world = FlintWorld::new();
-    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let instances = [ParticleInstance {
         pos_size: [0.0, 0.0, 0.0, 3.0],
         color: COLOR,
@@ -112,11 +101,40 @@ fn frame(gpu: &Gpu, backdrop: [f32; 4], mode: Option<ParticleBlendMode>) -> Vec<
             ..Default::default()
         }])
     });
+    draw(gpu, backdrop, &FlintWorld::new(), None, frame.as_ref())
+}
+
+/// One frame of `world` over `backdrop` with `particles`, the ambient set
+/// when given.
+fn draw(
+    gpu: &Gpu,
+    backdrop: [f32; 4],
+    world: &FlintWorld,
+    ambient: Option<[f32; 3]>,
+    particles: Option<&ParticleFrame>,
+) -> Vec<u8> {
+    // Drawn by the particles package's render feature (#1738)
+    let mut renderer = SceneRenderer::new_headless(
+        gpu.device,
+        gpu.queue,
+        FORMAT,
+        SIZE,
+        SIZE,
+        RendererConfig {
+            features: vec![Box::new(flint_particles::render::ParticlesFeature::new())],
+            ..Default::default()
+        },
+    );
+    renderer.set_clear_color(backdrop);
+    if let Some(ambient) = ambient {
+        renderer.set_ambient(ambient, ambient);
+    }
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     let mut inputs = flint_render::FrameInputs::default();
-    if let Some(frame) = &frame {
+    if let Some(frame) = particles {
         inputs.features.give(frame);
     }
-    renderer.prepare(gpu.device, gpu.queue, &world, &inputs);
+    renderer.prepare(gpu.device, gpu.queue, world, &inputs);
     renderer.render_to(
         gpu.device,
         gpu.queue,
@@ -126,7 +144,7 @@ fn frame(gpu: &Gpu, backdrop: [f32; 4], mode: Option<ParticleBlendMode>) -> Vec<
     );
     let pixels = read(gpu);
     if let Some(e) = pollster::block_on(scope.pop()) {
-        panic!("validation error drawing {mode:?}: {e}");
+        panic!("validation error drawing {particles:?}: {e}");
     }
     pixels
 }
@@ -301,4 +319,154 @@ fn premultiplied_draws_the_soft_disc_as_alpha_does() {
             "premultiplied on {backdrop_name} is {worst} levels off alpha's soft disc"
         );
     }
+}
+
+/// Where a world point lands in the frame, from [`camera`]
+fn on_screen(x: f32, y: f32) -> (u32, u32) {
+    let half_frame = 5.0 * (22.5f32).to_radians().tan();
+    let to_px = |v: f32| (v / half_frame * SIZE as f32 / 2.0 + SIZE as f32 / 2.0) as u32;
+    (to_px(x), SIZE - 1 - to_px(y))
+}
+
+/// A world lit by one spot 2 m above the left particle, shining straight
+/// down in a 20 degree cone: the right particle, 50 degrees off its axis,
+/// is outside it.
+fn under_a_spot() -> FlintWorld {
+    let mut world = FlintWorld::new();
+    let id = world.spawn("spot").unwrap();
+    let mut transform = toml::Table::new();
+    transform.insert(
+        "position".into(),
+        toml::Value::Array(vec![(-1.2).into(), 2.0.into(), 0.0.into()]),
+    );
+    world
+        .set_component(id, "transform", transform.into())
+        .unwrap();
+    let mut light = toml::Table::new();
+    light.insert("type".into(), "spot".into());
+    light.insert("intensity".into(), 10.0.into());
+    light.insert("range".into(), 10.0.into());
+    light.insert("inner_angle_deg".into(), 15.0.into());
+    light.insert("outer_angle_deg".into(), 20.0.into());
+    light.insert(
+        "direction".into(),
+        toml::Value::Array(vec![0.0.into(), (-1.0).into(), 0.0.into()]),
+    );
+    world.set_component(id, "light", light.into()).unwrap();
+    world
+}
+
+/// White particles at x = -1.2 and +1.2, each its own emitter of `lighting`.
+fn two_particles(left: f32, right: f32) -> ParticleFrame {
+    grey_particles(1.0, left, right)
+}
+
+/// Particles of grey `grey` at x = -1.2 and +1.2, each its own emitter of
+/// `lighting`.
+fn grey_particles(grey: f32, left: f32, right: f32) -> ParticleFrame {
+    let at = |x: f32| ParticleInstance {
+        pos_size: [x, 0.0, 0.0, 0.8],
+        color: [grey, grey, grey, 1.0],
+        rotation_frame: [0.0, 0.0, 1.0, 1.0],
+        vel_stretch: [0.0, 0.0, 0.0, 0.8],
+    };
+    let (l, r) = ([at(-1.2)], [at(1.2)]);
+    ParticleFrame::of(&[
+        ParticleDraw {
+            instances: &l,
+            blend_mode: ParticleBlendMode::Alpha,
+            lighting: left,
+            emitter_name: "left",
+            ..Default::default()
+        },
+        ParticleDraw {
+            instances: &r,
+            blend_mode: ParticleBlendMode::Alpha,
+            lighting: right,
+            emitter_name: "right",
+            ..Default::default()
+        },
+    ])
+}
+
+/// #2314's done-when: `lighting = 1` under a lone spot shows the particle
+/// inside the cone and not the one outside it; `lighting = 0` draws as it
+/// did, lights or none; between, the colour goes part way to the light.
+#[test]
+fn a_lit_particle_shows_inside_a_spots_cone_and_not_outside_it() {
+    let Some(gpu) = gpu() else {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter");
+        return;
+    };
+    let black = [0.0, 0.0, 0.0, 1.0];
+    let (left, right) = (on_screen(-1.2, 0.0), on_screen(1.2, 0.0));
+    let spot = under_a_spot();
+    let dark = Some([0.0; 3]);
+
+    let lit = draw(&gpu, black, &spot, dark, Some(&two_particles(1.0, 1.0)));
+    let (l, r) = (pixel(&lit, left.0, left.1), pixel(&lit, right.0, right.1));
+    eprintln!("lit: inside the cone {l:?}, outside {r:?}");
+    assert!(l.iter().all(|&c| c > 150), "inside the cone, lit: {l:?}");
+    assert!(r.iter().all(|&c| c <= 2), "outside the cone, lit: {r:?}");
+
+    // Unlit draws its colour under the spot and with no light at all,
+    // byte for byte
+    let unlit = draw(&gpu, black, &spot, dark, Some(&two_particles(0.0, 0.0)));
+    let no_lights = draw(
+        &gpu,
+        black,
+        &FlintWorld::new(),
+        dark,
+        Some(&two_particles(0.0, 0.0)),
+    );
+    assert!(unlit == no_lights, "an unlit particle took the lights");
+    let (ul, ur) = (
+        pixel(&unlit, left.0, left.1),
+        pixel(&unlit, right.0, right.1),
+    );
+    assert!(
+        ul.iter().chain(&ur).all(|&c| c > 200),
+        "unlit: {ul:?} {ur:?}"
+    );
+
+    // A lit particle shows what an unlit one of the colour its light makes
+    // shows: half lit in the dark is a grey of 0.5, lit by an ambient of
+    // 0.25 alone a grey of 0.25
+    let same = |a: &[u8], b: &[u8], what: &str| {
+        let worst = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+        assert!(worst <= 1, "{what}: {worst} levels off its unlit grey");
+    };
+    let half = draw(&gpu, black, &spot, dark, Some(&two_particles(0.0, 0.5)));
+    let grey = draw(
+        &gpu,
+        black,
+        &spot,
+        dark,
+        Some(&grey_particles(0.5, 0.0, 0.0)),
+    );
+    let (h, g) = (
+        pixel(&half, right.0, right.1),
+        pixel(&grey, right.0, right.1),
+    );
+    same(&h, &g, "half lit in the dark");
+    let ambient = draw(
+        &gpu,
+        black,
+        &spot,
+        Some([0.25; 3]),
+        Some(&two_particles(0.0, 1.0)),
+    );
+    let grey = draw(
+        &gpu,
+        black,
+        &spot,
+        dark,
+        Some(&grey_particles(0.25, 0.0, 0.0)),
+    );
+    let (a, g) = (
+        pixel(&ambient, right.0, right.1),
+        pixel(&grey, right.0, right.1),
+    );
+    same(&a, &g, "ambient 0.25 alone");
+    eprintln!("half lit {h:?}, ambient 0.25 {a:?}");
 }

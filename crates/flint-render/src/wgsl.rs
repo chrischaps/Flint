@@ -35,6 +35,11 @@ pub const SHADOWS: &str = include_str!("shadows.wgsl");
 pub const DIRECT_LIGHT: &str = include_str!("direct_light.wgsl");
 /// One point or spot light at a point, for a look of a feature's own.
 pub const LOCAL_LIGHTS: &str = include_str!("local_lights.wgsl");
+/// `light_at(world_pos, view_depth)`: everything arriving at a point with no
+/// surface (#2314), one shadow tap a light, callable from a vertex stage
+/// (needs [`LIGHT_BINDINGS`], [`BRDF`], [`SHADOWS`]). What a particle takes
+/// at its centre.
+pub const LIGHT_AT: &str = include_str!("light_at.wgsl");
 /// `aces_filmic`, the composite's tonemap.
 pub const TONEMAP: &str = include_str!("tonemap.wgsl");
 /// The PBR material (group 1), the lit surface (`shade`), and a mesh's
@@ -82,13 +87,14 @@ pub const TEAR_MASK: &str = include_str!("tear_mask.wgsl");
 pub const LOD_FADE: &str = include_str!("lod_fade.wgsl");
 
 /// Every piece, by its file's name, for the "written once" tests.
-pub const ALL: [(&str, &str); 17] = [
+pub const ALL: [(&str, &str); 18] = [
     ("lights.wgsl", LIGHTS),
     ("light_bindings.wgsl", LIGHT_BINDINGS),
     ("brdf.wgsl", BRDF),
     ("shadows.wgsl", SHADOWS),
     ("direct_light.wgsl", DIRECT_LIGHT),
     ("local_lights.wgsl", LOCAL_LIGHTS),
+    ("light_at.wgsl", LIGHT_AT),
     ("tonemap.wgsl", TONEMAP),
     ("pbr_surface.wgsl", PBR_SURFACE),
     ("mesh_vertex.wgsl", MESH_VERTEX),

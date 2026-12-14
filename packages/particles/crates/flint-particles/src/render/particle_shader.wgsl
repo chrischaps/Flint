@@ -1,5 +1,7 @@
 // Particle shader — GPU-instanced camera-facing quads with per-particle color, size, rotation
-// Reads instance data from a storage buffer for efficient rendering of thousands of particles
+// Reads instance data from a storage buffer for efficient rendering of thousands of particles.
+// Composed after the core's lighting (`wgsl::LIGHT_AT` and what it needs),
+// whose light group is group 2 (#2314).
 
 struct ParticleUniforms {
     view_proj: mat4x4<f32>,
@@ -17,15 +19,26 @@ struct ParticleInstance {
     vel_stretch: vec4<f32>, // xyz = velocity * stretch (zero = no stretch), w = height (size.y)
 };
 
+// One emitter's draw (#2314), a slot of a buffer bound at a dynamic offset:
+// x = `lighting`, how much the scene's light at a particle's centre tints it
+// (0 = unlit, as before). Must match `pipeline::DrawParams`.
+struct ParticleDrawParams {
+    params: vec4<f32>,
+};
+
 @group(0) @binding(0)
 var<uniform> uniforms: ParticleUniforms;
 
 @group(1) @binding(0)
 var<storage, read> instances: array<ParticleInstance>;
+@group(1) @binding(1)
+var<uniform> draw_params: ParticleDrawParams;
 
-@group(2) @binding(0)
+// Group 2 is the core's light group (`light_bindings.wgsl`)
+
+@group(3) @binding(0)
 var particle_texture: texture_2d<f32>;
-@group(2) @binding(1)
+@group(3) @binding(1)
 var particle_sampler: sampler;
 
 struct VertexOutput {
@@ -133,6 +146,16 @@ fn vs_particle(
     out.clip_position = uniforms.view_proj * vec4<f32>(world, 1.0);
     out.uv = vec2<f32>(final_u, final_v);
     out.color = inst.color;
+    // Lit (#2314): the light arriving at the particle's centre, the same at
+    // its four corners, tints its colour by `lighting`; alpha is its own.
+    // A perspective camera's clip w is the centre's view depth, which picks
+    // the sun's cascade.
+    let lighting = draw_params.params.x;
+    if (lighting > 0.0) {
+        let centre_depth = (uniforms.view_proj * vec4<f32>(world_pos, 1.0)).w;
+        let light = light_at(world_pos, centre_depth);
+        out.color = vec4<f32>(inst.color.rgb * mix(vec3<f32>(1.0), light, lighting), inst.color.a);
+    }
     return out;
 }
 

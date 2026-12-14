@@ -10,6 +10,8 @@
 //! flint playtest scenes/level1.scene.toml --timeout 30 --report out.json
 //! flint playtest scenes/level1.scene.toml --strict --dump player --json
 //! flint playtest scenes/level1.scene.toml --render --screenshot out/t2.png --screenshot-at 2
+//! flint playtest scenes/level1.scene.toml --set player.health.current_hp=1 \
+//!     --input-script playtests/last_hit.input
 //! flint playtest scenes/show.scene.toml --render --expression-timeline shots/06.timeline.json //!     --screenshot out/06.png --screenshot-at 9
 //! ```
 //!
@@ -21,6 +23,14 @@
 //! offscreen through the player's renderer and HUD, so models load and
 //! `--screenshot` and an input script's `screenshot` and `frame` lines see
 //! what was drawn.
+//!
+//! `--set KEY=VALUE` (#2315) stages the run as `flint render --set` stages
+//! a picture, with the same keys, parser and checks
+//! ([`super::render_post::parse_set`]): `<entity>.<component>.<field>=v`
+//! is written into the first scene's world after it loads and settles,
+//! before its subsystems are built or a script's `on_init` runs
+//! ([`stage`]); `post.<key>=v` and `<style>.<key>=v` are laid over every
+//! post config the run makes, which a `--render` run draws.
 
 use crate::check::{self, Checks, Subject};
 use crate::output::{self, say};
@@ -116,6 +126,59 @@ pub struct FedArgs {
     /// game clock (the format: flint-player's `--expression-timeline`)
     #[arg(long, value_name = "FILE")]
     pub expression_timeline: Option<String>,
+
+    /// Start the run staged (repeatable), as `flint render --set` stages a
+    /// picture: <entity>.<component>.<field>=v written into the scene's
+    /// world before any script's on_init, post.<key>=v (`flint render
+    /// --list-effects`) and <style>.<key>=v (`--list-styles`) over its post
+    /// processing
+    #[arg(long, value_name = "KEY=VALUE", value_parser = super::render_post::parse_set,
+          action = clap::ArgAction::Append)]
+    pub set: Vec<super::render_post::Set>,
+}
+
+/// `--set`'s keys as the run takes them (#2315): the entity fields as one
+/// [`flint_player::StageWorld`], laid in the order given and checked
+/// against the world and the schemas as `flint render`'s are; the post and
+/// style keys as [`flint_player::PostSet`]s. A post value past what its
+/// effect is tuned for is said here once, and still drawn.
+fn stage(
+    sets: &[super::render_post::Set],
+) -> (Option<flint_player::StageWorld>, Vec<flint_player::PostSet>) {
+    use super::render_post::SetKey;
+    let mut fields = Vec::new();
+    let mut post = Vec::new();
+    for set in sets {
+        match &set.key {
+            SetKey::Entity(field) => fields.push((field.clone(), set.value.clone(), set.at())),
+            SetKey::Post(key) => {
+                let value = super::sweep::parse_value(&set.value);
+                if let Some(range) =
+                    flint_schema::post_effects::param(key).and_then(|p| p.range_error(&value))
+                {
+                    output::progress!("warning: {}: {range} (it still draws)", set.at());
+                }
+                post.push(flint_player::PostSet::Post {
+                    key: key.to_string(),
+                    value,
+                });
+            }
+            SetKey::Style { .. } => post.push(flint_player::PostSet::Style(
+                set.style_word().expect("a style key"),
+            )),
+        }
+    }
+    let world = (!fields.is_empty()).then(|| {
+        flint_player::StageWorld(std::sync::Arc::new(move |world, registry| {
+            for (field, value, at) in &fields {
+                field
+                    .lay(world, registry, value)
+                    .map_err(|e| anyhow::anyhow!("{at}: {e}"))?;
+            }
+            Ok(())
+        }))
+    });
+    (world, post)
 }
 
 /// What a rendered playtest draws (#1191), apart so the args struct stays
@@ -335,6 +398,7 @@ pub fn run(args: PlaytestArgs) -> Result<()> {
     options.screenshot_at = args.drawn.screenshot_at;
     options.screenshot_every = args.drawn.screenshot_every;
     options.save_from = args.save_from.clone();
+    (options.stage, options.post_sets) = stage(&args.fed.set);
 
     output::progress!("playtest: {}", args.scene);
     let mut report = flint_player::playtest(&options);

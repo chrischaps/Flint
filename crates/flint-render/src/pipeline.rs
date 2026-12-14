@@ -454,6 +454,11 @@ impl LightUniforms {
     }
 }
 
+/// The stages that see the light group's lights and shadows (bindings 0-3):
+/// the fragment's, and the vertex's for what is lit at a point (#2314).
+pub(crate) const LIGHT_STAGES: wgpu::ShaderStages =
+    wgpu::ShaderStages::VERTEX.union(wgpu::ShaderStages::FRAGMENT);
+
 /// The bind group layouts every scene pipeline is made against, and the
 /// sampler the light group lends every material. Made once per renderer:
 /// they don't depend on the sample count, so an MSAA change keeps them and
@@ -560,14 +565,17 @@ impl SceneLayouts {
                 label: Some("Material Bind Group Layout"),
             });
 
-        // Bind group 2: Light uniforms + shadow resources (fragment only)
+        // Bind group 2: Light uniforms + shadow resources. The lights and
+        // shadows reach the vertex stage too (#2314): a particle takes the
+        // light at its centre there, once a corner, not once a pixel
+        // (`wgsl::LIGHT_AT`). The material sampler stays the fragment's.
         let light_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 entries: &[
                     // binding 0: LightUniforms
                     wgpu::BindGroupLayoutEntry {
                         binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        visibility: LIGHT_STAGES,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
@@ -578,7 +586,7 @@ impl SceneLayouts {
                     // binding 1: shadow_maps (depth texture array)
                     wgpu::BindGroupLayoutEntry {
                         binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        visibility: LIGHT_STAGES,
                         ty: wgpu::BindingType::Texture {
                             sample_type: wgpu::TextureSampleType::Depth,
                             view_dimension: wgpu::TextureViewDimension::D2Array,
@@ -589,14 +597,14 @@ impl SceneLayouts {
                     // binding 2: shadow comparison sampler
                     wgpu::BindGroupLayoutEntry {
                         binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        visibility: LIGHT_STAGES,
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                         count: None,
                     },
                     // binding 3: ShadowUniforms (cascade matrices + splits)
                     wgpu::BindGroupLayoutEntry {
                         binding: 3,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        visibility: LIGHT_STAGES,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
                             has_dynamic_offset: false,
