@@ -72,12 +72,16 @@ refused) it says so and passes.
 
 **The kernel crates package crates name** (#2141, ADR 0145 section 2):
 flint-core, flint-ecs, flint-render, flint-runtime and flint-script, each
-one the branch touched held to the branch's base the same way, but every
-finding is a `note` line, never a failure, naming the package source that
-uses the item, or that none does. `--measure <n> [--upto <rev>]` asks the
-same of the last n commits on `<rev>`'s first-parent line that touched one,
-each against its parent, and prints a table: findings a package crate
-names (what a failure would have needed) and those nobody names (noise).
+one the branch touched held to the branch's base the same way, each
+finding printed naming the package source (read at the base) that uses
+the item, or that none does. One fails only when a package crate names the
+item and its lint is a removal or a change of it (`break` lines; the
+kernel's api needs its next minor); a field or variant added, an auto
+trait gone, and anything nobody names, are `note` lines (`breaks_a_package`
+says why). `--measure <n> [--upto <rev>]` asks the same of the last n
+commits on `<rev>`'s first-parent line that touched one, each against its
+parent, and prints a table: findings, those a package crate names, and
+those that would have failed.
 
   python3 scripts/package-api-check.py [--flint <exe>] [--base <rev>] [--package <name>]...
   python3 scripts/package-api-check.py --record [<name>...] [--flint <exe>]
@@ -746,10 +750,11 @@ def rustdoc_json(crate, workdir, target_dir):
 
 
 # The kernel crates a package crate names (#2141, ADR 0145 section 2): their
-# public items are the kernel's `api` too, but #2118's risk table expected
-# them to be noisy (a renderer refactor reading as an API break), so they are
-# held as notes until a measurement says which findings a real break needs.
-KERNEL_NOTED = ("flint-core", "flint-ecs", "flint-render", "flint-runtime", "flint-script")
+# public items are the kernel's `api` too. #2118's risk table expected them
+# to be noisy (a renderer refactor reading as an API break), and #2141's
+# measurement found it so (scripts/CLAUDE.md, "The bump check"): a finding
+# fails only when a package crate names its item (`breaks_a_package`).
+KERNEL_NAMED = ("flint-core", "flint-ecs", "flint-render", "flint-runtime", "flint-script")
 
 # Words cargo semver-checks writes around an item's path in a "Failed in"
 # line ("field depth of struct Fog", "function flint_core::vfs::read now
@@ -888,20 +893,33 @@ def semver_check(old, new):
     return p.returncode, p.stdout, p.stderr
 
 
+def breaks_a_package(lint, by):
+    """#2141's decision: a finding fails when a package crate names its item
+    and its lint isn't TYPE_WIDE. Over the 20 merged PRs before it, the
+    findings of TYPE_WIDE lints that "named" caught (13) were all noise (no
+    PR had to touch the source named), and so were the unnamed (86)."""
+    return by is not None and not TYPE_WIDE.search(lint)
+
+
 def note_findings(crate, output, log, sources):
-    """Print each finding of a noted crate as a `note` line, naming who uses
-    the item; returns (findings, named)."""
+    """Print each finding of a kernel crate, naming who uses the item: a
+    `break` line for one `breaks_a_package`, else a `note`; returns
+    (findings, named, breaks)."""
     # Its own words, folded on Actions
     print(f"::group::cargo semver-checks: {crate}\n{output.rstrip()}\n{log.rstrip()}\n::endgroup::")
     found = semver_findings(output)
-    named = 0
+    named, breaks = 0, []
     for level, lint, item in found:
         by = named_by(crate, item, sources, lint)
         named += by is not None
         where = f"named in {by}" if by else "no package crate names it"
         item = re.sub(r"previously in file \S*?((?:crates|src)/)", r"previously in \1", item)
-        print(f"note  {crate}: {lint}: {item} ({where})")
-    return found, named
+        if breaks_a_package(lint, by):
+            breaks.append(f"{lint}: {item}")
+            print(f"break {crate}: {lint}: {item} ({where})")
+        else:
+            print(f"note  {crate}: {lint}: {item} ({where})")
+    return found, named, breaks
 
 
 def cmd_rust(base_rev):
@@ -964,33 +982,46 @@ def cmd_rust(base_rev):
 
         # The kernel crates package crates name (#2141): against the PR's
         # base, not the kernel's tag (nothing bumps for a note, so against
-        # the tag every PR would repeat the earlier ones'), as notes
+        # the tag every PR would repeat the earlier ones'). A finding fails
+        # only when `breaks_a_package`; the rest are notes
+        base_api = number_of(show(base_rev, "packages/engine/package.toml")) if base_rev else None
+        head_api = head_number(KERNEL)
         meta = json.loads(subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
             cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
         dirs = {p["name"]: Path(p["manifest_path"]).parent for p in meta["packages"]}
         sources = None
-        for crate in KERNEL_NOTED:
+        for crate in KERNEL_NAMED:
             if crate in surface or crate not in dirs:
                 continue
             rel_folder = dirs[crate].relative_to(REPO).as_posix()
             if not base_rev or git("diff", "--quiet", base_rev, "HEAD", "--", rel_folder).returncode == 0:
-                print(f"ok    {crate} ({KERNEL}, noted): untouched on this branch")
+                print(f"ok    {crate} ({KERNEL}): untouched on this branch")
                 continue
-            print(f"check {crate} ({KERNEL}, noted) against the base ({base_rev[:10]})", flush=True)
+            print(f"check {crate} ({KERNEL}) against the base ({base_rev[:10]})", flush=True)
             old = rustdoc_json(crate, tree_of(base_rev), REPO / "target" / "semver-base-target")
             new = rustdoc_json(crate, REPO, REPO / "target")
             code, output, log = semver_check(old, new)
             if code not in (0, 100):
                 print(output + log)
-                print(f"note  {crate}: cargo semver-checks couldn't finish (exit {code}); a note, not a failure")
+                print(f"FAIL  {crate}: cargo semver-checks couldn't finish (exit {code})")
+                failed = True
                 continue
             sources = sources if sources is not None else package_sources(tree_of(base_rev))
-            found, named = note_findings(crate, output, log, sources)
+            found, named, breaks = note_findings(crate, output, log, sources)
             if code == 100 and not found:
                 print(f"note  {crate}: cargo semver-checks found a break this script couldn't read (above)")
-            print(f"ok    {crate} ({KERNEL}, noted): {len(found)} finding(s), {named} named by a package "
-                  f"crate; notes until #2141's measurement makes them failures")
+            need = next_breaking(base_api) if base_api else None
+            if breaks and need and not at_least(head_api, need):
+                print(f"FAIL  {crate}: {len(breaks)} item(s) a package crate names (break lines above) are gone "
+                      f"or changed: the kernel's api needs {need}, and packages/{KERNEL}/package.toml says "
+                      f"{head_api}: bash scripts/package-release.sh engine {need}, or put the item back")
+                failed = True
+            elif breaks:
+                print(f"ok    {crate} ({KERNEL}): {head_api} is a breaking release past {base_api}")
+            else:
+                print(f"ok    {crate} ({KERNEL}): {len(found)} finding(s), {named} named by a package crate, "
+                      f"none that breaks one (notes)")
     finally:
         for tree in trees.values():
             git("worktree", "remove", "--force", str(tree))
@@ -999,8 +1030,8 @@ def cmd_rust(base_rev):
 
 def cmd_measure(count, upto):
     """#2141's measurement: the last `count` commits on `upto`'s first-parent
-    line (merged PRs: this repository squash-merges) that touched a noted
-    kernel crate, each crate it touched held to the commit's parent. Every
+    line (merged PRs: this repository squash-merges) that touched a
+    KERNEL_NAMED crate, each crate it touched held to the commit's parent. Every
     finding is printed as the PR would have noted it, then a table: how many
     a package crate names (what a failure would have needed) and how many
     nobody names (noise). One worktree, checked out in turn, so each
@@ -1012,7 +1043,7 @@ def cmd_measure(count, upto):
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=True).stdout)
     folders = {p["name"]: Path(p["manifest_path"]).parent.relative_to(REPO).as_posix()
-               for p in meta["packages"] if p["name"] in KERNEL_NOTED}
+               for p in meta["packages"] if p["name"] in KERNEL_NAMED}
     log = git("log", "--first-parent", "--format=%H %s", f"-{count}", upto, "--", *folders.values(), check=True)
     commits = [line.split(" ", 1) for line in log.stdout.splitlines()]
     tree = REPO / "target" / "semver-measure"
@@ -1042,30 +1073,32 @@ def cmd_measure(count, upto):
                     jsons[(side, crate)] = keep
             for crate in touched:
                 if ("old", crate) not in jsons or ("new", crate) not in jsons:
-                    rows.append((sha, subject, crate, None, 0, 0))
+                    rows.append((sha, subject, crate, None, 0, 0, 0))
                     continue
                 print(f"check {sha[:9]} {crate}: {subject[:90]}", flush=True)
                 code, output, log = semver_check(jsons[("old", crate)], jsons[("new", crate)])
                 if code not in (0, 100) or (code == 100 and not semver_findings(output)):
                     print(output + log)
-                    rows.append((sha, subject, crate, None, 0, 0))
+                    rows.append((sha, subject, crate, None, 0, 0, 0))
                     continue
-                found, named = note_findings(crate, output, log, sources)
-                rows.append((sha, subject, crate, code, len(found), named))
+                found, named, breaks = note_findings(crate, output, log, sources)
+                rows.append((sha, subject, crate, code, len(found), named, len(breaks)))
     finally:
         git("worktree", "remove", "--force", str(tree))
-    print("\n| commit | PR | crate | findings | named | noise |\n|---|---|---|---|---|---|")
-    for sha, subject, crate, code, n, named in rows:
+    print("\n| commit | PR | crate | findings | named | fails |\n|---|---|---|---|---|---|")
+    for sha, subject, crate, code, n, named, fails in rows:
         pr = (re.findall(r"\(#(\d+)\)", subject) or ["?"])[-1]
         cell = "error" if code is None else str(n)
-        print(f"| {sha[:9]} | #{pr} | {crate} | {cell} | {named} | {n - named} |")
+        print(f"| {sha[:9]} | #{pr} | {crate} | {cell} | {named} | {fails} |")
     found = sum(r[4] for r in rows)
     named = sum(r[5] for r in rows)
     prs = {r[0] for r in rows if r[4]}
     prs_named = {r[0] for r in rows if r[5]}
+    prs_failed = {r[0] for r in rows if r[6]}
     print(f"\npackage-api-check --measure: {len(commits)} commits, {len(rows)} crate checks, "
           f"{found} finding(s) in {len(prs)} commit(s): {named} named by a package crate "
-          f"(in {len(prs_named)} commit(s)), {found - named} noise")
+          f"(in {len(prs_named)} commit(s)), {sum(r[6] for r in rows)} that fail "
+          f"(in {len(prs_failed)} commit(s))")
     return 0
 
 
@@ -1094,7 +1127,7 @@ def self_test():
            surface_crates(members, owner, {"c": ["flint-c"]})
            == {"flint-package": KERNEL, "flint-b": "b", "flint-c": "c"})
 
-    # The kernel's noted crates (#2141): semver-checks' findings, read, and
+    # The kernel's named crates (#2141): semver-checks' findings, read, and
     # whether a package crate names each
     out = """     Checking flint-core v0.2.0 -> v0.2.0 (no change; assume minor)
 
@@ -1147,6 +1180,11 @@ Failed in:
     expect("rust: an auto trait gone is the type's",
            item_target("type Style is no longer UnwindSafe, in crates/flint-render/src/stylize/registry.rs:127")
            == ("Style", "UnwindSafe"))
+    expect("rust: a named removal fails, a named field added doesn't, nor an unnamed removal",
+           breaks_a_package("function_missing", "p.rs")
+           and not breaks_a_package("constructible_struct_adds_field", "p.rs")
+           and not breaks_a_package("auto_trait_impl_removed", "p.rs")
+           and not breaks_a_package("function_missing", None))
     expect("rust: an inline path is reached up to its call",
            kernel_reach("flint_ecs", "let w = flint_ecs::FlintWorld::new();") == {"FlintWorld", "new"})
 
