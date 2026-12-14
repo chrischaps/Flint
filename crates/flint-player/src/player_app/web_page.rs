@@ -12,7 +12,7 @@
 //! Escape does on a desktop, and the game's own click-to-recapture asks
 //! again.
 //!
-//! The page's Begin button (`flint_web.rs`) calls [`begin`] from its click:
+//! The page's Begin button (`web_host.rs`) calls [`begin`] from its click:
 //! it locks the pointer and opens the `AudioContext` then and there, inside
 //! the gesture, and leaves word for the player to start its sound on that
 //! context on the next frame. Chrome on a desktop would take a context

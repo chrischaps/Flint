@@ -101,7 +101,7 @@ pub(super) fn plan(
     let (mut players, mut commands) = (Vec::new(), String::new());
     let mut crate_lines = Vec::new();
     for p in own {
-        for (name, features) in crate_features(p, player, cli, listed)? {
+        for (name, features) in crate_features(p, player, cli, listed, true)? {
             let dir = normal(&p.dir().join("crates").join(&name));
             // A game's own crate outside the engine's folder inherits from
             // no workspace (ADR 0145 section 9); one from a source was
@@ -200,6 +200,7 @@ fn crate_features(
     player: &Features,
     cli: &Features,
     listed: &dyn Fn(&str) -> bool,
+    cli_part: bool,
 ) -> Result<Vec<(String, Vec<String>)>> {
     let mut crates: Vec<(String, Vec<String>)> = Vec::new();
     let mut turn_on = |krate: &str, feature: &str| {
@@ -216,6 +217,9 @@ fn crate_features(
         }
     };
     for (part, krate) in [("player", &p.player), ("cli", &p.cli)] {
+        if part == "cli" && !cli_part {
+            continue;
+        }
         if let Some(krate) = krate {
             turn_on(krate, part);
         }
@@ -266,6 +270,196 @@ fn crate_features(
         }
     }
     Ok(crates)
+}
+
+// ── The web launcher (#2197) ─────────────────────────────────────────
+
+/// The folder name a game's web launcher takes beside its desktop one:
+/// `<id>.web`, which no id (letters, digits and `-`) can spell.
+const WEB_SUFFIX: &str = ".web";
+
+/// The launcher `flint build --web` writes for `own`, the packages a
+/// stock page can't hold (those from a source, and the game's own with
+/// `[rust] player`): `<engine>/launch/<id>.web/`, a crate whose one bin is
+/// the page's wasm, with its own `index.html` and `Trunk.toml`, each the
+/// stock page's (`crates/flint-player/`) with its paths pointed there. Its
+/// `main` registers the stock list of `player`'s features, then each of
+/// `own`'s `player::PACKAGE`, then runs `flint_player::web_host::run`.
+/// The CLI half of a package isn't the page's: only player parts, and a
+/// device line only for a build option the player has (`cli_options` are
+/// named so a manifest's `[rust.devices]` reads as on desktop).
+pub(super) fn plan_web(
+    project: &Project,
+    engine: &Path,
+    own: &[&Package],
+    player: &Features,
+    cli_options: &[String],
+    listed: &dyn Fn(&str) -> bool,
+) -> Result<Launch> {
+    let id = id_of(project);
+    let krate = format!("flint-web-launch-{id}");
+    let bin = web_bin(project);
+    let quoted: Vec<String> = player.all().iter().map(|f| format!("{f:?}")).collect();
+    let mut deps = format!(
+        "flint-player = {{ path = \"../../crates/{PLAYER}\", default-features = false, \
+         features = [{}] }}\n",
+        quoted.join(", ")
+    );
+    // The CLI's options are names here, never on: the page has no CLI
+    let cli = Features {
+        without: cli_options.to_vec(),
+        ..Features::default()
+    };
+    let mut players = Vec::new();
+    let mut crate_lines = Vec::new();
+    for p in own.iter().filter(|p| p.player.is_some()) {
+        for (name, features) in crate_features(p, player, &cli, listed, false)? {
+            let dir = normal(&p.dir().join("crates").join(&name));
+            if p.source.is_none() && dir.join("Cargo.toml").is_file() {
+                super::sources::refuse_inheriting(&dir, engine, &p.file)?;
+            }
+            if !dir.join("Cargo.toml").is_file() {
+                bail!(
+                    "{}'s [rust] names `{name}`, and {} has no Cargo.toml: a package's crate \
+                     is in its folder's crates/<crate>/",
+                    project::shown(&p.file),
+                    project::shown(&dir)
+                );
+            }
+            deps.push_str(&format!(
+                "{name} = {{ path = \"{}\", features = {features:?} }}\n",
+                slashed(&dir)
+            ));
+            crate_lines.push(Crate {
+                package: p.name.clone(),
+                name,
+                features,
+            });
+        }
+        if let Some(c) = &p.player {
+            players.push(format!("&::{}::player::PACKAGE", c.replace('-', "_")));
+        }
+    }
+    let page = engine.join("crates").join(PLAYER);
+    let files = vec![
+        (
+            "Cargo.toml",
+            format!(
+                "{MARK}{id}{WEB_SUFFIX} (#2197): the game's web player, the\n\
+                 # stock page with the packages its flint.toml lists. Gitignored.\n\
+                 [package]\nname = \"{krate}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+                 publish = false\n\n[[bin]]\nname = \"{bin}\"\npath = \"web.rs\"\n\n\
+                 [lints]\nworkspace = true\n\n[dependencies]\n{deps}"
+            ),
+        ),
+        (
+            "web.rs",
+            format!(
+                "// Written by `flint build --web` for {id} (#2197); written again each build.\n\
+                 // The stock list of this build's features, then the packages the stock\n\
+                 // page can't hold, then the page.\n\n\
+                 #[cfg(not(target_arch = \"wasm32\"))]\nfn main() {{\n    \
+                 eprintln!(\"{bin} is a page: `flint build --web` builds it with trunk\");\n}}\n\n\
+                 #[cfg(target_arch = \"wasm32\")]\nfn main() {{\n    \
+                 flint_player::packages::launch_with(&[{}]);\n    \
+                 flint_player::web_host::run();\n}}\n",
+                players.join(", ")
+            ),
+        ),
+        ("index.html", web_index(&page, &bin, &id)?),
+        ("Trunk.toml", web_trunk(&page, &id)?),
+    ];
+    Ok(Launch {
+        dir: web_dir_for(project, engine),
+        krate,
+        packages: own
+            .iter()
+            .filter(|p| p.player.is_some())
+            .map(|p| p.name.clone())
+            .collect(),
+        crates: crate_lines,
+        files,
+    })
+}
+
+/// The web launcher's bin, which names the page's script and wasm:
+/// `flint-web-<id>`, so it never shares cargo's output file with the
+/// stock page's `flint-web`.
+pub(super) fn web_bin(project: &Project) -> String {
+    format!("flint-web-{}", id_of(project))
+}
+
+/// Where the game's web launcher goes: `<engine>/launch/<id>.web`.
+pub(super) fn web_dir_for(project: &Project, engine: &Path) -> PathBuf {
+    engine
+        .join("launch")
+        .join(format!("{}{WEB_SUFFIX}", id_of(project)))
+}
+
+/// Where it waits between builds, beside the desktop launcher's.
+pub(super) fn web_parked_in(target: &Path, project: &Project) -> PathBuf {
+    target
+        .join("flint-launch")
+        .join(format!("{}{WEB_SUFFIX}", id_of(project)))
+}
+
+/// The folder a page's own files are copied from, from a launcher two
+/// folders under the engine: `crates/flint-player/` seen from `launch/<x>/`.
+const PAGE_FROM_LAUNCHER: &str = "../../crates/flint-player/";
+
+/// The stock page's `index.html` for the launcher: its bin is `bin`, and
+/// each file trunk copies from beside it (`web/...`) is named from the
+/// launcher's folder. The worklet's wasm is named from the engine already
+/// (`../../target/...`), which the launcher, two folders down as the page
+/// is, reaches the same. A page that names another file of its own is
+/// refused, naming it, rather than built without it.
+fn web_index(page: &Path, bin: &str, id: &str) -> Result<String> {
+    let file = page.join("index.html");
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("reading the stock page {}", project::shown(&file)))?;
+    const STOCK_BIN: &str = "data-bin=\"flint-web\"";
+    if text.matches(STOCK_BIN).count() != 1 {
+        bail!(
+            "{} has no one `{STOCK_BIN}`: the web launcher names its own bin there",
+            project::shown(&file)
+        );
+    }
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let mut line = line.replace(STOCK_BIN, &format!("data-bin=\"{bin}\""));
+        if line.contains("data-trunk") {
+            if let Some(at) = line.find("href=\"") {
+                let href = &line[at + 6..];
+                if !href.starts_with("../../") && !href.starts_with("http") {
+                    line.insert_str(at + 6, PAGE_FROM_LAUNCHER);
+                }
+            }
+        }
+        out.push_str(&line);
+        if line
+            .trim_start()
+            .to_ascii_lowercase()
+            .starts_with("<!doctype")
+        {
+            out.push_str(&format!(
+                "<!-- Written by `flint build --web` for {id} (#2197) from \
+                 crates/flint-player/index.html, its files named from here. -->\n"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The stock page's `Trunk.toml`, as it is: its hook names the worklet's
+/// paths from the engine (`../../`), the same from the launcher.
+fn web_trunk(page: &Path, id: &str) -> Result<String> {
+    let file = page.join("Trunk.toml");
+    let text = std::fs::read_to_string(&file)
+        .with_context(|| format!("reading {}", project::shown(&file)))?;
+    Ok(format!(
+        "# Written by `flint build --web` for {id} (#2197): crates/flint-player/Trunk.toml.\n\n\
+         {text}"
+    ))
 }
 
 /// Where the game's launcher goes: `<engine>/launch/<id>`.
@@ -360,6 +554,8 @@ pub(super) fn remove_broken(dir: &Path) -> Result<()> {
 
 /// How a launcher's manifest begins.
 const MARK: &str = "# Written by `flint build` for ";
+#[cfg(test)]
+pub(super) const MARK_FOR_TESTS: &str = MARK;
 
 /// The file beside the binaries naming the launcher that last linked them,
 /// with each binary's length and time then.

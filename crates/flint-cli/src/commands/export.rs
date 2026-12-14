@@ -26,12 +26,14 @@
 //!    mismatch says so instead of drawing nothing). Either way the player's
 //!    `player.json` (none: every package) is held to each game's list, and a
 //!    player that lacks a package one of them needs is refused, naming the
-//!    game, before anything is moved into place. So is a game whose list
-//!    lets in one of its own packages with Rust for the player (#1608):
-//!    `flint build` builds that into the game's launcher, and no web player
-//!    holds it.
+//!    game, before anything is moved into place. A package the stock page
+//!    can't hold, one `flint build` took from a source or a game's own with
+//!    Rust for the player (#2197), is built into the game's web launcher, and
+//!    the player's `built_in` must name each a listed game takes at its
+//!    version and source.
 //! 3. **The listing.** `games.json`: this game's entry (from `bundle.toml`'s
-//!    `[web]`, then `--meta`, and `packages`, what its list lets in),
+//!    `[web]`, then `--meta`, `packages`, what its list lets in, and
+//!    `built_in`, what it takes that the stock page can't hold),
 //!    replacing one of the same id and keeping the rest. A folder holding one
 //!    game plays it at its bare address; with several, the bare address is
 //!    the chooser and `?game=<id>` plays one. An entry with no `packages` (no
@@ -67,7 +69,7 @@ use super::build::{self, web};
 use super::bundle::{self, BundleArgs, WebMeta};
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
-use flint_core::package::{Package, Packages, Tier};
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -201,15 +203,12 @@ fn web(args: WebArgs) -> Result<()> {
         meta.title = Some(scene_title(&root.join(&packed.scene)).unwrap_or_else(|| id.clone()));
     }
     copy_media(&mut meta, root, &staging, &id).inspect_err(|_| unstage())?;
-    // A game package's Rust runs only in the game's own launcher (#1608),
-    // whichever player this export would copy
-    refuse_own_player_parts(root, packed.packages.as_ref()).inspect_err(|_| unstage())?;
-    // A package from a source has no web launcher yet (#2171)
-    let list =
-        flint_core::project::Project::for_path(&root.join(flint_core::project::MANIFEST_FILE))
-            .ok()
-            .and_then(|p| p.packages);
-    build::web::refuse_sources(root, list.as_ref()).inspect_err(|_| unstage())?;
+    // The packages a stock page can't hold that this game lets in, from a
+    // source or its own with Rust for the player (#2197): its player must
+    // hold each, at the version and from the source this game took
+    let project =
+        flint_core::project::Project::for_path(&root.join(flint_core::project::MANIFEST_FILE)).ok();
+    let built_in = web::built_in_of(root, packed.packages.as_ref());
 
     // The player: one for every game the folder will list (#1537), built
     // from their package lists unless --player gives one, and held to them
@@ -229,17 +228,25 @@ fn web(args: WebArgs) -> Result<()> {
         Err(_) => None,
     };
     let needs = folder_needs(existing.as_ref(), &id, packed.packages.as_ref());
-    let (player, lacks) = (|| -> Result<(PathBuf, BTreeSet<String>)> {
+    let built = folder_built_in(existing.as_ref(), &id, &built_in);
+    let (player, holds) = (|| -> Result<(PathBuf, web::Holds)> {
         let player = match &args.player {
             Some(dir) => dir.clone(),
-            None => build_player(args.engine.as_deref(), union(&needs).as_ref(), root)?,
+            None => build_player(
+                args.engine.as_deref(),
+                union(&needs).as_ref(),
+                project.as_ref(),
+                &built_in,
+            )?,
         };
         check_player(&player)?;
-        let lacks = web::lacks(&player)?;
-        check_needs(&needs, &lacks, &player)?;
-        Ok((player, lacks))
+        let holds = web::holds(&player)?;
+        check_needs(&needs, &holds.lacks, &player)?;
+        check_built_in(&needs, &built, &holds.built_in, &player)?;
+        Ok((player, holds))
     })()
     .inspect_err(|_| unstage())?;
+    let lacks = &holds.lacks;
 
     if args.clean && out.join("games.json").is_file() {
         for entry in std::fs::read_dir(&out)? {
@@ -268,7 +275,8 @@ fn web(args: WebArgs) -> Result<()> {
     std::fs::rename(&staging, &dest)
         .with_context(|| format!("moving the bundle into {}", dest.display()))?;
 
-    let (mut merged, count) = merge_listing(existing, &id, &meta, packed.packages.as_ref())?;
+    let (mut merged, count) =
+        merge_listing(existing, &id, &meta, packed.packages.as_ref(), &built_in)?;
     if let Some(home) = &args.home {
         set_home(&mut merged, home);
     }
@@ -284,7 +292,10 @@ fn web(args: WebArgs) -> Result<()> {
         if packed.files.len() == 1 { "" } else { "s" },
         if count == 1 { "" } else { "s" },
     );
-    crate::output::say!("  player:    {}", player_words(&lacks));
+    crate::output::say!("  player:    {}", player_words(lacks));
+    for b in &holds.built_in {
+        crate::output::say!("             with {}", b.words());
+    }
     crate::output::say!("  serve it:  python -m http.server -d {}", out.display());
     let open = if count == 1 {
         "http://localhost:8000/".to_string()
@@ -304,6 +315,8 @@ fn web(args: WebArgs) -> Result<()> {
             "packages": packed.packages,
             "stale_lock": packed.stale_lock,
             "player_lacks": lacks,
+            "player_built_in": holds.built_in,
+            "built_in": built_in,
             "serve": format!("python -m http.server -d {}", out.display()),
             "open": open,
         })
@@ -377,7 +390,7 @@ fn mb(bytes: u64) -> String {
     format!("{:.2} MB", bytes as f64 / 1_000_000.0)
 }
 
-/// A bundle name the page's `?game=` takes (`flint_web.rs`'s `game_bundle`).
+/// A bundle name the page's `?game=` takes (`flint_player::web_host`'s `game_bundle`).
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id
@@ -472,64 +485,15 @@ fn check_player(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The game's own packages (#1562) that `on` lets in (`None`, no
-/// `[packages]` table: all of them) with Rust for the player.
-fn own_player_parts(root: &Path, on: Option<&BTreeSet<String>>) -> Vec<Package> {
-    let Some(dir) = flint_core::project::game_packages_beside(&root.join("schemas")) else {
-        return Vec::new();
-    };
-    // Read alone, a game package's requirement on an engine package is a
-    // problem across files: only the manifests that read matter here
-    Packages::read(&dir)
-        .packages
-        .into_iter()
-        .filter(|p| p.tier == Tier::Game && p.player.is_some())
-        .filter(|p| on.is_none_or(|on| on.contains(&p.name)))
-        .collect()
-}
-
-/// Refuse a game that lets in one of its own packages with a player part
-/// (#1608): `flint build` builds that crate into the game's launcher, and
-/// the web player is flint-player's own page, which holds none of it, so
-/// the scenes that use it would play without it.
-fn refuse_own_player_parts(root: &Path, on: Option<&BTreeSet<String>>) -> Result<()> {
-    let own = own_player_parts(root, on);
-    if own.is_empty() {
-        return Ok(());
-    }
-    let names: Vec<String> = own.iter().map(|p| format!("`{}`", p.name)).collect();
-    let each: Vec<String> = own
-        .iter()
-        .map(|p| {
-            format!(
-                "`{}` ([rust] player = \"{}\" in {})",
-                p.name,
-                p.player.as_deref().unwrap_or_default(),
-                flint_core::project::shown(&flint_core::project::clean_path(&p.file))
-            )
-        })
-        .collect();
-    let leave = match on {
-        Some(_) => "take its line out of [packages] to export the game without it",
-        None => "list the packages the game needs under [packages], without it, to export the rest",
-    };
-    bail!(
-        "the web player can't run {}: {} {} the game's own, with Rust for the player, which \
-         `flint build` builds into the game's own flint-player; the web player is \
-         flint-player's stock page and holds no game's crate. Play it natively (`flint build`, \
-         then `flint play`), or {leave}",
-        names.join(" and "),
-        each.join(", "),
-        if own.len() == 1 { "is" } else { "are" },
-    )
-}
-
 /// Build the web player with trunk for the packages in `on` (`None`: every
-/// package), in the site's profile: `flint build --web`'s plan (#1537).
+/// package), in the site's profile: `flint build --web`'s plan (#1537),
+/// with the game's web launcher when `built_in` names packages a stock
+/// page can't hold (#2197).
 fn build_player(
     engine: Option<&Path>,
     on: Option<&BTreeSet<String>>,
-    root: &Path,
+    project: Option<&flint_core::project::Project>,
+    built_in: &[web::BuiltIn],
 ) -> Result<PathBuf> {
     let engine = match engine {
         Some(dir) => dir.to_path_buf(),
@@ -544,11 +508,28 @@ fn build_player(
         );
     }
     let engine = build::normal(&engine);
-    let game_packages = flint_core::project::game_packages_beside(&root.join("schemas"));
-    let plan = web::plan(&engine, on, game_packages.as_deref())?;
+    let plan = web::plan(&engine, on, project)?;
+    // The plan reads what `flint build` wrote; what this game took must be
+    // what the player is built with
+    for b in built_in {
+        if !plan.built_in.contains(b) {
+            bail!(
+                "the game takes {}, which the web player planned from {} doesn't: run `flint \
+                 build --web` in the game first",
+                b.words(),
+                engine.display()
+            );
+        }
+    }
+    let with: Vec<String> = plan.built_in.iter().map(web::BuiltIn::words).collect();
     crate::output::say!(
-        "building the web player ({}) with trunk (release, web-release) into {}",
+        "building the web player ({}{}) with trunk (release, web-release) into {}",
         player_words(&plan.lacks.iter().cloned().collect()),
+        if with.is_empty() {
+            String::new()
+        } else {
+            format!("; with {}", with.join(", "))
+        },
         plan.dist.display()
     );
     web::build(&plan)?;
@@ -641,6 +622,85 @@ fn check_needs(needs: &[(String, Needs)], lacks: &BTreeSet<String>, player: &Pat
     )
 }
 
+/// The packages a stock page can't hold that each game the folder will
+/// list takes (#2197): this one's, then the others' from their games.json
+/// entries (`built_in`; none in an entry from before it).
+fn folder_built_in(
+    existing: Option<&serde_json::Value>,
+    id: &str,
+    this: &[web::BuiltIn],
+) -> Vec<(String, Vec<web::BuiltIn>)> {
+    let mut out = vec![(id.to_string(), this.to_vec())];
+    let games = existing
+        .and_then(|l| l.get("games"))
+        .and_then(|g| g.as_array());
+    for game in games.into_iter().flatten() {
+        let Some(other) = game.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if other == id {
+            continue;
+        }
+        let taken = game
+            .get("built_in")
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
+        out.push((other.to_string(), taken));
+    }
+    out
+}
+
+/// Refuse a player that doesn't hold, at its version and from its source,
+/// a package one of the folder's games takes from a source or has of its
+/// own (#2197), or that holds such a package in place of an engine package
+/// a game lists as the engine's: either would play that game with code it
+/// wasn't built for. Names the game, the package and both sides.
+fn check_built_in(
+    needs: &[(String, Needs)],
+    built: &[(String, Vec<web::BuiltIn>)],
+    holds: &[web::BuiltIn],
+    player: &Path,
+) -> Result<()> {
+    let held = |name: &str| -> String {
+        match holds.iter().find(|h| h.name == name) {
+            Some(h) => format!("it holds {}", h.words()),
+            None => "it holds none".to_string(),
+        }
+    };
+    let mut lines = Vec::new();
+    for (id, takes) in built {
+        for b in takes {
+            if !holds.contains(b) {
+                lines.push(format!("`{id}` takes {}, and {}", b.words(), held(&b.name)));
+            }
+        }
+        let lists = needs
+            .iter()
+            .find(|(n, _)| n == id)
+            .and_then(|(_, need)| need.as_ref());
+        for h in holds {
+            let listed = lists.is_some_and(|l| l.contains(&h.name));
+            if listed && !takes.iter().any(|b| b.name == h.name) {
+                lines.push(format!(
+                    "`{id}` lists the engine's {}, and the player holds {} in its place",
+                    h.name,
+                    h.words()
+                ));
+            }
+        }
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "the web player at {} can't play every game this folder lists:\n  {}\n\
+         One folder has one player: export these games into folders of their own, or build \
+         one player for them (leave out --player)",
+        player.display(),
+        lines.join("\n  ")
+    )
+}
+
 /// Copy a folder's contents over another's, leaving what's already there.
 /// A player's own `games/` or `games.json` (a site built into its dist)
 /// aren't the player's: they stay behind.
@@ -729,6 +789,7 @@ fn merge_listing(
     id: &str,
     meta: &WebMeta,
     packages: Option<&BTreeSet<String>>,
+    built_in: &[web::BuiltIn],
 ) -> Result<(serde_json::Value, usize)> {
     let mut entry = serde_json::Map::new();
     entry.insert("id".into(), id.into());
@@ -739,6 +800,11 @@ fn merge_listing(
     // builds or checks its player for this game too (#1537)
     if let Some(packages) = packages {
         entry.insert("packages".into(), serde_json::json!(packages));
+    }
+    // And what it takes that a stock page can't hold (#2197), by version
+    // and source, so a later export holds the folder's player to it too
+    if !built_in.is_empty() {
+        entry.insert("built_in".into(), serde_json::json!(built_in));
     }
     let mut root = existing.unwrap_or_else(|| serde_json::json!({ "games": [] }));
     let Some(games) = root.get_mut("games").and_then(|g| g.as_array_mut()) else {
@@ -804,15 +870,16 @@ mod tests {
             line: Some("l".into()),
             ..Default::default()
         };
-        let (one, n) = merge_listing(None, "float", &meta("SET + DRIFT"), None).unwrap();
+        let (one, n) = merge_listing(None, "float", &meta("SET + DRIFT"), None, &[]).unwrap();
         assert_eq!(n, 1);
         assert_eq!(
             one,
             serde_json::json!({ "games": [{ "id": "float", "title": "SET + DRIFT", "line": "l" }] })
         );
-        let (two, n) = merge_listing(Some(one), "kart", &meta("Flint Kart"), None).unwrap();
+        let (two, n) = merge_listing(Some(one), "kart", &meta("Flint Kart"), None, &[]).unwrap();
         assert_eq!(n, 2);
-        let (again, n) = merge_listing(Some(two), "float", &meta("Float, again"), None).unwrap();
+        let (again, n) =
+            merge_listing(Some(two), "float", &meta("Float, again"), None, &[]).unwrap();
         assert_eq!(n, 2);
         let ids: Vec<_> = again["games"]
             .as_array()
@@ -845,11 +912,12 @@ mod tests {
         for bad in ["javascript:alert(1)", "data:text/html,hi", " JavaScript:x"] {
             assert!(check_home(bad).is_err(), "{bad}");
         }
-        let (mut listing, _) = merge_listing(None, "float", &WebMeta::default(), None).unwrap();
+        let (mut listing, _) =
+            merge_listing(None, "float", &WebMeta::default(), None, &[]).unwrap();
         set_home(&mut listing, "../");
         assert_eq!(listing["home"], "../");
         let (mut again, _) =
-            merge_listing(Some(listing), "kart", &WebMeta::default(), None).unwrap();
+            merge_listing(Some(listing), "kart", &WebMeta::default(), None, &[]).unwrap();
         assert_eq!(
             again["home"], "../",
             "a later export without --home keeps it"
@@ -865,12 +933,12 @@ mod tests {
     #[test]
     fn a_games_list_is_kept_in_its_entry_and_read_back_as_its_needs() {
         let lean = set(&["engine", "physics"]);
-        let (one, _) = merge_listing(None, "kart", &WebMeta::default(), Some(&lean)).unwrap();
+        let (one, _) = merge_listing(None, "kart", &WebMeta::default(), Some(&lean), &[]).unwrap();
         assert_eq!(
             one["games"][0]["packages"],
             serde_json::json!(["engine", "physics"])
         );
-        let (two, _) = merge_listing(Some(one), "float", &WebMeta::default(), None).unwrap();
+        let (two, _) = merge_listing(Some(one), "float", &WebMeta::default(), None, &[]).unwrap();
         assert!(two["games"][1].get("packages").is_none(), "no list, no key");
 
         // Exporting a third: each listed game's needs, this one's first

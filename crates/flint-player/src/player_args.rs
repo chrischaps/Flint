@@ -4,7 +4,7 @@
 //! (`flint-player` through [`PlayerCli`], which adds `--bundle`), so a flag
 //! added here reaches both and a scene plays the same under either.
 //!
-//! The flags the web player (`bin/flint_web.rs`, from its page's query) and
+//! The flags the web player (`web_host.rs`, from its page's query) and
 //! Android (`flint-android`, from its profile) offer too are read into a
 //! [`PlayOptions`](crate::PlayOptions) ([`PlayerArgs::options`]), as theirs
 //! are, and set on the app by the one `PlayOptions::apply` (#1142); what
