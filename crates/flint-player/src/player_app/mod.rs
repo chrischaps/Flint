@@ -200,7 +200,7 @@ use flint_runtime::pad::Gilrs;
 use flint_runtime::InputState;
 pub use game_core::GameCore;
 pub use scene_prewarm::MAX_PREWARM;
-pub use state::{LaunchOptions, ProcGenMode, SceneSettings};
+pub use state::{LaunchOptions, PostSet, ProcGenMode, SceneSettings};
 pub use stats_view::StatsView;
 use std::collections::HashMap;
 use std::sync::Arc;

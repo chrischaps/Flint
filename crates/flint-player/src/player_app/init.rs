@@ -742,6 +742,12 @@ impl PlayerApp {
         let mut config = def
             .map(|def| scene_loading::post_process_config_from_def(def, styles))
             .unwrap_or_default();
+        // A playtest's --set (#2315), before --style as in `flint render`
+        for set in &self.launch.post_sets {
+            if let Err(e) = set.apply(&mut config, styles) {
+                tracing::warn!("--set {e}");
+            }
+        }
         for e in
             flint_render::stylize::apply_style_specs(&mut config, &self.launch.style_specs, styles)
         {

@@ -24,6 +24,42 @@ use std::sync::Arc;
 pub use flint_package::assets::MakeMode as ProcGenMode;
 
 /// What the host asked for before the event loop started: the command line's
+/// One post or style key a run lays over every post config it makes
+/// (#2315): `flint playtest --set post.<key>=v` and `--set <style>.<key>=v`,
+/// checked by the CLI as `flint render --set` checks them.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PostSet {
+    /// A `[post_process]` key and its value, written with
+    /// `PostProcessConfig::param_mut(key).set(value)`.
+    Post { key: String, value: toml::Value },
+    /// A style key as a `--style` word, `<style>:<key>=<value>`, written
+    /// with `StyleSpec::apply_settings`: the style stays on or off as it was.
+    Style(String),
+}
+
+impl PostSet {
+    /// Write it into `config`; a style word is read against `styles`, the
+    /// scene's user styles included.
+    pub fn apply(
+        &self,
+        config: &mut flint_render::PostProcessConfig,
+        styles: &flint_render::stylize::StyleRegistry,
+    ) -> Result<(), String> {
+        match self {
+            PostSet::Post { key, value } => config
+                .param_mut(key)
+                .ok_or_else(|| format!("post.{key} is no [post_process] key"))?
+                .set(value)
+                .map_err(|e| format!("post.{key}: {e}")),
+            PostSet::Style(word) => {
+                flint_render::stylize::StyleSpec::parse(word, styles)?
+                    .apply_settings(config, styles);
+                Ok(())
+            }
+        }
+    }
+}
+
 /// flags (`flint-player`, `flint play`), the web page's query, an Android dev
 /// profile. Set once, before `run_app`; nothing in a scene changes them.
 pub struct LaunchOptions {
@@ -119,6 +155,10 @@ pub struct LaunchOptions {
     /// user style's hot reload, so they keep winning. See
     /// [`PlayerApp::scene_post_config`](super::PlayerApp::scene_post_config).
     pub style_specs: Vec<String>,
+    /// `flint playtest --set`'s post and style keys (#2315), laid over
+    /// every post config the player makes (a scene's, a look's), before
+    /// `style_specs`, as `flint render --set` is laid before `--style`.
+    pub post_sets: Vec<PostSet>,
     /// `--style-time`: hold the post time styles (and the ocean, grain and
     /// render modes, which share it) see at this many seconds.
     pub style_time: Option<f32>,
@@ -198,6 +238,7 @@ impl Default for LaunchOptions {
             debug_mode: None,
             look: None,
             style_specs: Vec::new(),
+            post_sets: Vec::new(),
             style_time: None,
             motion_hold: None,
             save_dir: None,
@@ -247,6 +288,7 @@ impl std::fmt::Debug for LaunchOptions {
             debug_mode,
             look,
             style_specs,
+            post_sets,
             style_time,
             motion_hold,
             save_dir,
@@ -287,6 +329,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("debug_mode", debug_mode)
             .field("look", look)
             .field("style_specs", style_specs)
+            .field("post_sets", post_sets)
             .field("style_time", style_time)
             .field("motion_hold", motion_hold)
             .field("save_dir", save_dir)

@@ -2063,3 +2063,99 @@ fn a_scripts_own_player_is_who_the_interactables_measure_from() {
         "the decoy at the origin is near nobody: {d:#}"
     );
 }
+
+/// #2315's done-when: `--set <entity>.<component>.<field>=v` stages the run
+/// as `flint render --set` stages a picture. The field is in the world
+/// before any script starts, so `on_init` reads it and the input script's
+/// first check sees it; the scene file is as written, and a run without the
+/// flag starts where the file says.
+#[test]
+fn set_stages_a_field_that_on_init_reads() {
+    let dir = project(
+        "set-field",
+        "fn on_init() {\n\
+         \x20   let c = get_entity(\"crate\");\n\
+         \x20   test_log(\"at_init\", get_field(c, \"counter\", \"value\"));\n\
+         \x20   test_log(\"x_at_init\", get_position(c).x);\n\
+         }\n\
+         fn on_update() { }\n",
+        "0.0 expect crate counter.value == 7\n0.0 expect log at_init == 7\n",
+    );
+    let scene = std::fs::read(dir.join("game.scene.toml")).unwrap();
+    let (out, d) = playtest(
+        &dir,
+        &[
+            "--set",
+            "crate.counter.value=7",
+            "--set",
+            "crate.transform.position=-2,1,0",
+            "--exit-after",
+            "0.5",
+            "--dump",
+            "crate",
+        ],
+    );
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["log"]["at_init"], 7, "{d:#}");
+    assert_eq!(d["log"]["x_at_init"], -2.0, "{d:#}");
+    assert_eq!(d["entities"]["crate"]["counter"]["value"], 7, "{d:#}");
+    assert!(d["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|c| c["passed"] == true));
+    assert_eq!(std::fs::read(dir.join("game.scene.toml")).unwrap(), scene);
+
+    // Unstaged, the run starts from the file and the checks say so
+    let (out, d) = playtest(&dir, &["--exit-after", "0.5"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["log"]["at_init"], 0, "{d:#}");
+}
+
+/// A `--set` naming what the scene hasn't is the run's start failure,
+/// naming what it has, as `flint render --set` names it; a style key is
+/// read against the styles, and a key of no family is clap's refusal
+#[test]
+fn a_set_the_scene_cannot_take_fails_the_start_naming_what_is_there() {
+    let dir = project("set-miss", "fn on_update() { }\n", "");
+    let (out, d) = playtest(&dir, &["--set", "crat.counter.value=7"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "start_failed");
+    assert_eq!(kinds(&d), ["start"]);
+    let message = d["failures"][0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("--set crat.counter.value=7: no entity 'crat'"),
+        "{message}"
+    );
+    assert!(message.contains("crate"), "names the scene's: {message}");
+
+    let (out, d) = playtest(&dir, &["--set", "crate.counter.valu=7"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    let message = d["failures"][0]["message"].as_str().unwrap();
+    assert!(message.contains("no field `valu`"), "{message}");
+
+    let (out, d) = playtest(&dir, &["--set", "invert.no_such_key=1"]);
+    assert_eq!(out.status.code(), Some(1), "{d:#}");
+    assert_eq!(d["ended"], "start_failed");
+    let message = d["failures"][0]["message"].as_str().unwrap();
+    assert!(message.contains("--set invert.no_such_key=1"), "{message}");
+
+    let schemas = schemas();
+    let out = flint(
+        &dir,
+        &[
+            "playtest",
+            "game.scene.toml",
+            "--schemas",
+            &schemas,
+            "--set",
+            "post.no_such_key=1",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("post.no_such_key is no [post_process] key"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
