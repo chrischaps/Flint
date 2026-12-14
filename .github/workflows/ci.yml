@@ -299,6 +299,28 @@ jobs:
       - name: scripts/package-api-check.py --rust
         run: python3 scripts/package-api-check.py --rust --base HEAD^1
 
+  # TEMPORARY (#2141's measurement; reverted before merge)
+  package-api-measure:
+    name: package api (measure)
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: package-api-measure
+      - name: Build headers
+        timeout-minutes: 15
+        run: bash scripts/linux-build-deps.sh
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: measure
+        run: python3 scripts/package-api-check.py --measure 20 --upto HEAD^1
+
   # The package matrix (#1336, epic #1328): flint-player and flint-cli built
   # with no package, the standard set alone (what a game listing none of the
   # feature packages gets), each package alone and all of them, read from

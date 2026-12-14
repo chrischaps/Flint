@@ -65,7 +65,7 @@ pub struct AudioSubsystem {
 /// `on_init`, as the player loaded them.
 pub(super) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     // Before the load, so a bundle landing meanwhile is loaded next frame
-    let generation = flint_core::vfs::generation();
+    let generation = flint_core::vfs::generation_count();
     // The player's `--music-volume` / `--sfx-volume` / `--mute`, once a
     // run, before any sound: each holds for the whole run, under whatever
     // the game sets (#2071), a scene's buses (#2078) included
@@ -474,7 +474,7 @@ impl AudioSubsystem {
         // start. Already-loaded sounds are skipped, and an autoplay source
         // that was waiting for its file starts on the update after its
         // sound is decoded.
-        let generation = flint_core::vfs::generation();
+        let generation = flint_core::vfs::generation_count();
         if generation != self.generation {
             self.generation = generation;
             loading::load_audio_from_world(
