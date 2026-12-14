@@ -5,6 +5,7 @@
 //! flint describe            # a line a section: how many of each, and what's left out
 //! flint describe --json     # the document
 //! flint describe --files    # and the project's files: what each holds (#2185)
+//! flint describe --files=map   # only their kinds, counts and the files each reaches (#2214)
 //! flint describe --file scenes/track.scene.toml   # one of them in full, with values
 //! flint describe --book      # the book's frame page: stages against perf phases (#2260)
 //! ```
@@ -15,7 +16,9 @@
 //! owners and the file and line each is written at, a script's calls and
 //! loads, and what each file reaches for, all joined to the sections
 //! below by name. (Not `--project`: that is the global flag naming the
-//! project's folder.)
+//! project's folder.) `--files=map` is the same `project` with each file
+//! as its kind, counts and the files it reaches: the map a viewer draws
+//! first, from which it asks `--file` for the one it zooms into.
 //!
 //! Someone learning the engine, or a tool drawing it, would otherwise run
 //! six commands and join their output by guesswork. Here each part names
@@ -107,9 +110,12 @@ mod glossary;
 pub struct DescribeArgs {
     /// The project's files too, under `project.files[]`: what each holds,
     /// where each part is written and what it reaches for (#2185). Every
-    /// scene's entities and components, without their values
-    #[arg(long)]
-    pub files: bool,
+    /// scene's entities and components, without their values.
+    /// `--files=map`: each file's kind, counts and the files it reaches,
+    /// no entities (#2214)
+    #[arg(long, value_enum, value_name = "FORM", num_args = 0..=1,
+          require_equals = true, default_missing_value = "detail")]
+    pub files: Option<FilesForm>,
 
     /// One of the project's files in full, its path from the project root:
     /// `--files` with each component's values as the loaded scene holds
@@ -130,6 +136,16 @@ pub struct DescribeArgs {
     pub check_book: Option<std::path::PathBuf>,
 }
 
+/// How much of each file `--files` gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum FilesForm {
+    /// Every file in detail: entities, components, calls, reaches
+    Detail,
+    /// Each file's kind, counts and the files it reaches: the project's
+    /// map, a fraction of the size
+    Map,
+}
+
 pub fn run(args: DescribeArgs) -> Result<()> {
     if let Some(dir) = args.check_book.as_deref() {
         return book::run(dir, true);
@@ -144,7 +160,10 @@ pub fn run(args: DescribeArgs) -> Result<()> {
     let mut doc = document(&read, in_use.as_ref(), &schemas, &crate::command_tree());
     let wanted = match args.file.as_deref() {
         Some(one) => Some(files::Wanted::One(one.trim_start_matches("./"))),
-        None => args.files.then_some(files::Wanted::All),
+        None => args.files.map(|form| match form {
+            FilesForm::Detail => files::Wanted::All,
+            FilesForm::Map => files::Wanted::Map,
+        }),
     };
     if let Some(wanted) = wanted {
         let described = files::describe(&project, &read, in_use.as_ref(), wanted)?;
