@@ -22,7 +22,7 @@ pub mod protocol;
 #[cfg(target_arch = "wasm32")]
 mod exports;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -131,6 +131,26 @@ pub const LOWPASS_OPEN: f32 = bus_filter::OPEN as f32;
 /// frames each, so about every 0.1 s).
 const SWEEP_EVERY: u32 = 32;
 
+/// A level kira moves by tweens, which a command sets (#2158).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Knob {
+    /// A bus's volume, or the main track's ([`protocol::BUS_MAIN`]).
+    Volume(u8),
+    Lowpass(u8),
+    Cutoff,
+}
+
+impl Knob {
+    fn of(command: &Command) -> Option<Self> {
+        match *command {
+            Command::BusVolume { bus, .. } => Some(Knob::Volume(bus)),
+            Command::BusLowpass { bus, .. } => Some(Knob::Lowpass(bus)),
+            Command::FilterCutoff { .. } => Some(Knob::Cutoff),
+            _ => None,
+        }
+    }
+}
+
 /// kira, set up as `flint_audio::AudioEngine` sets it up on the desktop (a
 /// low-pass on the main track, music and SFX buses under it, and the
 /// game's own buses after them, each with its own low-pass), driven by
@@ -165,6 +185,13 @@ pub struct Mixer {
     watched: Vec<u32>,
     report: Vec<f64>,
     renders: u32,
+    /// The levels (a bus's volume, a low-pass) given a command since the
+    /// last render, and the commands to them that came after, in order
+    /// (#2158): kira keeps a level's latest command only, so a second one
+    /// before a render would undo the first (a set's jump to silence, then
+    /// a fade up from it), and each waits for a render of its own.
+    commanded: Vec<Knob>,
+    later: VecDeque<Command>,
     /// Commands that failed (an unknown id, a full track, an unreadable
     /// batch). The processor reports the count with its buffer stats.
     pub errors: u32,
@@ -211,6 +238,8 @@ impl Mixer {
             watched: Vec::new(),
             report: Vec::new(),
             renders: 0,
+            commanded: Vec::new(),
+            later: VecDeque::new(),
             errors: 0,
             interleaved: Vec::new(),
             planar: Vec::new(),
@@ -245,10 +274,26 @@ impl Mixer {
         );
     }
 
-    /// Apply one batch of commands, in order.
+    /// Apply one batch of commands, in order. A level's second command
+    /// since the last render waits for the next (#2158).
     pub fn apply(&mut self, batch: &[u8]) {
         let mut reader = Reader::new(batch);
         for command in reader.by_ref() {
+            if let Some(knob) = Knob::of(&command) {
+                let waiting = self.later.iter().any(|c| Knob::of(c) == Some(knob));
+                if waiting || self.commanded.contains(&knob) {
+                    self.later.push_back(command);
+                    continue;
+                }
+                self.commanded.push(knob);
+            }
+            if let Command::BusDrop { bus } = command {
+                // What waited for a bus that goes, goes with it.
+                let gone = [Knob::Volume(bus), Knob::Lowpass(bus)];
+                self.later
+                    .retain(|c| Knob::of(c).is_none_or(|k| !gone.contains(&k)));
+                self.commanded.retain(|k| !gone.contains(k));
+            }
             if self.command(command).is_none() {
                 self.errors += 1;
             }
@@ -256,6 +301,25 @@ impl Mixer {
         if reader.error.is_some() {
             self.errors += 1;
         }
+    }
+
+    /// After a render: the commands that waited for it, the first to each
+    /// level (the rest wait for the next).
+    fn apply_later(&mut self) {
+        self.commanded.clear();
+        let mut waiting = VecDeque::new();
+        while let Some(command) = self.later.pop_front() {
+            let knob = Knob::of(&command);
+            if knob.is_some_and(|k| self.commanded.contains(&k)) {
+                waiting.push_back(command);
+                continue;
+            }
+            self.commanded.extend(knob);
+            if self.command(command).is_none() {
+                self.errors += 1;
+            }
+        }
+        self.later = waiting;
     }
 
     fn sound(&self, id: u32, db: f32, rate: f32, looping: bool) -> Option<StaticSoundData> {
@@ -623,6 +687,7 @@ impl Mixer {
         self.interleaved.resize(frames * 2, 0.0);
         self.renderer.on_start_processing();
         self.renderer.process(&mut self.interleaved, 2);
+        self.apply_later();
         self.planar.resize(frames * 2, 0.0);
         let (left, right) = self.planar.split_at_mut(frames);
         for (i, &[l, r]) in self.interleaved.as_chunks::<2>().0.iter().enumerate() {
@@ -794,6 +859,51 @@ mod tests {
         }]));
         loudness(&mut m, 4);
         assert_eq!(loudness(&mut m, 4), (0.0, 0.0));
+        assert_eq!(m.errors, 0);
+    }
+
+    /// #2158: a jump to silence and a fade up from it, in one batch, are
+    /// both heard: kira keeps a level's latest command only, so the fade
+    /// waits a render, and rises from silence (-30 dB half-way up a
+    /// second's fade from -60 to 0), not from where the bus was. A command
+    /// to another level doesn't wait.
+    #[test]
+    fn a_levels_second_command_in_a_batch_waits_a_render_for_the_first() {
+        let mut m = mixer_with_tone();
+        let play = |voice, bus| Command::Play {
+            voice,
+            sound: 1,
+            target: Target::Bus(bus),
+            db: 0.0,
+            rate: 1.0,
+            pan: 0.0,
+            looping: true,
+        };
+        m.apply(&batch(&[play(1, BUS_MUSIC)]));
+        loudness(&mut m, 2);
+        let (full, _) = loudness(&mut m, 40);
+        let volume = |bus, db, tween| Command::BusVolume { bus, db, tween };
+        m.apply(&batch(&[
+            volume(BUS_MUSIC, -60.0, 0.0),
+            volume(BUS_MUSIC, 0.0, 1.0),
+            volume(BUS_SFX, -60.0, 0.0),
+        ]));
+        // The jump glides down across the render it lands in; the fade
+        // starts from silence in the next.
+        loudness(&mut m, 1);
+        let (second, _) = loudness(&mut m, 1);
+        assert!(second < full * 1e-3, "after the jump: {second}");
+        // 375 quanta a second: half-way is the 8 around 0.5 s.
+        loudness(&mut m, 182);
+        let (half, _) = loudness(&mut m, 8);
+        let db = 20.0 * (half / full).log10();
+        assert!((db - -30.0).abs() < 1.0, "half-way up: {db} dB");
+
+        // sfx went at once, in the same batch.
+        m.apply(&batch(&[play(2, BUS_SFX), volume(BUS_MUSIC, -60.0, 0.0)]));
+        loudness(&mut m, 2);
+        let (sfx, _) = loudness(&mut m, 8);
+        assert!(sfx < full * 1e-3, "{sfx}");
         assert_eq!(m.errors, 0);
     }
 
