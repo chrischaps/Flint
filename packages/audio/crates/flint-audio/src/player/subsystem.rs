@@ -5,8 +5,8 @@
 //! nothing to play them on. (A capture refuses them by name before.)
 
 use super::module::{
-    BusReadout, BusTree, HeardSound, MixReadout, PlayingSound, SoundClock, SoundCommand,
-    SoundFilter, SoundKind, SoundPlay, SoundReadout, SoundRef,
+    BusReadout, BusTree, HeardSound, MainVolume, MixReadout, PlayingSound, SoundClock,
+    SoundCommand, SoundFilter, SoundKind, SoundPlay, SoundReadout, SoundRef,
 };
 use super::{loading, system_of, system_of_mut, POLICY};
 use crate::engine::{KeyedPlay, DEFAULT_DISTANCES, DEFAULT_ROLLOFF};
@@ -575,6 +575,9 @@ impl Subsystem for AudioSubsystem {
                     system.update_levels();
                     ctx.script
                         .with_module_state(|r: &mut MixReadout| read_mix(system, r));
+                    let main = system.engine.main_volume();
+                    ctx.script
+                        .with_module_state(|m: &mut MainVolume| m.0 = Some(main));
                 }
             }
             Stage::Physics | Stage::PostPhysics => self.follow_listener(stage, ctx),

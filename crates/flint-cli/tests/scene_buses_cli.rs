@@ -170,3 +170,51 @@ fn a_send_or_a_triggers_bus_that_is_no_bus_is_told() {
         ]
     );
 }
+
+/// #2157: `master` is the main track, which no table declares. The four
+/// functions that take it (the game's and the player's volume, set and
+/// read back) pass with it; any other bus function is told, with a hint
+/// that names those four rather than asking for an `[audio.buses.master]`
+/// that would be refused.
+#[test]
+fn master_passes_where_the_main_track_is_taken_and_is_told_elsewhere() {
+    let desk = "fn on_init() {\n    set_bus_volume(\"master\", 0.5);\n    \
+         set_bus_volume(\"master\", 0.0, 2.0);\n    let v = bus_volume(\"master\");\n    \
+         set_user_bus_volume(\"master\", 0.8);\n    let u = user_bus_volume(\"master\");\n    \
+         set_bus_lowpass(\"master\", 500.0);\n}\n";
+    let dir = project(
+        "master",
+        &[
+            ("scenes/a.scene.toml", &scene("A", "", "desk.rhai")),
+            ("scripts/desk.rhai", desk),
+        ],
+    );
+    let schemas = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+    let o = Command::new(FLINT)
+        .current_dir(&dir)
+        .args(["check", "scenes/a.scene.toml", "--json", "--schemas"])
+        .arg(schemas)
+        .output()
+        .expect("run flint");
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).expect("one JSON document");
+    let told: Vec<&serde_json::Value> = doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "unknown-bus" && d["file"] == "scripts/desk.rhai")
+        .collect();
+    assert_eq!(told.len(), 1, "{told:#?}");
+    let d = told[0];
+    assert_eq!(d["line"], 7, "{d:#}");
+    let message = d["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("`set_bus_lowpass` names the bus `master`"),
+        "{message}"
+    );
+    assert_eq!(
+        d["hint"],
+        "`master` is the main track, which only set_bus_volume, bus_volume, \
+         set_user_bus_volume, user_bus_volume take",
+        "{d:#}"
+    );
+}

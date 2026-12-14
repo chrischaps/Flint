@@ -514,6 +514,14 @@ pub struct MixReadout {
     pub listener: Option<flint_core::Vec3>,
 }
 
+/// The main track's volume as the game set it (#2157), for
+/// `bus_volume("master")`: [`AudioEngine::main_volume`](crate::engine::AudioEngine::main_volume)
+/// as the frame began, beside [`MixReadout`] (a type of its own, so the
+/// readout's literal stays as it was). `None` with no sound, where every
+/// bus reads none too.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct MainVolume(pub(crate) Option<f64>);
+
 /// One bus, as [`MixReadout`] has it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BusReadout {
@@ -1287,11 +1295,17 @@ fn declare_readers(m: &mut Module<'_>) {
 
     m.func(
         "bus_volume",
-        "A bus's volume as the game set it (set_bus_volume's, before the player's own and a duck), by name.",
+        "A bus's volume as the game set it (set_bus_volume's, before the player's own and a duck), by name; master is the main track's.",
     )
     .arg("bus", Str)
     .returns(Num, "0 mutes, 1 is unity; -1.0 for no bus")
-    .run(|call, (name,)| bus(call, "bus_volume", &name).map_or(-1.0, |b| b.volume));
+    .run(|call, (name,)| {
+        if name == crate::bus::MAIN {
+            let main = call.ctx().module_state.get_mut::<MainVolume>();
+            return main.0.unwrap_or(-1.0);
+        }
+        bus(call, "bus_volume", &name).map_or(-1.0, |b| b.volume)
+    });
 
     m.func(
         "bus_lowpass",
