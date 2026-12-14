@@ -441,6 +441,18 @@ fn cliffs_whole_and_streamed() -> (
     crate::source::MadeTerrain,
     Vec<crate::source::MadeTerrain>,
 ) {
+    cliffs_whole_and_streamed_with("")
+}
+
+/// [`cliffs_whole_and_streamed`] with `more` (TOML tables) added to the
+/// end of both recipes.
+fn cliffs_whole_and_streamed_with(
+    more: &str,
+) -> (
+    std::path::PathBuf,
+    crate::source::MadeTerrain,
+    Vec<crate::source::MadeTerrain>,
+) {
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -453,7 +465,8 @@ fn cliffs_whole_and_streamed() -> (
     // As LF whatever the checkout wrote
     let text = flint_core::vfs::read_to_string(recipe)
         .unwrap()
-        .replace("\r\n", "\n");
+        .replace("\r\n", "\n")
+        + more;
     std::fs::write(dir.join("cliffs.terrain.toml"), &text).unwrap();
     let tiled = text.replacen(
         "chunk_resolution = 64\n",
@@ -581,6 +594,69 @@ fn the_cliffs_on_a_streamed_range_are_the_cliffs_drawn_whole() {
             }
         }
     }
+}
+
+/// Epic #1984's "together" on a range that streams: the Cliffs as a 2 x 2
+/// range with the close-out's forest rule added plant, tile by tile, the
+/// trees the Cliffs drawn whole plant beside their rock (#2280), each on
+/// one tile, at the same place; so no tile's tree stands in a piece or in
+/// the slot's way, though each tile places over its range's rock (#2279).
+/// Neither ticket's tests crossed the two.
+#[test]
+fn a_streamed_ranges_forest_keeps_off_its_rock_as_the_whole_ones_does() {
+    let forest = "\n[[scatter]]\nname = \"forest\"\nmodel = \"pine\"\ndensity = 0.02\n\
+                  spacing = 4.0\nslope_max = 1.2\nscale = [0.8, 1.2]\n\
+                  collider = { radius = 0.25, height = 6.0 }\n";
+    let (dir, whole, tiles) = cliffs_whole_and_streamed_with(forest);
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = |p: &crate::scatter::Placement| {
+        (p.name.clone(), p.position[0], p.position[2], p.position[1])
+    };
+    let mut want: Vec<_> = crate::scatter::placed(&whole, None)
+        .unwrap()
+        .placements
+        .iter()
+        .map(at)
+        .collect();
+    let mut got = Vec::new();
+    for (i, tile) in tiles.iter().enumerate() {
+        let share = crate::scatter::placed(tile, None).unwrap().placements;
+        assert!(!share.is_empty(), "tile {i} plants no tree");
+        got.extend(share.iter().map(at));
+    }
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    // The whole's forest beside the rock is #2280's 1,081 pines
+    assert!(want.len() > 1000, "{}", want.len());
+    assert_eq!(got.len(), want.len(), "a tree on two tiles, or on none");
+    let mut most_dy = 0.0f32;
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g.0, w.0);
+        most_dy = most_dy.max((g.3 - w.3).abs());
+        assert_eq!(
+            (g.1.to_bits(), g.2.to_bits()),
+            (w.1.to_bits(), w.2.to_bits()),
+            "{} stands elsewhere on its tile",
+            g.0
+        );
+    }
+    // ...and none of them is in the rock: each tile's rock is the whole's,
+    // so the range's keep is the whole's keep
+    let rocks = tiles[0].rocks.as_ref().unwrap();
+    let kept = got
+        .iter()
+        .filter(|(_, x, z, _)| rocks.keeps(*x, *z, 0.0))
+        .count();
+    eprintln!(
+        "streamed cliffs forest: {} trees, most dy {most_dy}",
+        got.len()
+    );
+    // A tile stands its trees on the range's heights before the carve, the
+    // whole on its carved ones: the same where no bank reaches, and the
+    // clearance keeps trees nearly clear of the banks (1.9 cm here; with
+    // `rock_clearance = 0`, 0.30 m sunk into a bank: #2304)
+    assert!(most_dy < 0.05, "a tree {most_dy} m off the whole's height");
+    assert_eq!(kept, 0, "trees on the rock's own ground");
 }
 
 /// A tile left out at the bind (#2279) draws its rock from the load: its
