@@ -815,30 +815,45 @@ def package_sources(root=REPO):
 
 def item_target(item):
     """(owner, name) of a finding's item: `flint_core::vfs::read` is
-    (`vfs`, `read`), a path's last two segments; `FlintWorld::spawn` and
-    `variant Draw::Ocean` are a type and its member, as is `field depth of
-    struct Fog` (`Fog`, `depth`). (None, name) for a lone name, None when
-    the line names nothing this can read."""
+    (`vfs`, `read`), a path's last two segments (owner None at the crate's
+    root); `FlintWorld::spawn`, `variant Draw::Ocean`, `field Fog.depth`,
+    `field depth of struct Fog` and `type Fog is no longer Send` are a type
+    and its member (`Fog`, `Send` for the last). (None, name) for a lone
+    name, None when the line names nothing this can read."""
     head = re.split(r",? (?:previously )?in (?:file )?\S*[/\\]", item)[0]
-    m = re.search(r"\b(\w+) of (?:struct|enum|union|trait) (\w+)", head)
+    m = re.search(r"\b(\w+) of (?:struct|enum|union|trait|variant) (\w+)", head)
     if m:
         return m.group(2), m.group(1)
+    m = re.search(r"\btype (\w+) is no longer (\w+)", head)
+    if m:
+        return m.group(1), m.group(2)
+    m = re.search(r"\b([A-Z]\w*)\.(\w+)", head)
+    if m:
+        return m.group(1), m.group(2)
     paths = re.findall(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+", head)
     if paths:
         seg = paths[0].split("::")
-        return seg[-2], seg[-1]
+        return (None if seg[-2].startswith("flint_") else seg[-2]), seg[-1]
     words = item_words(item)
     return (None, words[-1]) if words else None
 
 
-def named_by(crate, item, sources):
+# Lints whose break reaches every user of the type, not of the item: a field
+# or variant added breaks a literal or an exhaustive match of it, an auto
+# trait gone breaks a bound on it. Their item is new, so nothing names it
+TYPE_WIDE = re.compile(r"_added$|_adds_|auto_trait_impl_removed|_now_doc_hidden$|non_exhaustive")
+
+
+def named_by(crate, item, sources, lint=""):
     """The first package source that names a finding's item, or None. A
-    path's item (`vfs::read`) is named by a source that reaches the name
-    through the crate (`use flint_core::vfs::read`, a re-export's
-    `flint_render::SceneRenderer`) or writes `vfs::read` having reached
-    `vfs`. A member (a method, field or variant) is named by one that
-    reaches its type and writes `.name` or `::name`. A guess from the text,
-    not the compiler's: a method of the same name on another type counts."""
+    path's item (`stylize::custom::compose`) is named by a source that
+    reaches its name and its module through the crate (`use
+    flint_render::stylize::custom::{compose}`), or reaches the module and
+    writes `custom::compose`; a root item by one that
+    reaches its name. A member (a method, field or variant) by one that
+    reaches its type and writes `.name` or `::name`. A TYPE_WIDE lint's by
+    one that reaches the type. A guess from the text, not the compiler's: a
+    method of the same name on another type counts, so it errs to named."""
     ident = crate.replace("-", "_")
     target = item_target(item)
     if target is None:
@@ -849,13 +864,16 @@ def named_by(crate, item, sources):
         if f"{ident}::" not in text:
             continue
         reach = kernel_reach(ident, text)
-        if member:
+        if member and TYPE_WIDE.search(lint):
+            if owner in reach:
+                return path
+        elif member:
             if (owner in reach or name in reach) and re.search(rf"(?:\.|::){re.escape(name)}\b", text):
                 return path
-        elif name in reach:
+        elif name in reach and (owner is None or owner in reach):
             return path
         elif owner and owner in reach and re.search(rf"\b{re.escape(owner)}::{re.escape(name)}\b", text):
-            return path
+            return path  # `use flint_core::vfs;` then `vfs::read(..)`
     return None
 
 
@@ -878,7 +896,7 @@ def note_findings(crate, output, log, sources):
     found = semver_findings(output)
     named = 0
     for level, lint, item in found:
-        by = named_by(crate, item, sources)
+        by = named_by(crate, item, sources, lint)
         named += by is not None
         where = f"named in {by}" if by else "no package crate names it"
         item = re.sub(r"previously in file \S*?((?:crates|src)/)", r"previously in \1", item)
@@ -1120,6 +1138,15 @@ Failed in:
     expect("rust: a method is named through its type",
            named_by("flint-ecs", "FlintWorld::spawn, previously in file crates/a.rs:1",
                     [("p.rs", "use flint_ecs::FlintWorld;\nfn f(w: &mut FlintWorld) { w.spawn(\"a\"); }")]) == "p.rs")
+    expect("rust: the same name in another module isn't the item",
+           named_by("flint-render", "function flint_render::stylize::custom::compose, previously in file crates/a.rs:1",
+                    [("p.rs", "use flint_render::wgsl;\nfn f() { flint_render::wgsl::compose(&[]); }")]) is None)
+    expect("rust: a field added reaches every source that reaches its struct",
+           named_by("flint-core", "field Diagnostic.others in file crates/flint-core/src/diagnostic.rs:637",
+                    [("p.rs", "use flint_core::diagnostic::Diagnostic;")], "constructible_struct_adds_field") == "p.rs")
+    expect("rust: an auto trait gone is the type's",
+           item_target("type Style is no longer UnwindSafe, in crates/flint-render/src/stylize/registry.rs:127")
+           == ("Style", "UnwindSafe"))
     expect("rust: an inline path is reached up to its call",
            kernel_reach("flint_ecs", "let w = flint_ecs::FlintWorld::new();") == {"FlintWorld", "new"})
 
