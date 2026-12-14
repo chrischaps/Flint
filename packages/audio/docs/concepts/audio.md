@@ -731,18 +731,21 @@ The mixer measures what it plays. `bus_level(bus)` is how loud a bus was over th
 
 ```rust
 // A meter per bus, in dB, under whatever the game is doing to them
+// (voice is the bus the flint.toml under Mixer Buses declares)
 fn on_draw_ui() {
     let y = 40.0;
     for bus in ["music", "voice", "sfx"] {
         let rms = bus_level(bus).rms;
-        let db = if rms > 0.0 { 20.0 * rms.log() } else { -60.0 };
-        let w = 200.0 * (1.0 + db.max(-60.0) / 60.0);
-        draw_rect(20.0, y, w, 12.0, #{ color: "#7fd1ff" });
-        draw_text(230.0, y - 2.0, `${bus} ${db.to_int()} dB  duck ${bus_duck_db(bus)}`, 12.0, #{ color: "#ffffff" });
+        let db = if rms > 0.0 { max(20.0 * rms.log(10.0), -60.0) } else { -60.0 };
+        let duck = bus_duck_db(bus).round().to_int();
+        draw_rect(20.0, y, 200.0 * (1.0 + db / 60.0), 12.0, #{ color: "#7fd1ff" });
+        draw_text(230.0, y - 2.0, `${bus} ${db.round().to_int()} dB  duck ${duck}`, 12.0, #{ color: "#ffffff" });
         y += 20.0;
     }
 }
 ```
+
+`rms.log(10.0)` is the base-10 logarithm; anything quieter than -60 dB, silence too, reads -60, where the bar is empty. Write the base: `log` of one value is the script's logger, `log(message)`, which prints the level and gives back nothing.
 
 `set_bus_volume("music", 0.25)` drops music's meter by 12 dB the frame after, and so does a [duck](#ducking) as it takes the bus, which `bus_duck_db("music")` follows down its attack and back up its release. A lamp or a lip-flap reads `sound_level` of the sound that drives it. `bus_volume`, `bus_lowpass`, `sound_volume`, `sound_pitch` and `sound_position` read what the mixer holds now, a fade or a glide part way along; `sounds_playing()` counts what plays (scripts' sounds, `audio_source`s, triggers' and one-shots'), and `sounds_playing(bus)` what plays on a bus and the buses under it, counted the same way.
 
