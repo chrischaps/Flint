@@ -398,6 +398,17 @@ impl PhysicsSystem {
         self.sync.driven.insert(entity_id);
     }
 
+    /// A dynamic body its package draws between steps itself, writing its
+    /// transform each frame where the frame shows it (a game's skier, #2303):
+    /// physics doesn't take that write for a move (#1650) and gives the body
+    /// no drawn offset of its own (#1683). The step still writes its pose
+    /// back, as for any dynamic body. The dynamic counterpart of
+    /// [`drive`](Self::drive). Until the next [`clear`](Self::clear), and
+    /// whether or not its body is made yet.
+    pub fn draw_itself(&mut self, entity_id: EntityId) {
+        self.sync.draw_themselves.insert(entity_id);
+    }
+
     /// Rapier's bodies, to read.
     pub fn bodies(&self) -> &RigidBodySet {
         &self.physics_world.rigid_body_set

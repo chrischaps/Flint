@@ -390,6 +390,10 @@ pub struct PhysicsSync {
     /// Kinematic bodies a controller moves itself (`PhysicsSystem::drive`,
     /// #1618): their next pose is never read from the transform
     pub(crate) driven: HashSet<EntityId>,
+    /// Dynamic bodies a package draws itself between steps
+    /// (`PhysicsSystem::draw_itself`, #2303): a write to their transform
+    /// never moves the body (#1650), and they get no drawn offset (#1683)
+    pub(crate) draw_themselves: HashSet<EntityId>,
     /// The mass physics put on each body with a collider (#1762):
     /// `rigidbody.mass` and the properties it set from the collider's
     /// shape. A remade shape sets them again, unless something else (the
@@ -461,6 +465,7 @@ impl PhysicsSync {
         self.kin_start.clear();
         self.kin_frame_start.clear();
         self.driven.clear();
+        self.draw_themselves.clear();
         self.carried.clear();
     }
 
@@ -1370,7 +1375,11 @@ impl PhysicsSync {
             let pose = pose_of(world, entity_id);
             if pose != seen.pose {
                 seen.pose = pose;
-                placed.push((entity_id, seen.handle));
+                // A body its package draws itself: the write is where the
+                // package draws it, not a move (`draw_itself`)
+                if !self.draw_themselves.contains(&entity_id) {
+                    placed.push((entity_id, seen.handle));
+                }
             }
             let rb = world.view(entity_id, components::RIGIDBODY);
             if !rb.exists() {
