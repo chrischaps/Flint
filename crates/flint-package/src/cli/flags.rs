@@ -69,6 +69,26 @@ impl std::fmt::Debug for Flags {
     }
 }
 
+/// `cmd` with a package's group added by `augment`, still describing
+/// itself (#2140). A derived `clap::Args` sets its doc comment as the
+/// command's `about` and `long_about` when it is added, so a documented
+/// group would rename every command it joins: `flint play --help` opened
+/// with living's `CompareArgs` comment. The group brings flags, never the
+/// command's words.
+pub fn join(cmd: Command, augment: fn(Command) -> Command) -> Command {
+    let about = cmd.get_about().cloned();
+    let long_about = cmd.get_long_about().cloned();
+    let cmd = augment(cmd);
+    let cmd = match about {
+        Some(about) => cmd.about(about),
+        None => cmd.about(None::<&'static str>),
+    };
+    match long_about {
+        Some(long_about) => cmd.long_about(long_about),
+        None => cmd.long_about(None::<&'static str>),
+    }
+}
+
 /// Where a [`PackageFlags`] slot is: its command's words, and its name
 /// among the command's slots.
 pub trait FlagPlace: 'static {
@@ -164,7 +184,7 @@ impl<P: FlagPlace> Args for PackageFlags<P> {
         let before: Vec<Id> = cmd.get_arguments().map(|a| a.get_id().clone()).collect();
         let cmd = registered(P::PATH, P::SLOT)
             .into_iter()
-            .fold(cmd, |cmd, flags| (flags.augment)(cmd));
+            .fold(cmd, |cmd, flags| join(cmd, flags.augment));
         let added: Vec<Id> = cmd
             .get_arguments()
             .map(|a| a.get_id().clone())
@@ -261,6 +281,7 @@ mod tests {
         packages: PackageFlags<Here>,
     }
 
+    /// Their flags, documented as a package's group is (#2140).
     #[derive(clap::Args)]
     struct Theirs {
         #[arg(long)]
@@ -299,6 +320,21 @@ mod tests {
         let bare = command().try_get_matches_from(["here"]).unwrap();
         let owner = Owner::from_arg_matches(&bare).unwrap();
         assert!(parsed::<Theirs>(owner.packages.matches(), "theirs").is_none());
+    }
+
+    /// A slot's groups bring flags, never the command's description, even
+    /// a documented one (#2140).
+    #[test]
+    fn a_slots_flags_leave_the_commands_description_alone() {
+        let here = [Flags::of::<Theirs>(&["here"])];
+        let cmd = with_flags(&here, || {
+            Owner::augment_args(Command::new("here").about("Mine").long_about("All mine"))
+        });
+        assert!(cmd.get_arguments().any(|a| a.get_id() == "theirs"));
+        assert_eq!(cmd.get_about().unwrap().to_string(), "Mine");
+        assert_eq!(cmd.get_long_about().unwrap().to_string(), "All mine");
+        let plain = with_flags(&here, command);
+        assert!(plain.get_about().is_none() && plain.get_long_about().is_none());
     }
 
     struct First;

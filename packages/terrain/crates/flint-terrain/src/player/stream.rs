@@ -561,7 +561,7 @@ impl Streamer {
         let rock = {
             flint_core::scope!("terrain::stream::rock");
             let draw = match (ctx.renderer.as_deref_mut(), ctx.gpu) {
-                (Some(renderer), Some((device, _))) => Some((renderer, device)),
+                (Some(renderer), Some((device, queue))) => Some((renderer, device, queue)),
                 _ => None,
             };
             crate::scene::rock_parts(

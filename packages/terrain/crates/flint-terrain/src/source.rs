@@ -642,16 +642,68 @@ fn range_rocks(recipe: &Recipe, grid: &crate::rock::Grid) -> Option<Arc<crate::r
     }))
 }
 
-/// The rock a few bakes placed last: a bake's maps (held weakly, so a
-/// bake the cache let go is never mistaken for a new one at the same
-/// address), its rules, seed and grid, and what they placed.
-type PlacedRock = (
-    std::sync::Weak<TerrainMaps>,
-    Vec<crate::rock::RockRule>,
-    u64,
-    [u32; 4],
-    Arc<crate::rock::Rocks>,
-);
+/// What a few bakes made last, beside the bake they were made from: a
+/// range's rock (#2279), its trees (#2143). Each is a bake's maps (held
+/// weakly, so a bake the cache let go is never mistaken for a new one at
+/// the same address and frees what was made from it), the key of what
+/// else the making read, and what it made, shared.
+pub(crate) struct KeptByBake<K, V> {
+    kept: std::sync::Mutex<Vec<Kept<K, V>>>,
+    room: usize,
+}
+
+/// One thing kept: its bake's maps, held weakly, its key and it.
+type Kept<K, V> = (std::sync::Weak<TerrainMaps>, K, Arc<V>);
+
+impl<K: PartialEq, V> KeptByBake<K, V> {
+    /// Room for the last `room`: a scene's few recipes.
+    pub(crate) const fn new(room: usize) -> Self {
+        Self {
+            kept: std::sync::Mutex::new(Vec::new()),
+            room,
+        }
+    }
+
+    /// What `make` made from `maps` with `key`, unless the same bake (the
+    /// same maps, by `Arc`) and key made it already: then that one. It is
+    /// made outside the lock, so two threads asking at once may both make
+    /// it; the first kept is the one both are handed.
+    pub(crate) fn get_or(
+        &self,
+        maps: &Arc<TerrainMaps>,
+        key: K,
+        make: impl FnOnce() -> Arc<V>,
+    ) -> Arc<V> {
+        let find = |kept: &[Kept<K, V>]| {
+            kept.iter()
+                .find(|(m, k, _)| *k == key && m.upgrade().is_some_and(|m| Arc::ptr_eq(&m, maps)))
+                .map(|(.., v)| v.clone())
+        };
+        if let Some(found) = self.kept.lock().ok().and_then(|kept| find(&kept)) {
+            return found;
+        }
+        let made = make();
+        let Ok(mut kept) = self.kept.lock() else {
+            return made;
+        };
+        if let Some(found) = find(&kept) {
+            return found;
+        }
+        kept.retain(|(m, ..)| m.strong_count() > 0);
+        kept.push((Arc::downgrade(maps), key, made.clone()));
+        if kept.len() > self.room {
+            kept.remove(0);
+        }
+        made
+    }
+
+    /// Keep nothing: what is asked next is made again.
+    pub(crate) fn forget(&self) {
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.clear();
+        }
+    }
+}
 
 /// How many bakes' rock is kept: a scene's few recipes.
 const PLACED_ROCK_KEPT: usize = 4;
@@ -665,43 +717,16 @@ fn placed_once(
     grid: &crate::rock::Grid,
     place: &dyn Fn() -> Arc<crate::rock::Rocks>,
 ) -> Arc<crate::rock::Rocks> {
-    static PLACED: std::sync::Mutex<Vec<PlacedRock>> = std::sync::Mutex::new(Vec::new());
+    type Key = (Vec<crate::rock::RockRule>, u64, [u32; 4]);
+    static PLACED: KeptByBake<Key, crate::rock::Rocks> = KeptByBake::new(PLACED_ROCK_KEPT);
     let key = [
         grid.samples,
         grid.width.to_bits(),
         grid.depth.to_bits(),
         grid.scale.to_bits(),
     ];
-    let rules = &recipe.source.spec.rock;
-    let same = |(maps, r, seed, k, _): &PlacedRock| {
-        maps.upgrade()
-            .is_some_and(|maps| Arc::ptr_eq(&maps, &recipe.maps))
-            && r == rules
-            && *seed == recipe.seed
-            && *k == key
-    };
-    if let Some(found) = PLACED
-        .lock()
-        .ok()
-        .and_then(|placed| placed.iter().find(|p| same(p)).map(|p| p.4.clone()))
-    {
-        return found;
-    }
-    let rocks = place();
-    if let Ok(mut placed) = PLACED.lock() {
-        placed.retain(|(maps, ..)| maps.strong_count() > 0);
-        placed.push((
-            Arc::downgrade(&recipe.maps),
-            rules.clone(),
-            recipe.seed,
-            key,
-            rocks.clone(),
-        ));
-        if placed.len() > PLACED_ROCK_KEPT {
-            placed.remove(0);
-        }
-    }
-    rocks
+    let key = (recipe.source.spec.rock.clone(), recipe.seed, key);
+    PLACED.get_or(&recipe.maps, key, place)
 }
 
 /// A tile's size and place in its range of `tiles` x `tiles` (#1888):
@@ -826,6 +851,40 @@ octaves = 2
 layer = 1
 height_min = 0.5
 "#;
+
+    /// What is kept a bake (#2143) is made once a bake and key; another
+    /// key, another bake (even one equal to it) or a full store makes it
+    /// again, and a bake let go frees what was made from it.
+    #[test]
+    fn what_is_kept_a_bake_is_made_once_a_bake_and_key() {
+        let kept: KeptByBake<u32, String> = KeptByBake::new(2);
+        let made = std::cell::Cell::new(0);
+        let make = |s: &str| {
+            made.set(made.get() + 1);
+            Arc::new(s.to_string())
+        };
+        let a = Arc::new(crate::bake(&spec(SMALL), 9));
+        let first = kept.get_or(&a, 1, || make("a1"));
+        assert!(Arc::ptr_eq(&first, &kept.get_or(&a, 1, || make("again"))));
+        assert_eq!(made.get(), 1);
+        // Another key; another bake with the same maps
+        assert_eq!(*kept.get_or(&a, 2, || make("a2")), "a2");
+        let b = Arc::new((*a).clone());
+        assert_eq!(*kept.get_or(&b, 1, || make("b1")), "b1");
+        assert_eq!(made.get(), 3);
+        // Room for two: (a, 1) went first
+        assert_eq!(*kept.get_or(&a, 1, || make("a1 again")), "a1 again");
+        // A bake let go: what was made from it is freed at the next keep
+        let held = kept.get_or(&b, 1, || make("b1 again"));
+        assert_eq!(*held, "b1");
+        let weak = Arc::downgrade(&held);
+        drop((held, b));
+        kept.get_or(&a, 3, || make("a3"));
+        assert!(weak.upgrade().is_none(), "kept past its bake");
+        kept.forget();
+        assert_eq!(*kept.get_or(&a, 3, || make("a3 again")), "a3 again");
+        drop(first);
+    }
 
     /// A range's rock is placed once a bake (#2279): every tile of it that
     /// comes in after the first takes the same pieces, and another bake

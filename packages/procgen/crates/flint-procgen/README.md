@@ -293,19 +293,22 @@ Each `[[params.rock]]` entry:
 | `bank` | number ≥ 0 | `0.3` | How far up the face the snow banks against it, in metres. 0: none |
 | `bank_width` | number > 0 | `2.5` | How far out from the face the bank reaches, in metres |
 | `collider` | bool | `true` | A static collider on each piece, its hull. false: drawn only |
-| `color` | list of numbers | `[0.42, 0.42, 0.45]` | The rock's colour, sRGB |
+| `color` | list of numbers | `[0.42, 0.42, 0.45]` | The rock's colour, sRGB: what its textured face averages to |
 | `depth` | number > 0 | `4.0` | How far each piece reaches back from its face, in metres (a fin's is twice `offset`) |
+| `dip` | number -45–45 | `0.0` | How steeply the beds tilt along the line, in degrees: rising from its first point to its last, falling if under 0 |
 | `from` | `foot` \| `line` | `"foot"` | What `height` is measured from |
 | `height` | number ≥ 0 | `8.0` | How high the face stands, in metres over the ground at its foot (`from = "foot"`, varied 0.8 to 1.15) or over the ground on the line (`from = "line"`: 0 is a lip flush with a shelf) |
 | `name` | string | required | The rule's name: its seed, and its pieces' names (`<terrain>__rock_<name>_<n>`) |
 | `offset` | number ≥ 0 | `0.0` | Metres from the line to each face, never nearer round a bend: half a slot's width, half a fin's thickness |
+| `overhang` | number 0–1 | `0.4` | The share of a band's runs of pieces with a roof jutting over the face, always a metre and a half above `straight`. A fin has none, nor a line's ends |
 | `piece` | number > 0 | `5.0` | Each piece's length along the line, in metres (evened out over the line) |
 | `points` | list of number lists |  | The line, `[u, v]` map points in order (u along +X, v along +Z, 0 to 1): a `line` falloff's own. At least two |
 | `roughness` | number 0–1 | `0.85` | The rock's roughness |
 | `side` | `left` \| `right` \| `both` \| `fin` | `"left"` | Where the rock stands: left or right of the line going from its first point, both (a slot between two walls), or fin (a blade astride it, a face each side) |
 | `sink` | number ≥ 0 | `1.5` | How far under the lowest ground beneath it a piece reaches |
-| `snow` | number 0–1 | `0.7` | How white the faces that look up are with snow: 0 bare, 1 all |
+| `snow` | number 0–1 | `0.7` | How much snow its ledges hold: 0 bare, 1 every ledge white. It lies by how much a face looks up, toward the back of a ledge and high on a piece, in patches |
 | `straight` | number ≥ 0 | `2.0` | How high the face stays one plane over its foot, in metres: the band a skier slides along meets no edge. Above it the face falls back, broken |
+| `strata` | number > 0 | `1.0` | How thick the rock's beds are, a scale: 1 is beds 0.25 to 2.2 m thick. The beds lie at the same heights in every rule, so neighbouring pieces read as one face |
 
 Each `[[params.scatter]]` entry:
 

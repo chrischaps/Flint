@@ -181,7 +181,7 @@ fn a_forest_beside_the_cliffs_keeps_off_their_rock() {
     let plans = plans(&cliffs.rocks);
     assert!(
         plans.len() > 80,
-        "the Cliffs place 91 pieces: {}",
+        "the Cliffs place 99 pieces: {}",
         plans.len()
     );
     let rule = forest(None);

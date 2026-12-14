@@ -138,19 +138,130 @@ fn a_slot_round_a_bend_is_never_narrower_than_written() {
         .map(|p| [p[0] as f32 * 200.0, p[1] as f32 * 200.0])
         .collect();
     let mut nearest = f32::INFINITY;
+    let mut roofs = 0;
     for piece in &rocks.pieces {
         for p in piece.points() {
             let d = line
                 .windows(2)
                 .map(|w| point_segment([p[0], p[2]], w[0], w[1]))
                 .fold(f32::INFINITY, f32::min);
-            nearest = nearest.min(d);
+            if piece.roof {
+                // A roof may jut into the slot, but only over a skier's
+                // head: the ground's 10 m, `straight`'s 2 and the clearance
+                assert!(
+                    d >= 3.5 - 0.25 * 3.5 - 1e-3,
+                    "a roof juts {d} m from the line"
+                );
+                assert!(
+                    p[1] >= 10.0 + 2.0 + ROOF_CLEAR - 1e-3,
+                    "a roof hangs at {} m",
+                    p[1]
+                );
+            } else {
+                nearest = nearest.min(d);
+            }
         }
+        roofs += usize::from(piece.roof);
     }
     assert!(
         (nearest - 3.5).abs() < 1e-3,
-        "the nearest rock is {nearest} m from the line"
+        "the nearest wall is {nearest} m from the line"
     );
+    assert!(roofs > 0, "no roof over the slot");
+}
+
+#[test]
+fn a_walls_pieces_vary_in_length_and_its_roofs_run_together() {
+    let height = flat();
+    let rules = [rule(
+        "wall",
+        "points = [[0.1, 0.5], [0.9, 0.5]]\nheight = 14\ndepth = 8\nstraight = 2.5\noverhang = 1",
+    )];
+    let rocks = place(&rules, &ground(&height), 4);
+    let walls: Vec<&Piece> = rocks.pieces.iter().filter(|p| !p.roof).collect();
+    let lengths: Vec<f32> = walls.iter().map(|p| p.half).collect();
+    let (short, long) = lengths
+        .iter()
+        .fold((f32::INFINITY, 0.0f32), |(s, l), &h| (s.min(h), l.max(h)));
+    assert!(long - short > 0.5, "pieces from {short} to {long} m half");
+    // Every piece inside the line's ends has its roof at `overhang = 1`, at
+    // one height along a run, never under the band and its clearance
+    let roofs: Vec<&Piece> = rocks.pieces.iter().filter(|p| p.roof).collect();
+    assert_eq!(roofs.len(), walls.len() - 2, "a roof a piece but the ends");
+    for roof in &roofs {
+        let low = roof
+            .points()
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            low >= 10.0 + 2.5 + ROOF_CLEAR - 1e-3,
+            "a roof's underside at {low}"
+        );
+        assert!(inside_any(&walls, roof.centre()) || roof.faces.len() >= 6);
+    }
+    // A roof juts past the face (the line, z = 100; the rock is at z < 100)
+    // over the band, and no wall does
+    assert!(roofs
+        .iter()
+        .all(|r| r.points().iter().any(|p| p[2] > 100.0 + 0.3)));
+    assert!(walls
+        .iter()
+        .all(|w| w.points().iter().all(|p| p[2] <= 100.0 + 1e-3)));
+}
+
+fn inside_any(pieces: &[&Piece], p: V3) -> bool {
+    pieces.iter().any(|piece| inside(piece, p, 0.0))
+}
+
+#[test]
+fn snow_lies_on_what_looks_up_and_the_rock_is_textured_by_its_beds() {
+    let height = flat();
+    let rules = [rule(
+        "wall",
+        "points = [[0.2, 0.5], [0.8, 0.5]]\nheight = 12\nsnow = 1",
+    )];
+    let rocks = place(&rules, &ground(&height), 9);
+    let (mut rock, mut snow) = (MeshPart::default(), MeshPart::default());
+    for piece in rocks.of_rule(0) {
+        piece.mesh(&rules[0], &mut rock, &mut snow);
+    }
+    assert!(rock.triangles() > 0 && snow.triangles() > 0);
+    assert_eq!(rock.positions.len() % 3, 0);
+    // Snow only on faces that look up, opaque, some of it deep (whitest)
+    assert!(snow.normals.iter().all(|n| n[1] > 0.4));
+    assert!(snow.colors.iter().all(|c| c[3] == 1.0));
+    assert!(snow.colors.iter().any(|c| c[2] > 0.99));
+    // Less of it than of the faces it lies on: it lies in patches
+    let area = |part: &MeshPart, up: bool| -> f32 {
+        (0..part.triangles())
+            .filter(|&t| !up || part.normals[3 * t][1] > 0.4)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|k| part.positions[3 * t + k]);
+                0.5 * dot(cross(sub(b, a), sub(c, a)), cross(sub(b, a), sub(c, a))).sqrt()
+            })
+            .sum()
+    };
+    let (lying, under) = (area(&snow, false), area(&rock, true));
+    assert!(
+        lying > 0.1 * under && lying < 0.98 * under,
+        "{lying} m² of snow on {under}"
+    );
+    // A face that stands is unrolled with v down its height, so a bed is
+    // one height: two corners at one height on one face share their v
+    for tri in 0..rock.triangles() {
+        let n = rock.normals[3 * tri];
+        if n[1].abs() > 0.75 {
+            continue;
+        }
+        for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+            let (pa, pb) = (rock.positions[3 * tri + a], rock.positions[3 * tri + b]);
+            if (pa[1] - pb[1]).abs() < 1e-4 {
+                let (va, vb) = (rock.uvs[3 * tri + a][1], rock.uvs[3 * tri + b][1]);
+                assert!((va - vb).abs() < 1e-3, "v {va} against {vb} at one height");
+            }
+        }
+    }
 }
 
 #[test]
@@ -330,6 +441,18 @@ fn cliffs_whole_and_streamed() -> (
     crate::source::MadeTerrain,
     Vec<crate::source::MadeTerrain>,
 ) {
+    cliffs_whole_and_streamed_with("")
+}
+
+/// [`cliffs_whole_and_streamed`] with `more` (TOML tables) added to the
+/// end of both recipes.
+fn cliffs_whole_and_streamed_with(
+    more: &str,
+) -> (
+    std::path::PathBuf,
+    crate::source::MadeTerrain,
+    Vec<crate::source::MadeTerrain>,
+) {
     static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(
@@ -342,7 +465,8 @@ fn cliffs_whole_and_streamed() -> (
     // As LF whatever the checkout wrote
     let text = flint_core::vfs::read_to_string(recipe)
         .unwrap()
-        .replace("\r\n", "\n");
+        .replace("\r\n", "\n")
+        + more;
     std::fs::write(dir.join("cliffs.terrain.toml"), &text).unwrap();
     let tiled = text.replacen(
         "chunk_resolution = 64\n",
@@ -427,7 +551,7 @@ fn the_cliffs_on_a_streamed_range_are_the_cliffs_drawn_whole() {
     let (dir, whole, tiles) = cliffs_whole_and_streamed();
     let _ = std::fs::remove_dir_all(&dir);
     let (mut want, all) = spawned_pieces(&whole, "t", true);
-    assert_eq!(all.pieces, 91, "the Cliffs' 91 pieces (its README)");
+    assert_eq!(all.pieces, 99, "the Cliffs' 99 pieces (its README)");
     let mut got = Vec::new();
     for (i, tile) in tiles.iter().enumerate() {
         let (pieces, spawned) = spawned_pieces(tile, "t", true);
@@ -472,6 +596,69 @@ fn the_cliffs_on_a_streamed_range_are_the_cliffs_drawn_whole() {
     }
 }
 
+/// Epic #1984's "together" on a range that streams: the Cliffs as a 2 x 2
+/// range with the close-out's forest rule added plant, tile by tile, the
+/// trees the Cliffs drawn whole plant beside their rock (#2280), each on
+/// one tile, at the same place; so no tile's tree stands in a piece or in
+/// the slot's way, though each tile places over its range's rock (#2279).
+/// Neither ticket's tests crossed the two.
+#[test]
+fn a_streamed_ranges_forest_keeps_off_its_rock_as_the_whole_ones_does() {
+    let forest = "\n[[scatter]]\nname = \"forest\"\nmodel = \"pine\"\ndensity = 0.02\n\
+                  spacing = 4.0\nslope_max = 1.2\nscale = [0.8, 1.2]\n\
+                  collider = { radius = 0.25, height = 6.0 }\n";
+    let (dir, whole, tiles) = cliffs_whole_and_streamed_with(forest);
+    let _ = std::fs::remove_dir_all(&dir);
+    let at = |p: &crate::scatter::Placement| {
+        (p.name.clone(), p.position[0], p.position[2], p.position[1])
+    };
+    let mut want: Vec<_> = crate::scatter::placed(&whole, None)
+        .unwrap()
+        .placements
+        .iter()
+        .map(at)
+        .collect();
+    let mut got = Vec::new();
+    for (i, tile) in tiles.iter().enumerate() {
+        let share = crate::scatter::placed(tile, None).unwrap().placements;
+        assert!(!share.is_empty(), "tile {i} plants no tree");
+        got.extend(share.iter().map(at));
+    }
+    want.sort_by(|a, b| a.0.cmp(&b.0));
+    got.sort_by(|a, b| a.0.cmp(&b.0));
+    // The whole's forest beside the rock is #2280's 1,081 pines
+    assert!(want.len() > 1000, "{}", want.len());
+    assert_eq!(got.len(), want.len(), "a tree on two tiles, or on none");
+    let mut most_dy = 0.0f32;
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g.0, w.0);
+        most_dy = most_dy.max((g.3 - w.3).abs());
+        assert_eq!(
+            (g.1.to_bits(), g.2.to_bits()),
+            (w.1.to_bits(), w.2.to_bits()),
+            "{} stands elsewhere on its tile",
+            g.0
+        );
+    }
+    // ...and none of them is in the rock: each tile's rock is the whole's,
+    // so the range's keep is the whole's keep
+    let rocks = tiles[0].rocks.as_ref().unwrap();
+    let kept = got
+        .iter()
+        .filter(|(_, x, z, _)| rocks.keeps(*x, *z, 0.0))
+        .count();
+    eprintln!(
+        "streamed cliffs forest: {} trees, most dy {most_dy}",
+        got.len()
+    );
+    // A tile stands its trees on the range's heights before the carve, the
+    // whole on its carved ones: the same where no bank reaches, and the
+    // clearance keeps trees nearly clear of the banks (1.9 cm here; with
+    // `rock_clearance = 0`, 0.30 m sunk into a bank: #2304)
+    assert!(most_dy < 0.05, "a tree {most_dy} m off the whole's height");
+    assert_eq!(kept, 0, "trees on the rock's own ground");
+}
+
 /// A tile left out at the bind (#2279) draws its rock from the load: its
 /// meshes alone, which are its share of the whole's triangles, with no
 /// piece to collide; and coming in, its pieces join the mesh standing
@@ -490,7 +677,7 @@ fn a_tile_left_out_draws_its_rock_and_its_pieces_come_in_with_it() {
     assert_eq!((out.pieces, out_ids.len()), (0, 0));
     assert!(!out.meshes.is_empty());
     let (_, whole) = spawned_pieces(tile, "t", true);
-    let triangles = |s: &Spawned| -> usize { s.meshes.iter().map(|m| m.indices.len()).sum() };
+    let triangles = |s: &Spawned| -> usize { s.meshes.iter().map(|m| m.triangles()).sum() };
     assert_eq!(triangles(&out), triangles(&whole));
     let colliders =
         |world: &flint_ecs::FlintWorld| world.entities_with_components(&["collider"]).len();
