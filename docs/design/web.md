@@ -257,7 +257,15 @@ sunprint` builds just that game for a local trial.
 - no `navigator.gpu`, or no adapter from `requestAdapter()`: the game's
   film from chaps.dev, full-bleed and muted, with the reason and the
   browsers that play it. A missing adapter gets its own reason (hardware
-  acceleration off, or a blocklisted GPU);
+  acceleration off, or a blocklisted GPU). A film with a sound track
+  (FlintKart's race, #2161) gets an Unmute switch top right, shown once the
+  browser says so: Firefox's `mozHasAudio` and Safari's `audioTracks` at the
+  metadata, and in Chrome, which has neither, `webkitAudioDecodedByteCount`,
+  which a muted film fills by its first frame (4 KB of the race; a film
+  with none decided after two seconds). The press is the gesture that lets
+  it play aloud, the sound rising over half a second; muting again keeps it
+  playing. Under `prefers-reduced-motion` the film has the browser's
+  controls instead;
 - otherwise the gate takes the game's title and line from `games.json`
   (not the scene file's name), and the player loads.
 

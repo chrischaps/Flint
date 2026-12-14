@@ -262,6 +262,37 @@
       }
       .door.film .words { position: relative; z-index: 2; padding: 0 clamp(16px, 5vw, 56px) clamp(22px, 6vh, 56px); }
       .door.film .caption { margin: 0 0 18px; font-size: 13px; font-style: italic; opacity: 0.6; }
+      /* A film with a sound track (#2161) plays muted, as a browser lets a
+         page autoplay only that, and gets this switch, top right, once the
+         browser says the film has sound. */
+      .door.film .sound {
+        position: fixed; z-index: 2;
+        top: max(14px, env(safe-area-inset-top)); right: max(14px, env(safe-area-inset-right));
+        display: inline-flex; align-items: center; gap: 9px;
+        padding: 9px 15px 9px 12px; border: 0; border-radius: 999px; cursor: pointer;
+        color: #fff; background: rgba(13, 18, 41, 0.42);
+        box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 8px 24px rgba(0, 0, 0, 0.22);
+        backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+        font: 500 11px/1 ui-sans-serif, system-ui, sans-serif;
+        letter-spacing: 0.2em; text-transform: uppercase;
+        opacity: 0; transform: translateY(-4px);
+        transition: opacity 0.6s ease, transform 0.6s ease, background 0.25s ease, box-shadow 0.25s ease;
+      }
+      .door.film .sound[hidden] { display: none; }
+      .door.film .sound[data-shown] { opacity: 0.88; transform: none; }
+      .door.film .sound:focus-visible { outline: 1.5px solid rgba(255, 255, 255, 0.7); outline-offset: 3px; }
+      @media (hover: hover) {
+        .door.film .sound[data-shown]:hover {
+          opacity: 1; background: rgba(13, 18, 41, 0.62);
+          box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 8px 24px rgba(0, 0, 0, 0.28);
+        }
+      }
+      .door.film .sound:active { transform: scale(0.97); }
+      .door.film .sound svg { width: 16px; height: 16px; flex: none; overflow: visible; }
+      .door.film .sound .waves path { transition: opacity 0.3s ease; }
+      .door.film .sound .cross { transition: opacity 0.3s ease; }
+      .door.film .sound[data-on] .cross, .door.film .sound:not([data-on]) .waves path { opacity: 0; }
+      html[data-embed] .door.film .sound { padding: 8px 12px 8px 10px; font-size: 10px; }
       html[data-embed] .door.film h1 { font-size: clamp(22px, 5vw, 32px); }
       html[data-embed] .door.film .where, html[data-embed] .door.film .caption { display: none; }
 
@@ -795,6 +826,8 @@
             });
             video.setAttribute("aria-label", `A film of ${title}`);
             parts.push(video);
+            // Still, the film has the browser's own controls, mute included.
+            if (!still) parts.push(soundSwitch(video));
             if (entry.film) words.append(el("p", { className: "caption", textContent: entry.film }));
           } else if (entry && entry.poster) {
             parts.push(el("img", { src: entry.poster, alt: `${title}, in the game` }));
@@ -803,6 +836,83 @@
             words.append(el("a", { className: "more", href: entry.page, target: "_blank", rel: "noopener", textContent: `About ${title}` }));
           }
           door("film", ...parts, words);
+        }
+
+        // The film door's sound switch (#2161). The film autoplays muted,
+        // the one way a browser lets a page start it; the switch shows once
+        // the browser says the film has a sound track, and a press is the
+        // gesture that lets it play aloud. A film with no sound gets none.
+        function soundSwitch(video) {
+          const button = el("button", { type: "button", className: "sound", hidden: true });
+          button.innerHTML =
+            '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"' +
+            ' stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+            '<path d="M4 9.5h3.2L12 5.5v13l-4.8-4H4z" fill="currentColor"/>' +
+            '<g class="waves"><path d="M15.6 9.2a4 4 0 0 1 0 5.6"/><path d="M18.4 6.6a7.8 7.8 0 0 1 0 10.8"/></g>' +
+            '<path class="cross" d="M16.2 9.6l4.8 4.8M21 9.6l-4.8 4.8"/></svg><span></span>';
+          const label = button.querySelector("span");
+          const show = () => {
+            const on = !video.muted;
+            button.toggleAttribute("data-on", on);
+            label.textContent = on ? "Mute" : "Unmute";
+            button.title = on ? "Mute the film" : "Hear the film";
+          };
+          show();
+          button.addEventListener("click", () => {
+            video.muted = !video.muted;
+            if (!video.muted) {
+              fadeIn(video);
+              // Low-power modes may have kept even a muted film still.
+              if (video.paused) video.play().catch(() => {});
+            }
+          });
+          video.addEventListener("volumechange", show);
+
+          const asks = ["loadedmetadata", "loadeddata", "timeupdate"];
+          const ask = () => {
+            const sound = filmSound(video);
+            if (sound === null) return;
+            asks.forEach((e) => video.removeEventListener(e, ask));
+            if (!sound) return;
+            button.hidden = false;
+            requestAnimationFrame(() => requestAnimationFrame(() => button.toggleAttribute("data-shown", true)));
+          };
+          asks.forEach((e) => video.addEventListener(e, ask));
+          return button;
+        }
+
+        // Whether a film has a sound track: true, false, or null while the
+        // browser can't say yet. Firefox says at the metadata (mozHasAudio),
+        // Safari too (audioTracks); Chrome has neither and counts the audio
+        // bytes it decoded, which it does for a muted film by its first
+        // frame (4 KB of the kart's race there; 0 for a film without sound).
+        // Two seconds in with none decoded, it has none.
+        function filmSound(video) {
+          if (video.readyState < HTMLMediaElement.HAVE_METADATA) return null;
+          if (typeof video.mozHasAudio === "boolean") return video.mozHasAudio;
+          if (video.audioTracks) return video.audioTracks.length > 0;
+          if (typeof video.webkitAudioDecodedByteCount === "number") {
+            if (video.webkitAudioDecodedByteCount > 0) return true;
+            return video.currentTime > 2 ? false : null;
+          }
+          return false;
+        }
+
+        // The sound comes up over half a second rather than all at once.
+        // (iOS keeps volume at 1: there it simply starts.)
+        const fades = new WeakMap();
+        function fadeIn(video) {
+          const start = performance.now();
+          const mine = {};
+          fades.set(video, mine);
+          video.volume = 0;
+          const step = (now) => {
+            if (video.muted || fades.get(video) !== mine) return;
+            const t = Math.min(1, (now - start) / 500);
+            video.volume = t * t;
+            if (t < 1) requestAnimationFrame(step);
+          };
+          requestAnimationFrame(step);
         }
 
         function list(games, unknown) {

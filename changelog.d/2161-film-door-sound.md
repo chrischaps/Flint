@@ -1,0 +1,4 @@
+### The web page's film door has a sound switch when the game's film has sound (#2161)
+**Package.** engine
+**What changed.** Where a browser can't play the game (no WebGPU), the page shows the game's `video` from `games.json`, muted, since a browser autoplays only a muted film. It had no way to turn the sound on. Now a film with a sound track gets an Unmute switch at the top right, shown once the browser says the film has sound (`mozHasAudio` in Firefox, `audioTracks` in Safari, decoded audio bytes in Chrome). A press plays the film aloud, its sound rising over half a second, and a second press mutes it while it keeps playing. A film with no sound track shows no switch, and under `prefers-reduced-motion` the film keeps the browser's own controls, mute included.
+**What to do.** Nothing. To give a game's film door sound, ship a `video` with an audio track; there is no key to set.
