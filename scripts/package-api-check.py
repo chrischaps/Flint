@@ -802,33 +802,59 @@ def kernel_reach(crate_ident, text):
     return words
 
 
-def package_sources():
-    """[(path, text)] of every package crate's `src/` here: what a change to
-    a kernel crate could break. An outside package's (rhythm's) isn't."""
+def package_sources(root=REPO):
+    """[(path, text)] of every package crate's `src/` in a checkout: what a
+    change to a kernel crate could break. Read at the base, where a PR that
+    renames an item hasn't yet moved its callers. An outside package's
+    (rhythm's) isn't here."""
     out = []
-    for path in sorted((REPO / "packages").glob("*/crates/*/src/**/*.rs")):
-        out.append((path.relative_to(REPO).as_posix(), path.read_text(encoding="utf-8", errors="replace")))
+    for path in sorted((Path(root) / "packages").glob("*/crates/*/src/**/*.rs")):
+        out.append((path.relative_to(root).as_posix(), path.read_text(encoding="utf-8", errors="replace")))
     return out
 
 
-def named_by(crate, item, sources):
-    """The first package source that names a finding's item, or None: one
-    that reaches some identifier of the item through the crate and holds
-    every identifier of it but its modules as a word. Loose (a `read` anywhere counts once
-    `flint_core::vfs` is reached), so "nobody names it" is the sure side."""
-    ident = crate.replace("-", "_")
+def item_target(item):
+    """(owner, name) of a finding's item: `flint_core::vfs::read` is
+    (`vfs`, `read`), a path's last two segments; `FlintWorld::spawn` and
+    `variant Draw::Ocean` are a type and its member, as is `field depth of
+    struct Fog` (`Fog`, `depth`). (None, name) for a lone name, None when
+    the line names nothing this can read."""
+    head = re.split(r",? (?:previously )?in (?:file )?\S*[/\\]", item)[0]
+    m = re.search(r"\b(\w+) of (?:struct|enum|union|trait) (\w+)", head)
+    if m:
+        return m.group(2), m.group(1)
+    paths = re.findall(r"[A-Za-z_]\w*(?:::[A-Za-z_]\w*)+", head)
+    if paths:
+        seg = paths[0].split("::")
+        return seg[-2], seg[-1]
     words = item_words(item)
-    # A module on the item's path needn't be written: a re-export
-    # (`flint_render::SceneRenderer`) reaches the item without it
-    modules = set(re.findall(r"\b([a-z_][a-z0-9_]*)::", item))
-    needed = [w for w in words if w not in modules]
+    return (None, words[-1]) if words else None
+
+
+def named_by(crate, item, sources):
+    """The first package source that names a finding's item, or None. A
+    path's item (`vfs::read`) is named by a source that reaches the name
+    through the crate (`use flint_core::vfs::read`, a re-export's
+    `flint_render::SceneRenderer`) or writes `vfs::read` having reached
+    `vfs`. A member (a method, field or variant) is named by one that
+    reaches its type and writes `.name` or `::name`. A guess from the text,
+    not the compiler's: a method of the same name on another type counts."""
+    ident = crate.replace("-", "_")
+    target = item_target(item)
+    if target is None:
+        return None
+    owner, name = target
+    member = owner is not None and owner[:1].isupper()
     for path, text in sources:
         if f"{ident}::" not in text:
             continue
         reach = kernel_reach(ident, text)
-        if words and not reach.intersection(words):
-            continue
-        if all(re.search(rf"\b{re.escape(w)}\b", text) for w in needed):
+        if member:
+            if (owner in reach or name in reach) and re.search(rf"(?:\.|::){re.escape(name)}\b", text):
+                return path
+        elif name in reach:
+            return path
+        elif owner and owner in reach and re.search(rf"\b{re.escape(owner)}::{re.escape(name)}\b", text):
             return path
     return None
 
@@ -941,7 +967,7 @@ def cmd_rust(base_rev):
                 print(output + log)
                 print(f"note  {crate}: cargo semver-checks couldn't finish (exit {code}); a note, not a failure")
                 continue
-            sources = sources if sources is not None else package_sources()
+            sources = sources if sources is not None else package_sources(tree_of(base_rev))
             found, named = note_findings(crate, output, log, sources)
             if code == 100 and not found:
                 print(f"note  {crate}: cargo semver-checks found a break this script couldn't read (above)")
@@ -971,7 +997,6 @@ def cmd_measure(count, upto):
                for p in meta["packages"] if p["name"] in KERNEL_NOTED}
     log = git("log", "--first-parent", "--format=%H %s", f"-{count}", upto, "--", *folders.values(), check=True)
     commits = [line.split(" ", 1) for line in log.stdout.splitlines()]
-    sources = package_sources()
     tree = REPO / "target" / "semver-measure"
     target = REPO / "target" / "semver-measure-target"
     store = REPO / "target" / "semver-measure-json"
@@ -986,6 +1011,8 @@ def cmd_measure(count, upto):
             jsons = {}
             for side, rev in (("old", f"{sha}^1"), ("new", sha)):
                 git("checkout", "--detach", "--force", rev, cwd=tree, check=True)
+                if side == "old":
+                    sources = package_sources(tree)
                 for crate in touched:
                     try:
                         out = rustdoc_json(crate, tree, target)
@@ -1087,6 +1114,12 @@ Failed in:
            named_by("flint-core", got[1][2], sources) is None)
     expect("rust: a field of a struct reached names it",
            named_by("flint-core", got[2][2], sources) == "packages/x/crates/flint-x/src/a.rs")
+    common = [("packages/z/crates/flint-z/src/c.rs", "use flint_core::vfs;\nlet current = vfs::read(p);")]
+    expect("rust: a common word beside a reached module isn't the item",
+           named_by("flint-core", "function flint_core::vfs::current, previously in file crates/a.rs:1", common) is None)
+    expect("rust: a method is named through its type",
+           named_by("flint-ecs", "FlintWorld::spawn, previously in file crates/a.rs:1",
+                    [("p.rs", "use flint_ecs::FlintWorld;\nfn f(w: &mut FlintWorld) { w.spawn(\"a\"); }")]) == "p.rs")
     expect("rust: an inline path is reached up to its call",
            kernel_reach("flint_ecs", "let w = flint_ecs::FlintWorld::new();") == {"FlintWorld", "new"})
 
