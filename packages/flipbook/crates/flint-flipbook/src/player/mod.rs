@@ -44,7 +44,7 @@ impl Package for FlipbookPackage {
             ),
         }
         registry
-            .scene_subsystem(for_scene)
+            .named_subsystem(PACKAGE_NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&FLIPBOOK_MODULE]);
     }

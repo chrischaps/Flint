@@ -21,7 +21,7 @@ impl Package for Toy {
     /// enabled where a spring is.
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(for_scene)
+            .named_subsystem("toy", for_scene)
             .script_modules(&[&TOY_MODULE]);
     }
 }

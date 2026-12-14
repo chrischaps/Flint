@@ -138,7 +138,7 @@ impl Package for AnimationPackage {
     /// capture's animation (`flint render --anim-time`).
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(subsystem::for_scene)
+            .named_subsystem(subsystem::NAME, subsystem::for_scene)
             .policy(crate::POLICY)
             .when_left_out(left_out)
             .script_modules(&[&ANIMATION_MODULE, &TWEEN_MODULE])

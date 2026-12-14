@@ -67,7 +67,7 @@ impl Package for AudioPackage {
     /// a host opens the sound, and its debug view and panel.
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(subsystem::for_scene)
+            .named_subsystem(POLICY, subsystem::for_scene)
             .policy(POLICY)
             .when_left_out(left_out)
             .every_scene_modules(&[&module::AUDIO_MODULE])

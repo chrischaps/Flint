@@ -507,7 +507,7 @@ fn warnings_report(messages: Vec<Warning>) -> WarningsReport {
 }
 
 /// Bring the scene up as `flint-player` would, with no window or sound.
-fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
+pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     if options.frame_step.is_nan() || options.frame_step <= 0.0 {
         anyhow::bail!("--frame-step must be over 0 (got {})", options.frame_step);
     }

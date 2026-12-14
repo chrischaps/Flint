@@ -20,7 +20,7 @@ use std::path::Path;
 use flint_core::package::InUse;
 use flint_core::project::{AssetKind, Project};
 use flint_ecs::FlintWorld;
-use flint_package::{SceneCtx, Subsystem};
+use flint_package::SceneCtx;
 use flint_render::style_mask::STYLE_MASK_COMPONENT;
 
 use crate::packages::Without;
@@ -33,11 +33,13 @@ mod comp {
 /// without it, when its manifest's `[without]` doesn't say.
 pub(crate) const DOES: &str = "do nothing in this build";
 
-/// The kernel's builder for each package the run lacks (one it has a part
-/// of, which the launcher didn't register): a scene that uses one hears,
-/// once, what it uses of it and what that does here. With the package
-/// registered it says nothing; the package's own builder runs the scene.
-pub(crate) fn unbuilt(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
+/// The kernel's line for each package the run lacks (one it has a part of,
+/// which the launcher didn't register): a scene that uses one hears, once,
+/// what it uses of it and what that does here. With the package registered
+/// it says nothing; the package's own builder runs the scene. Said first by
+/// `subsystem::build_for_scene`, where it was a builder that built nothing
+/// until #2204.
+pub(crate) fn unbuilt(ctx: &SceneCtx) {
     for without in crate::packages::WITHOUT {
         if ctx.registry.has(without.package) {
             continue;
@@ -48,7 +50,6 @@ pub(crate) fn unbuilt(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
             tracing::warn!(target: "load", "{line}");
         }
     }
-    None
 }
 
 /// The style files the scene's search lists that `without`'s package reads

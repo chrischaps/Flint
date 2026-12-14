@@ -205,7 +205,7 @@ physics' own resource when physics becomes a package.
 
 | What | How a package registers it | Today |
 |---|---|---|
-| Scene subsystems | `registry.scene_subsystem(build)`, where `build: fn(&mut SceneCtx) -> Option<Box<dyn Subsystem>>` | `for_scene` in a file of `player_app/subsystems/`, listed by `build.rs` |
+| Scene subsystems | `registry.named_subsystem(name, build)` (#2204; `scene_subsystem(build)` before, which gives no name), where `build: fn(&mut SceneCtx) -> Option<Box<dyn Subsystem>>` and `name` is its subsystem's `name()` | `for_scene` in a file of `player_app/subsystems/`, listed by `build.rs` |
 | Policy names | `registry.policy("living")` | the file's `POLICY` |
 | Script modules | `registry.script_modules(&[&MODULE])`, declared for every scene and enabled while the subsystem runs (#698) | `SCRIPT_MODULES`, gathered by `flint_player::script_system()` |
 | Debug keys | `registry.debug_keys(GROUP)` (#717) | `DEBUG_KEYS` |

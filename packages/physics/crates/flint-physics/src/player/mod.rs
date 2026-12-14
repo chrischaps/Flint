@@ -65,7 +65,7 @@ impl Package for PhysicsPackage {
         registry
             .run_resources(put)
             .scene_read(colliders::read_requests)
-            .scene_subsystem(subsystem::for_scene)
+            .named_subsystem(PACKAGE_NAME, subsystem::for_scene)
             .when_left_out(left_out)
             .policy(flint_runtime::state::PHYSICS)
             .script_modules(&[
