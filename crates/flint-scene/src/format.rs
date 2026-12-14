@@ -554,6 +554,27 @@ pub struct EnvironmentDef {
     /// (#627). Absent = true.
     #[serde(default)]
     pub default_lights: Option<bool>,
+    /// What a metre of the water the scene is under takes of red, green
+    /// and blue from light passing through it. Unset: no water.
+    #[serde(default)]
+    pub water_absorption: Option<[f32; 3]>,
+    /// The height of that water's surface: under it the sun's light is
+    /// what the water above left, and carries `caustics`.
+    #[serde(default)]
+    pub water_surface: Option<f32>,
+    /// The strength, 0 to 1, of the caustics the surface throws on what is
+    /// under it. Needs a `water_surface`.
+    #[serde(default)]
+    pub caustics: Option<f32>,
+    /// Metres across the caustics' longest ripple.
+    #[serde(default)]
+    pub caustics_scale: Option<f32>,
+    /// How fast the caustics move.
+    #[serde(default)]
+    pub caustics_speed: Option<f32>,
+    /// Metres down at which the caustics are half gone.
+    #[serde(default)]
+    pub caustics_depth: Option<f32>,
 }
 
 impl EnvironmentDef {

@@ -113,6 +113,18 @@ scene = "tests/fixtures/scenes/selection_outline.scene.toml"
 args = ["--no-grid", "--no-shadows", "--select", "sun"]
 matches = ["--no-grid", "--no-shadows"]
 
+# --- a scene under water (#2313) ---------------------------------------------
+#
+# Not a style either: the shared lighting's water. A floor and pillars ten
+# metres under tests/fixtures/scenes/underwater.scene.toml's surface: the sun
+# comes down green-blue, the caustics net the floor and its god rays, and a
+# warm lamp cools with distance. At 0.75 s so the caustics' clock is in it.
+# Every other case has no water keys, and they hold the dry frame.
+[[case]]
+name = "under-water"
+scene = "tests/fixtures/scenes/underwater.scene.toml"
+args = ["--no-grid", "--time", "0.75"]
+
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
 # --- packages' cases ----------------------------------------------------------

@@ -3,7 +3,10 @@
 // Renders at half resolution. For each pixel, reconstructs world position from
 // depth, then ray-marches from camera toward the pixel, sampling the shadow map
 // at each step to accumulate in-scattered light from volumetric-enabled
-// directional lights.
+// directional lights. Under a scene's water (`lights.water`, #2313) the light
+// is what the water left of it, on its way down to the sample and from there
+// to the eye, the first sun's shafts carry the surface's caustics, and over
+// the water's surface the air is clear.
 
 struct VolumetricUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -148,6 +151,10 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
     var transmittance = 1.0;
 
     let dir_count = min(lights.directional_count, 4u);
+    // A scene with water: none, and the march is what it was before it,
+    // expression for expression
+    let under_water = lights.water_flags.x > 0.5;
+    let wet = under_water || any(lights.water.rgb > vec3<f32>(0.0));
 
     for (var i = 0u; i < num_steps; i = i + 1u) {
         let t = (f32(i) + 0.5) * step_size + jitter;
@@ -159,12 +166,15 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
             break;
         }
 
+        // Over the water's surface the air beside it is clear: only the
+        // water is lit
+        let lit_here = !under_water || sample_pos.y <= lights.water.w;
         let shadow_vis = shadow_at(sample_pos, sample_view_depth);
 
         // Accumulate contribution from each volumetric directional light
         for (var li = 0u; li < dir_count; li = li + 1u) {
             let light = lights.directional_lights[li];
-            if (light.volumetric_intensity > 0.0) {
+            if (light.volumetric_intensity > 0.0 && lit_here) {
                 // Henyey-Greenstein forward scattering: bright shafts when
                 // looking toward the light, dim when looking away.
                 // light.direction points toward the light; ray_norm points
@@ -178,7 +188,14 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
                     * phase
                     * params.density * 0.01
                     * step_size;
-                accumulated = accumulated + light.volumetric_color * contribution * transmittance;
+                var tint = light.volumetric_color;
+                if (wet) {
+                    // Down from the surface to the sample (with the
+                    // caustics), and from the sample to the eye
+                    tint = tint * water_sun(sample_pos, normalize(light.direction), li == 0u)
+                        * water_reach(t);
+                }
+                accumulated = accumulated + tint * contribution * transmittance;
             }
         }
 

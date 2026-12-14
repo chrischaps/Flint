@@ -177,5 +177,5 @@ fn camera_and_environment_schemas_declare_only_what_is_read() {
     // ...and the count is the struct's, so a field added to one is added
     // to the other
     assert_eq!(table(&registry, "camera").fields.len(), 7);
-    assert_eq!(table(&registry, "environment").fields.len(), 9);
+    assert_eq!(table(&registry, "environment").fields.len(), 15);
 }

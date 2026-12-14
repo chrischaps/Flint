@@ -19,3 +19,9 @@ sheen_color = { type = "vec3", description = "Sheen rim tint [r, g, b] (linear);
 sheen_strength = { type = "f32", description = "Sheen rim strength, 0 to about 0.3 (higher over-brightens). Unset is 0" }
 shadows = { type = "bool", description = "False: the scene casts no shadows, whatever the quality tier says. Unset is true" }
 default_lights = { type = "bool", description = "False: a scene with no light entities is lit by its ambient and emission alone, not the renderer's built-in key and fill. Unset is true" }
+water_absorption = { type = "vec3", description = "The scene is under water: what a metre of it takes of red, green and blue from light passing through, a lamp's on its way to a surface and the sun's from water_surface down (clear water is about [0.35, 0.06, 0.03]: red goes first). The god rays lose it too. Unset is no water" }
+water_surface = { type = "f32", description = "The height of the water's surface. Under it the sun's light is what the water above left of it, and carries the caustics; over it the god rays light no air. Unset: lamps lose light to water_absorption and the sun is as it was" }
+caustics = { type = "f32", description = "The strength, 0 to 1, of the caustics: the moving net of bright lines the water's rippled surface throws on what is under it, on the strongest directional light and in its god rays. Needs a water_surface. Unset is 0" }
+caustics_scale = { type = "f32", description = "Metres across the caustics' longest ripple. Unset is 2.5" }
+caustics_speed = { type = "f32", description = "How fast the caustics move; 0 holds them still. Unset is 1" }
+caustics_depth = { type = "f32", description = "Metres under the surface at which the caustics are half gone and soft. Unset is 12" }

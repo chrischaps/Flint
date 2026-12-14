@@ -1,0 +1,123 @@
+# Under water (#2313): a sandy floor ten metres under a rippled surface,
+# a ring of stone pillars, and the sun slanting down through it all. The
+# water takes red first and blue last, so the white sun lands green-blue
+# and a lamp's warm light cools with distance; the surface throws a net of
+# caustics on the floor and through the god rays, and the net moves with
+# the clock.
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/underwater.scene.toml --no-grid --output underwater.png
+#   cargo run --bin flint -- render tests/fixtures/scenes/underwater.scene.toml --no-grid --time 0,0.5,1 --output underwater.png
+
+[scene]
+name = "Under Water"
+version = "1.0"
+description = "A floor and pillars under water: absorption, caustics, shafts (#2313)"
+
+[camera]
+position = [0.0, 3.0, 14.0]
+target = [0.0, 1.0, 0.0]
+fov = 60.0
+
+[environment]
+ambient_sky = [0.02, 0.05, 0.07]
+ambient_ground = [0.01, 0.02, 0.025]
+water_absorption = [0.21, 0.055, 0.032]
+water_surface = 10.0
+caustics = 0.9
+caustics_scale = 2.2
+caustics_speed = 1.0
+caustics_depth = 14.0
+
+[post_process]
+exposure = 0.9
+bloom_enabled = true
+bloom_intensity = 0.04
+volumetric_enabled = true
+volumetric_density = 40.0
+volumetric_samples = 48
+volumetric_max_distance = 40.0
+volumetric_decay = 0.995
+fog_enabled = true
+fog_color = [0.01, 0.06, 0.08]
+fog_density = 0.08
+fog_start = 0.0
+fog_end = 60.0
+
+# What the eye meets past the fog: the water's own blue-green, lighter
+# toward the surface
+[entities.water]
+[entities.water.sky]
+zenith_color = [0.05, 0.22, 0.28, 1.0]
+horizon_color = [0.01, 0.06, 0.08, 1.0]
+haze_color = [0.01, 0.06, 0.08, 1.0]
+cloud_coverage = 0.0
+sun_glow = 0.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 1.0, -0.25]
+color = [1.0, 0.97, 0.9]
+intensity = 4.0
+volumetric_intensity = 1.0
+
+# A warm lamp on the floor: orange beside it, green a few metres off
+[entities.lamp]
+[entities.lamp.transform]
+position = [-4.0, 0.6, 3.0]
+[entities.lamp.light]
+type = "point"
+color = [1.0, 0.6, 0.3]
+intensity = 30.0
+range = 14.0
+
+[entities.floor]
+[entities.floor.bounds]
+min = [-40, -0.2, -40]
+max = [40, 0, 40]
+[entities.floor.material]
+color = [0.7, 0.64, 0.52, 1.0]
+roughness = 0.95
+metallic = 0.0
+
+[entities.pillar_a]
+[entities.pillar_a.transform]
+position = [-3.0, 0, -2.0]
+[entities.pillar_a.bounds]
+min = [-0.6, 0, -0.6]
+max = [0.6, 7.0, 0.6]
+[entities.pillar_a.material]
+color = [0.5, 0.52, 0.5, 1.0]
+roughness = 0.9
+
+[entities.pillar_b]
+[entities.pillar_b.transform]
+position = [2.5, 0, -4.0]
+[entities.pillar_b.bounds]
+min = [-0.6, 0, -0.6]
+max = [0.6, 5.0, 0.6]
+[entities.pillar_b.material]
+color = [0.5, 0.52, 0.5, 1.0]
+roughness = 0.9
+
+[entities.pillar_c]
+[entities.pillar_c.transform]
+position = [5.5, 0, 1.0]
+[entities.pillar_c.bounds]
+min = [-0.6, 0, -0.6]
+max = [0.6, 8.5, 0.6]
+[entities.pillar_c.material]
+color = [0.5, 0.52, 0.5, 1.0]
+roughness = 0.9
+
+# A lintel across two of them: a long shadow for the shafts to fall past
+[entities.lintel]
+[entities.lintel.transform]
+position = [-0.25, 7.0, -3.0]
+rotation = [0, -20, 0]
+[entities.lintel.bounds]
+min = [-3.6, 0, -0.5]
+max = [3.6, 0.8, 0.5]
+[entities.lintel.material]
+color = [0.5, 0.52, 0.5, 1.0]
+roughness = 0.9
