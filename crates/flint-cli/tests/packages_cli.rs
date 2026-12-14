@@ -224,6 +224,23 @@ fn a_mistake_in_the_list_is_named_with_the_nearest_package() {
     assert_eq!(bad.len(), 1, "{doc:#}");
     assert_eq!(bad[0]["field"], "packages.livng");
     assert_eq!(bad[0]["hint"], "did you mean `living`?");
+    // The scene's warning is the error's knock-on, and says so (#2147):
+    // never the hint to pass --schemas, which `[project] schemas` makes
+    // wrong here
+    let none = with_code(&doc, "no-schemas");
+    assert!(!none.is_empty(), "{doc:#}");
+    for d in none {
+        let message = d["message"].as_str().unwrap();
+        assert!(
+            message.contains("flint.toml's [packages] doesn't resolve"),
+            "{message}"
+        );
+        let hint = d["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("bad-manifest") && !hint.contains("--schemas"),
+            "{hint}"
+        );
+    }
     // Every command that reads schemas stops on it, saying the line
     let o = flint(&game, &["schema", "--list"]);
     assert_eq!(o.status.code(), Some(1));
