@@ -603,7 +603,8 @@ mod tests {
     }
 
     /// The range placed once and shared out (#1893: the far trees of every
-    /// tile not in, at the bind) is each tile's own placing, to the tree.
+    /// tile not in, at the bind; #2143: every tile's `placed`, kept a bake)
+    /// is the range placed afresh and cut, to the tree.
     #[test]
     fn each_tiles_share_of_the_range_placed_once_is_its_own() {
         let (dir, project, world, ids) = range_world(false);
@@ -612,16 +613,104 @@ mod tests {
             .map(|&id| made(&world, id, &project, &dir))
             .collect();
         let _ = std::fs::remove_dir_all(&dir);
+        let afresh = placed_afresh(&made[0]);
         let all = crate::scatter::range_placed(&made[0]).expect("a range with a rule");
+        assert_eq!(all, afresh);
         let mut total = 0;
         for m in &made {
             let own = crate::scatter::placed(m, None).unwrap();
-            let share = crate::scatter::share_of(&all, m);
-            assert_eq!(share.placements, own.placements);
+            assert_eq!(
+                own.placements,
+                crate::scatter::share_of(&afresh, m).placements
+            );
+            assert_eq!(own, crate::scatter::share_of(&all, m));
             total += own.placements.len();
         }
         assert_eq!(total, all.placements.len());
         assert!(total > 20, "{total}");
+    }
+
+    /// The whole range tile `m` is cut from, placed with nothing kept.
+    fn placed_afresh(m: &crate::source::MadeTerrain) -> crate::scatter::Scattered {
+        let recipe = m.recipe.as_ref().unwrap();
+        let tile = m.tile.as_ref().unwrap();
+        crate::scatter::place_range(&recipe.source.spec, recipe, m, tile)
+    }
+
+    /// A streamed tile's trees (#2143) are its share of the range placed
+    /// afresh, to the placement, whichever tile of the range comes in
+    /// first: the worker hands each its share of one placing.
+    #[test]
+    fn a_streamed_tiles_trees_are_its_share_of_the_range_placed_afresh() {
+        use crate::stream::{TileOrder, TileWork};
+        let (dir, project, world, ids) = range_world(false);
+        let afresh = placed_afresh(&made(&world, ids[0], &project, &dir));
+        let mut total = 0;
+        // The last tile first: no tile's placing is another's
+        for (i, &id) in ids.iter().enumerate().rev() {
+            let order = TileOrder {
+                entity: id,
+                name: format!("tile{i}"),
+                component: world
+                    .get_component(id, crate::components::TERRAIN)
+                    .unwrap()
+                    .clone(),
+                position: [-128.0, 5.0, -128.0],
+                project: project.clone(),
+                scene_dir: dir.clone(),
+            };
+            let bake = TileWork::run(order).unwrap();
+            let (trees, _) = bake.scatter.as_ref().expect("the range has a rule");
+            let share = crate::scatter::share_of(&afresh, &bake.made);
+            assert_eq!(*trees, share, "tile {i}");
+            total += trees.placements.len();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(total, afresh.placements.len());
+        assert!(total > 20, "{total}");
+    }
+
+    /// A range is placed once a bake (#2143): every tile of it after the
+    /// first takes the same placing, and another seed, other rules or
+    /// another bake of the same recipe places its own (the same trees for
+    /// the bake).
+    #[test]
+    fn a_ranges_trees_are_placed_once_a_bake() {
+        let (dir, project, world, ids) = range_world(false);
+        let mut made: Vec<_> = ids
+            .iter()
+            .map(|&id| made(&world, id, &project, &dir))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Tests side by side can evict the bake cache between two tiles'
+        // makes: hand every tile the first's bake, the same maps
+        let maps = made[0].recipe.as_ref().unwrap().maps.clone();
+        for m in &mut made {
+            m.recipe.as_mut().unwrap().maps = maps.clone();
+        }
+        let range = |m: &crate::source::MadeTerrain| {
+            let recipe = m.recipe.as_ref().unwrap();
+            let tile = m.tile.as_ref().unwrap();
+            crate::scatter::range_placements(&recipe.source.spec, recipe, m, tile)
+        };
+        let first = range(&made[0]);
+        for m in &made[1..] {
+            assert!(std::sync::Arc::ptr_eq(&first, &range(m)), "placed again");
+        }
+        // Another bake of the same recipe: placed anew, the same trees
+        let mut other = made[1].clone();
+        other.recipe.as_mut().unwrap().maps = std::sync::Arc::new((*maps).clone());
+        let again = range(&other);
+        assert!(!std::sync::Arc::ptr_eq(&first, &again));
+        assert_eq!(*first, *again);
+        // Another seed, other rules: their own
+        let mut seeded = made[1].clone();
+        seeded.recipe.as_mut().unwrap().seed += 1;
+        assert!(!std::sync::Arc::ptr_eq(&first, &range(&seeded)));
+        let mut denser = made[1].clone();
+        denser.recipe.as_mut().unwrap().source.spec.scatter[0].density *= 2.0;
+        let denser = range(&denser);
+        assert!(denser.placements.len() > first.placements.len());
     }
 
     /// A stand-in (#1893) cut from a tile stands where the tile does: its
