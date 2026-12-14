@@ -5,6 +5,7 @@
 //! ```bash
 //! cargo run -p flint-terrain --release --example range_cost -- \
 //!     packages/terrain/examples/range/range.terrain.toml [--resolution 6145] [--tile 1,0]
+//! cargo run -p flint-terrain --release --example range_cost -- --hash <recipe>...
 //! ```
 //!
 //! `--resolution` bakes the recipe at another size (6145 is the Range at
@@ -12,6 +13,10 @@
 //! hidden file it removes, so its textures' paths still read. The heap is
 //! counted by this binary's allocator: the peak over a step, less what was
 //! held before it.
+//!
+//! `--hash` bakes each recipe named and prints an FNV-1a hash of its
+//! heights' and its splat's bytes and each half's time, so two builds of the
+//! bake can be held to the same bytes (#2142).
 #![allow(clippy::disallowed_methods)] // a bench on the disk, not a runtime read
 
 use flint_terrain::source::{baked, encode_maps, forget_bakes, BakeKey, CACHE_EXTENSION};
@@ -85,6 +90,8 @@ fn main() -> Result<(), String> {
     let mut tiles: Vec<[u32; 2]> = Vec::new();
     let mut layers = false;
     let mut cut: Option<u32> = None;
+    let mut hash = false;
+    let mut recipes: Vec<PathBuf> = Vec::new();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--resolution" => {
@@ -103,6 +110,7 @@ fn main() -> Result<(), String> {
                 ]);
             }
             "--layers" => layers = true,
+            "--hash" => hash = true,
             "--tiles" => {
                 cut = Some(
                     args.next()
@@ -110,8 +118,14 @@ fn main() -> Result<(), String> {
                         .ok_or("--tiles N")?,
                 )
             }
-            _ => recipe = Some(PathBuf::from(a)),
+            _ => {
+                recipes.push(PathBuf::from(&a));
+                recipe = Some(PathBuf::from(a))
+            }
         }
+    }
+    if hash {
+        return recipes.iter().try_for_each(|r| hashes(r));
     }
     let original =
         recipe.ok_or("usage: range_cost <recipe.terrain.toml> [--resolution N] [--tile C,R]")?;
@@ -148,7 +162,9 @@ fn run(path: &Path, tiles: &[[u32; 2]]) -> Result<(), String> {
         spec.geometry.width / (res - 1) as f32
     );
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-    println!("{threads} hardware threads; the bake runs on one\n");
+    // Its per-texel passes run on all but one since #2142; hydraulic
+    // erosion on one
+    println!("{threads} hardware threads\n");
 
     // Cold: the bake's two halves, as `bake` runs them
     let cache = std::env::temp_dir().join(format!("flint-range-cost-{}", std::process::id()));
@@ -240,6 +256,37 @@ fn run(path: &Path, tiles: &[[u32; 2]]) -> Result<(), String> {
         drop(bake);
     }
     let _ = std::fs::remove_dir_all(&cache);
+    Ok(())
+}
+
+/// FNV-1a over `bytes`.
+fn fnv(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    bytes.into_iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ b as u64).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The recipe's bake as `bake` runs it: its heights' and splat's bytes
+/// hashed, the texels no splat rule covered, and how long each half took.
+fn hashes(path: &Path) -> Result<(), String> {
+    let source = SpecSource::read(path)?;
+    let spec = &source.spec;
+    let seed = source.seed(None);
+    let res = spec.geometry.resolution;
+    let start = Instant::now();
+    let heights = generate_heightmap(spec, seed);
+    let mid = Instant::now();
+    let splat = generate_splat_map(&heights, res, res, spec, seed);
+    let end = Instant::now();
+    println!(
+        "{:016x} {:016x} {:>8} {:>7.0} ms {:>6.0} ms  {}",
+        fnv(heights.iter().flat_map(|h| h.to_le_bytes())),
+        fnv(splat.rgba.iter().copied()),
+        splat.uncovered,
+        (mid - start).as_secs_f64() * 1000.0,
+        (end - mid).as_secs_f64() * 1000.0,
+        path.display()
+    );
     Ok(())
 }
 

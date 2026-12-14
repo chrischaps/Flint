@@ -1,5 +1,6 @@
 //! Automatic splat map generation from height/slope rules
 
+use crate::bands::in_bands;
 use crate::spec::{SplatRule, TerrainSpec};
 use noise::{NoiseFn, Perlin};
 
@@ -33,12 +34,16 @@ pub fn generate_splat_map(
     let height_sz = height_res as usize;
     let geo = &spec.geometry;
     let mut data = vec![0u8; splat_sz * splat_sz * 4];
-    let mut uncovered = 0;
 
     let noise_gen = Perlin::new((seed & 0xFFFF_FFFF) as u32);
 
-    for py in 0..splat_sz {
-        for px in 0..splat_sz {
+    // A texel reads the heights and writes only itself, so the rows go in
+    // bands on every core (#2142), each counting its own uncovered texels
+    let row_bytes = splat_sz * 4;
+    let uncovered = in_bands(&mut data, row_bytes, |first, band| {
+        let mut uncovered = 0;
+        for (k, texel) in band.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (px, py) = (k % splat_sz, first + k / splat_sz);
             let u = px as f32 / (splat_sz - 1).max(1) as f32;
             let v = py as f32 / (splat_sz - 1).max(1) as f32;
 
@@ -67,20 +72,22 @@ pub fn generate_splat_map(
 
             // Normalize weights to sum = 255
             let total: f32 = weights.iter().sum();
-            let idx = (py * splat_sz + px) * 4;
 
             if total > 0.0 {
-                for c in 0..4 {
-                    data[idx + c] = ((weights[c] / total) * 255.0).round() as u8;
+                for (out, w) in texel.iter_mut().zip(weights) {
+                    *out = ((w / total) * 255.0).round() as u8;
                 }
             } else {
                 uncovered += 1;
                 if let Some(layer) = spec.splat.fallback.layer().filter(|&l| l <= 3) {
-                    data[idx + layer as usize] = 255;
+                    texel[layer as usize] = 255;
                 }
             }
         }
-    }
+        uncovered
+    })
+    .into_iter()
+    .sum();
 
     SplatMap {
         rgba: data,

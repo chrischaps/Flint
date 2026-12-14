@@ -80,7 +80,8 @@ python3 packages/terrain/examples/range/playtests/roll_check.py --flint target/d
 flint goldens packages/terrain/goldens/terrain.goldens.toml --case terrain-range-ridge
 ```
 
-The first load bakes the range whole: about 4 to 5 s in release, then the
+The first load bakes the range whole: about 0.5 s in release on a 24-thread
+laptop (4 to 5 s on one core before #2142), then the
 bake cache answers in 50 ms (what the bake costs, and at 1 m texels:
 `docs/design/range-bake-1925.md`, #1925). The seven tiles not in at the start are made into stand-ins
 with their trees placed in about 0.45 s of the load.
