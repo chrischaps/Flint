@@ -1011,8 +1011,9 @@ fn skirt_vertices(chunk: &flint_geometry::terrain_chunk::TerrainChunk, count: us
 /// A chunk's skirt vertices (#1922), asked a vertex at a time, so a
 /// chunk's upload makes no list of its own (#1948): its runs sorted and
 /// joined, each answer a binary search. A far ring is one chunk of 650,000
-/// vertices with thousands of runs; looking through every run for every
-/// vertex took 90-130 ms of the frame a ring's recipe was saved on (#2154).
+/// vertices with a run at each seam between two of its steps; looking
+/// through every run for every vertex took 90-130 ms of the frame a
+/// ring's recipe was saved on (#2154).
 struct Skirts {
     /// Where the chunk's own vertices end: every vertex past is a skirt's.
     own: usize,
