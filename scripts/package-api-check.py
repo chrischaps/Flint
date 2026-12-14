@@ -843,6 +843,8 @@ def semver_check(old, new):
 def note_findings(crate, output, sources):
     """Print each finding of a noted crate as a `note` line, naming who uses
     the item; returns (findings, named)."""
+    # Its own words, folded on Actions
+    print(f"::group::cargo semver-checks: {crate}\n{output.rstrip()}\n::endgroup::")
     found = semver_findings(output)
     named = 0
     for level, lint, item in found:
