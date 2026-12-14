@@ -1,7 +1,8 @@
 //! The `dash` key of the stroked draws (#2192): `[on, off]` in points on
 //! `draw_line`, `draw_rect_outline`, `draw_circle_outline` and
 //! `draw_polygon_outline`, carried on the draw command; left out, or with
-//! no gap, the stroke is solid, the command as it was before.
+//! no gap, the stroke is solid, the command as it was before. `draw_arc`
+//! takes it too (#2208): a dashed arc is its middle line as a polyline.
 
 use crate::context::DrawCommand;
 use crate::engine::ScriptEngine;
@@ -75,6 +76,7 @@ fn the_api_listing_names_the_key_on_each_stroke() {
         "draw_rect_outline",
         "draw_circle_outline",
         "draw_polygon_outline",
+        "draw_arc",
     ] {
         let opts_form = reg
             .entries()
@@ -86,5 +88,52 @@ fn the_api_listing_names_the_key_on_each_stroke() {
             "{name}: {}",
             opts_form.doc
         );
+    }
+}
+
+const ARC: &str = "draw_arc(100, 100, 40, 0, 270, #{thickness: 3, color: [1, 0, 0]";
+
+#[test]
+fn a_dashed_arc_is_its_middle_line_cut_into_dashes() {
+    let cmds = draws(&format!("{ARC}, dash: [6, 4]}})"));
+    assert_eq!(cmds.len(), 1);
+    let DrawCommand::PolygonOutline {
+        points,
+        color,
+        thickness,
+        closed,
+        dash,
+        ..
+    } = &cmds[0]
+    else {
+        panic!("not a stroke: {:?}", cmds[0]);
+    };
+    assert_eq!((*thickness, *closed, *dash), (3.0, false, Some([6.0, 4.0])));
+    assert_eq!(*color, [1.0, 0.0, 0.0, 1.0]);
+    // From 12 o'clock round to 9, on the radius
+    assert_eq!(points[0], [100.0, 60.0]);
+    let end = points.last().unwrap();
+    assert!(
+        (end[0] - 60.0).abs() < 1e-3 && (end[1] - 100.0).abs() < 1e-3,
+        "{end:?}"
+    );
+    // A whole turn closes its path
+    let whole = draws("draw_arc(0, 0, 20, 0, 360, #{dash: [6, 4]})");
+    assert!(matches!(
+        whole[0],
+        DrawCommand::PolygonOutline { closed: true, .. }
+    ));
+    // An arc of nothing draws nothing, dashed or not
+    assert!(draws("draw_arc(0, 0, 20, 90, 90, #{dash: [6, 4]})").is_empty());
+}
+
+#[test]
+fn an_arc_with_no_dash_no_gap_or_a_misshapen_one_is_the_ring_as_today() {
+    let plain = draws(&format!("{ARC}}})"));
+    assert!(matches!(plain[0], DrawCommand::Ring { .. }), "{plain:?}");
+    let plain = format!("{plain:?}");
+    for d in ["[6, 0]", "6", "[0, 4]", "[6, -1]", "[6, 4, 2]"] {
+        let cmds = draws(&format!("{ARC}, dash: {d}}})"));
+        assert_eq!(format!("{cmds:?}"), plain, "dash: {d}");
     }
 }

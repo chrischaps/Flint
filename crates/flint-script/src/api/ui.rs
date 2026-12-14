@@ -164,7 +164,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "ui_set_style",
-        "Set one style property: a number, a string, a bool, an array of 3, 4 or 6 numbers, or a \"$token\".",
+        "Set one style property: a number, a string, a bool, an array of 2, 3, 4 or 6 numbers, or a \"$token\".",
     )
     .arg("element_id", Str)
     .arg("prop", Str)
@@ -184,7 +184,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
                 Some(sv) => sv,
                 None => {
                     tracing::warn!(
-                        "ui_set_style({id}, {prop}): expected 3, 4 or 6 numbers, got {}",
+                        "ui_set_style({id}, {prop}): expected 2, 3, 4 or 6 numbers, got {}",
                         arr.len()
                     );
                     return;
@@ -202,7 +202,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "ui_set_style_array",
-        "Set an array style property: 4 numbers (color, padding, uv) or 6 (shadow: dx, dy, r, g, b, a).",
+        "Set an array style property: 2 numbers (border_dash: on, off), 4 (color, padding, uv) or 6 (shadow: dx, dy, r, g, b, a).",
     )
     .arg("element_id", Str)
     .arg("prop", Str)
@@ -210,7 +210,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .run(|call, (id, prop, val)| {
         let Some(style_val) = StyleValue::from_numbers(&array_to_f32s(&val)) else {
             tracing::warn!(
-                "ui_set_style_array({id}, {prop}): expected 4 or 6 numbers, got {}",
+                "ui_set_style_array({id}, {prop}): expected 2, 3, 4 or 6 numbers, got {}",
                 val.len()
             );
             return;

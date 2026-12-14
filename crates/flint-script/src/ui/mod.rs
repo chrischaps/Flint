@@ -25,6 +25,8 @@ pub mod text_input;
 pub mod tokens;
 
 #[cfg(test)]
+mod border_dash_tests;
+#[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
 mod scroll_tests;
