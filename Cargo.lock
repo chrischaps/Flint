@@ -2318,6 +2318,7 @@ dependencies = [
  "flint-script",
  "flint-sprite",
  "flint-terrain",
+ "flint-trail",
  "flint-user-styles",
  "flint-vehicle",
  "flint-watercolor",
@@ -2658,6 +2659,24 @@ dependencies = [
  "web-time",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "flint-trail"
+version = "0.2.0"
+dependencies = [
+ "bytemuck",
+ "egui",
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-render",
+ "flint-script",
+ "naga",
+ "pollster",
+ "serde_json",
+ "tracing",
+ "wgpu",
 ]
 
 [[package]]

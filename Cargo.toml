@@ -268,6 +268,10 @@ flint-ocean = { path = "packages/ocean/crates/flint-ocean", default-features = f
 # by surface nets; `render` its render feature, `player` its subsystem (the
 # wall as one static solid) and the `cave` module
 flint-cave = { path = "packages/cave/crates/flint-cave", default-features = false }
+# The trail package (#2345): ribbon trails an entity leaves behind it; the
+# store as plain data, `render` its render feature, `player` its subsystem
+# and the `trail` module
+flint-trail = { path = "packages/trail/crates/flint-trail", default-features = false }
 # The sprite package (#1665): the sprite component and its 2D UI, the 2D
 # sprite pass as a render feature; `player` registers it with the `sprite`
 # and `screen_ui` modules

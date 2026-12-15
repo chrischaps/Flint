@@ -77,7 +77,8 @@ packages = [
     "ai", "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
     "first-person", "flight", "flipbook", "grass", "invert", "kuwahara", "living", "music",
     "ocean", "palette-style", "panels", "particles", "pencil", "physics", "procgen",
-    "reality", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "reality", "rig", "rig-2d", "sprite", "terrain", "trail", "user-styles", "vehicle",
+    "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -110,6 +111,7 @@ rig = ["animation", "flint-player/rig", "dep:flint-rig", "flint-rig?/cli"]
 rig-2d = ["animation", "rig", "sprite", "flint-player/rig-2d"]
 sprite = ["flint-player/sprite"]
 terrain = ["flint-player/terrain", "dep:flint-terrain", "flint-terrain?/cli"]
+trail = ["flint-player/trail"]
 user-styles = [
     "flint-player/user-styles", "dep:flint-user-styles", "flint-user-styles?/cli",
 ]

@@ -512,6 +512,13 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-render --test scope_budget
 
+      # The trail package's renderer (#2345): a ribbon in fog fades with its
+      # distance (the fog veil), and the sky stays unfogged. Its store's and
+      # shaders' unit tests run in the unit job's `cargo test --lib`
+      - name: cargo test -p flint-trail --features render --test fog
+        if: success() || failure()
+        run: cargo test -p flint-trail --features render --test fog
+
       # The guard itself (#1357): under strict mode WARP offers nothing past
       # WebGPU's features, a device asked for every native-only one gets
       # none, the draw times are gated off, LoadOp::DontCare is refused,

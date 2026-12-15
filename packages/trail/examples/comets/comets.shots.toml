@@ -1,0 +1,21 @@
+# The comets, filmed (#2345): one shot of the trail package's example, each
+# frame a stepped run of `flint play`, so the ribbons are laid from the
+# same frames every run.
+#
+#   flint capture packages/trail/examples/comets/comets.shots.toml
+#   flint capture packages/trail/examples/comets/comets.shots.toml --verify
+#   flint capture packages/trail/examples/comets/comets.shots.toml --encode mp4
+#
+# Takes land in captures/comets/ beside this file (gitignored).
+
+[capture]
+title = "Comets"
+fps = 30
+width = 960
+height = 540
+
+[[shot]]
+id = "orbit"
+title = "Three comets round the stone"
+scene = "comets.scene.toml"
+seconds = 6.0
