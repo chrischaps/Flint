@@ -249,6 +249,15 @@ pub enum ScriptCommand {
         view: &'static str,
         on: bool,
     },
+    /// `save_screenshot(name[, #{ui}])` (#2349): the next frame shown,
+    /// saved as `file` (a PNG's plain name, checked at the call) in the
+    /// folder the host keeps the player's pictures in; `ui` false leaves
+    /// out what the HUD pass draws. The host fires `screenshot_saved` once
+    /// the file is written, or `screenshot_failed`.
+    SaveScreenshot {
+        file: String,
+        ui: bool,
+    },
     /// A function of a module an optional feature owns (#698): Living
     /// Props' knobs, the wooze field, the A/B. The subsystem that declared
     /// the module takes it (`crate::module`); the core names none of them.

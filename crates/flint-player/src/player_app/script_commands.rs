@@ -140,6 +140,12 @@ impl ScriptHost for PlayerApp {
         }
     }
 
+    /// A script's `save_screenshot` (#2349): the next frame shown, kept
+    /// for the player (`screenshot.rs`).
+    fn save_screenshot(&mut self, file: String, ui: bool) {
+        self.ask_screenshot(file, ui);
+    }
+
     /// A package's view from a script (#1859): in the run's `ShownViews`,
     /// as `--debug-mode` and the package's panel put it, drawn by
     /// `add_debug_view_lines` when the frame gathers its lines.

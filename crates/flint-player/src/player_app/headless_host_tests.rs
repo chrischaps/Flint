@@ -385,6 +385,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             view: "physics",
             on: true,
         },
+        C::SaveScreenshot {
+            file: "skein.png".into(),
+            ui: true,
+        },
         C::SetTouchControls { enabled: false },
         C::SetLodScales {
             lod_scale: Some(0.5),

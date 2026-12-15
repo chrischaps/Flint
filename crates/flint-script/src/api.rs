@@ -52,6 +52,7 @@ mod post_process_tests;
 mod quality;
 pub mod registry;
 mod scene;
+mod screenshot;
 mod spline;
 mod state;
 mod style;
@@ -117,5 +118,6 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     data::register(api);
     expression::register(api);
     debug_view::register(api);
+    screenshot::register(api);
     test::register(api);
 }

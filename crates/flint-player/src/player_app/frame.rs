@@ -300,6 +300,23 @@ impl PlayerApp {
             .subsystems
             .take_times(|took| perf.record_subsystems(super::perf::Phase::Render, took));
 
+        // A screenshot that asked for no UI (#2349) copies the frame here,
+        // before the HUD pass, in the same encoder
+        #[cfg(not(target_arch = "wasm32"))]
+        if grab.is_some() {
+            let at = super::frame_grab::GrabClock {
+                game_time: self.core.clock.total_time,
+                stepped: self.core.clock.frame_step.is_some(),
+            };
+            self.frame_grabs.before_hud(
+                &context.device,
+                &mut encoder,
+                &output.texture,
+                context.surface_copyable,
+                at,
+            );
+        }
+
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
         // RenderContext::hud_view) so egui blends in display space.
@@ -658,12 +675,12 @@ impl PlayerApp {
         let pixels = context
             .read_surface_rgba(texture)
             .map_err(|e| format!("read-back of {} failed: {e}", path.display()))?;
-        self.save_screenshot(pixels, texture.width(), texture.height(), path)
+        self.save_frame_png(pixels, texture.width(), texture.height(), path)
     }
 
     /// Save a frame's RGBA pixels as a PNG at `path`, its folder made: the
     /// window's screenshots and a rendered playtest's (#1191).
-    pub(super) fn save_screenshot(
+    pub(super) fn save_frame_png(
         &self,
         pixels: Vec<u8>,
         width: u32,
@@ -802,6 +819,10 @@ impl PlayerApp {
                 self.scripted_event(event);
             }
         }
+
+        // The `screenshot` action, and the screenshots written since the
+        // last frame as events for this frame's scripts (#2349)
+        self.screenshot_frame();
 
         // The game's frame (ADR 0117 decision 4): the stages, with this
         // window's part in them (`impl FrameHost for PlayerApp` below)

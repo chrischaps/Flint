@@ -634,6 +634,10 @@ pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     app.set_schemas(registry, schema_dirs);
     // Every named event, for the input script's `event` lines
     app.core.event_log = Some(Vec::new());
+    // A script's screenshots (#2349) go in the project's `screenshots/`
+    // (`saves_in_memory`), over what an earlier run left: two runs leave
+    // the same files and say the same paths
+    app.frame_grabs.replace_old_shots(true);
     // A rendered run (#1191): a renderer on an offscreen target before the
     // scene enters, so its models, styles and fonts load onto it
     if options.render {
@@ -769,7 +773,9 @@ fn target_size(options: &PlaytestOptions) -> (u32, u32) {
 
 /// The run is over: its offscreen target, if it drew on one, goes back for
 /// the next run once the player that drew into it is gone.
-fn finish(app: PlayerApp) {
+fn finish(mut app: PlayerApp) {
+    // The frame writer's thread, if a screenshot started one (#2349)
+    app.finish_frame_grabs();
     let gpu = app.offscreen();
     drop(app);
     if let Some(gpu) = gpu {

@@ -33,6 +33,23 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
+/// The directory the player's pictures go under (#2349):
+/// `dirs::picture_dir()` on the desktop, none on the web.
+pub fn picture_dir() -> Option<PathBuf> {
+    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+    {
+        dirs::picture_dir()
+    }
+    #[cfg(all(not(target_arch = "wasm32"), test))]
+    {
+        Some(std::env::temp_dir().join(format!("flint-test-pictures-{}", std::process::id())))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        None
+    }
+}
+
 /// Whether there is a file at `path`.
 #[allow(clippy::disallowed_methods)] // the OS user directory holds the player's own files, never a game's: no bundle has them (#100)
 pub fn exists(path: &Path) -> bool {

@@ -372,6 +372,8 @@ impl InputConfig {
             ("weapon_1", "Digit1"),
             ("weapon_2", "Digit2"),
             ("reload", "KeyR"),
+            // The player's own (#2349): the frame as shown, saved for them
+            ("screenshot", "F12"),
         ] {
             actions.insert(
                 action.into(),

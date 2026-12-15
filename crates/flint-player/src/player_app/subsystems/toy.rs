@@ -42,14 +42,15 @@ pub(crate) static PACKAGE: crate::packages::Part = crate::packages::Part {
     },
 };
 
-/// Its debug key (#717): F12 says how many frames it has heard, in a scene
-/// with a toy; anywhere else F12 is the game's.
+/// Its debug key (#717): F10 says how many frames it has heard, in a scene
+/// with a toy; anywhere else F10 is the game's. (F12 until #2349 made it
+/// the built-in `screenshot` action's.)
 pub(crate) const DEBUG_KEYS: flint_runtime::DebugKeyGroup = flint_runtime::DebugKeyGroup {
     owner: "toy",
     when: "a scene with a [toy] table",
     keys: &[flint_runtime::DebugKey {
         action: "toy_frames",
-        key: "F12",
+        key: "F10",
         does: "Say how many frames the toy has heard",
     }],
 };
@@ -232,9 +233,9 @@ impl Subsystem for Toy {
     }
 }
 
-/// The toy's F12 is a debug key only in a scene with a toy (#717): there it
+/// The toy's F10 is a debug key only in a scene with a toy (#717): there it
 /// is dispatched and never reaches the game's input, and `--list-keys`'
-/// table says it is live; in a scene without one the game gets F12.
+/// table says it is live; in a scene without one the game gets F10.
 #[test]
 fn the_toys_key_is_live_only_in_a_scene_with_a_toy() {
     use winit::keyboard::KeyCode;
@@ -261,13 +262,13 @@ fn the_toys_key_is_live_only_in_a_scene_with_a_toy() {
                 .live
         };
         assert!(live(&app));
-        assert!(app.handle_debug_key(KeyCode::F12), "the toy's");
-        assert_eq!(app.hud.key_note.showing(), Some(("F12", "1 frames")));
-        assert!(!app.input.is_key_down(KeyCode::F12));
+        assert!(app.handle_debug_key(KeyCode::F10), "the toy's");
+        assert_eq!(app.hud.key_note.showing(), Some(("F10", "1 frames")));
+        assert!(!app.input.is_key_down(KeyCode::F10));
 
         let mut app = app_in("toys/scenes/without.scene.toml");
         assert!(!live(&app), "listed, but not live");
-        assert!(!app.handle_debug_key(KeyCode::F12), "the game's");
+        assert!(!app.handle_debug_key(KeyCode::F10), "the game's");
     });
 }
 

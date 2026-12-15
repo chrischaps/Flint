@@ -1092,6 +1092,7 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::SetLook { .. }
         | C::PrepareLook { .. }
         | C::ShowDebugView { .. }
+        | C::SaveScreenshot { .. }
         | C::SetQuality { .. }
         | C::ResetPostStyle { .. }
         | C::LoadScene { .. }

@@ -140,6 +140,7 @@ mod scene_prewarm_tests;
 mod schemas;
 #[cfg(test)]
 mod scope_coverage_tests;
+pub mod screenshot;
 #[cfg(test)]
 mod script_bus_tests;
 pub mod script_commands;
@@ -284,6 +285,9 @@ pub struct CaptureConfig {
     pub(crate) scripted_failures: Vec<String>,
     /// Every screenshot written, in order: a playtest's report lists them.
     pub(crate) shots: Vec<ShotWritten>,
+    /// Whether a `save_screenshot` in a run that draws no frames has been
+    /// warned of (#2349): once a run.
+    pub(crate) said_no_frames: bool,
 }
 
 /// A screenshot on disk: where, at what game time, and its size.

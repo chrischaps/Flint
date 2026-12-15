@@ -124,6 +124,11 @@ pub trait ScriptHost {
     fn show_debug_view(&mut self, view: &'static str, on: bool) {
         self.unsupported("show_debug_view");
     }
+    /// `save_screenshot(name[, opts])` (#2349): the next frame shown, as
+    /// the PNG `file` in the player's pictures folder, with the HUD or not.
+    fn save_screenshot(&mut self, file: String, ui: bool) {
+        self.unsupported("save_screenshot");
+    }
 
     // ── The frame: camera, post-processing, render settings ──
     fn set_camera(&mut self, camera: CameraOverrides) {
@@ -234,6 +239,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::SetLook { name, seconds } => host.set_look(name, seconds),
         C::PrepareLook { name } => host.prepare_look(name),
         C::ShowDebugView { view, on } => host.show_debug_view(view, on),
+        C::SaveScreenshot { file, ui } => host.save_screenshot(file, ui),
         C::SetCamera { camera } => host.set_camera(camera),
         C::SetPostProcess { post } => host.set_post_process(post),
         C::SetRenderMode { mode, params } => host.set_render_mode(mode, params),
@@ -289,6 +295,7 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::SetLook { .. } => "set_look",
         C::PrepareLook { .. } => "prepare_look",
         C::ShowDebugView { .. } => "show_debug_view",
+        C::SaveScreenshot { .. } => "save_screenshot",
         C::SetCamera { .. } => "set_camera_*",
         C::SetPostProcess { .. } => "set_post",
         C::SetRenderMode { .. } => "set_render_mode",

@@ -238,6 +238,18 @@ impl PlayerApp {
             };
             self.core.subsystems.post_encode(&mut ctx);
         }
+        // A script's or the `screenshot` action's pictures (#2349), copied
+        // in this encoder as the window's are: before the HUD pass for one
+        // that asked for no UI, after it for the rest
+        let shots = !self.frame_grabs.idle();
+        let at = super::frame_grab::GrabClock {
+            game_time: self.core.clock.total_time,
+            stepped: self.core.clock.frame_step.is_some(),
+        };
+        if shots {
+            self.frame_grabs
+                .before_hud(&gpu.device, &mut encoder, &gpu.color_texture, true, at);
+        }
         // The HUD through the plain twin of the target, as the window's
         // `hud_view` (colours blend in display space)
         let hud_view = gpu.color_texture.create_view(&wgpu::TextureViewDescriptor {
@@ -245,9 +257,29 @@ impl PlayerApp {
             ..Default::default()
         });
         self.render_hud(&hud_view, &mut encoder);
+        if shots {
+            let place = super::frame_grab::GrabPlace {
+                capture_dir: None,
+                scene_path: &self.core.scene_path,
+            };
+            self.frame_grabs.before_submit(
+                &gpu.device,
+                &mut encoder,
+                &gpu.color_texture,
+                true,
+                at,
+                &place,
+            );
+        }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.frame_submitted();
+        }
+        // On a stepped clock the frame waits for its pictures, so their
+        // event is heard on the next frame, every run
+        if shots {
+            self.frame_grabs.wait_for_shots(&gpu.device);
+            self.deliver_screenshots();
         }
 
         self.capture.last_frame_time = Some(self.core.run_time());
@@ -289,6 +321,6 @@ impl PlayerApp {
         let pixels = pixels
             .as_ref()
             .map_err(|e| format!("read-back of {} failed: {e}", path.display()))?;
-        self.save_screenshot(pixels.clone(), gpu.width, gpu.height, path)
+        self.save_frame_png(pixels.clone(), gpu.width, gpu.height, path)
     }
 }

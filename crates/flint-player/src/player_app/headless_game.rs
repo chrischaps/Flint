@@ -107,6 +107,10 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
         "a still draws a package's view with --debug-mode <view>",
     ),
     noted("save_living_preset", "a capture writes no files"),
+    noted(
+        "save_screenshot",
+        "a capture is the picture: `flint render --output` writes it",
+    ),
     noted("commit_living", "a capture writes no files"),
     noted("compare_living", "the A/B view is the player's window"),
     noted("flip_living", "the A/B view is the player's window"),

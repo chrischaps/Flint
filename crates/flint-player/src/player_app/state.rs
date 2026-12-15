@@ -663,6 +663,9 @@ pub(super) struct Saves {
     /// The OS user directory saves and input rebinds go under
     /// (`user_files::config_dir`), a field so a test can name another.
     pub(crate) user_config_dir: Option<std::path::PathBuf>,
+    /// The OS pictures folder screenshots go under (#2349,
+    /// `user_files::picture_dir`), a field so a test can name another.
+    pub(crate) user_picture_dir: Option<std::path::PathBuf>,
     /// What the run's first load found (a playtest's report says it).
     pub(super) loaded: Option<flint_runtime::Loaded>,
     /// The player's own bus volumes' file and its write (#1217).
@@ -677,6 +680,7 @@ impl Default for Saves {
             debounce: SaveDebounce::default(),
             error: None,
             user_config_dir: crate::user_files::config_dir(),
+            user_picture_dir: crate::user_files::picture_dir(),
             loaded: None,
             audio: Default::default(),
             panel_opacity: Default::default(),
