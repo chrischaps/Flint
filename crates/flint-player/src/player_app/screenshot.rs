@@ -260,8 +260,14 @@ mod tests {
             pictures_dir(&place(&named, "flint", None, false)),
             Path::new("home/Pictures").join("skein")
         );
-        assert_eq!(pictures_dir(&place(&named, "flint", None, true)), in_project);
-        assert_eq!(pictures_dir(&place(&nameless, "flint", None, false)), in_project);
+        assert_eq!(
+            pictures_dir(&place(&named, "flint", None, true)),
+            in_project
+        );
+        assert_eq!(
+            pictures_dir(&place(&nameless, "flint", None, false)),
+            in_project
+        );
         // The input config's id names a game with no manifest id
         assert_eq!(
             pictures_dir(&place(&nameless, "kart", None, false)),
@@ -276,6 +282,9 @@ mod tests {
             Path::new("home/config").join("skein").join("screenshots")
         );
         // An id no folder can be named by: in the project, as its saves
-        assert_eq!(pictures_dir(&place(&nameless, "con", None, false)), in_project);
+        assert_eq!(
+            pictures_dir(&place(&nameless, "con", None, false)),
+            in_project
+        );
     }
 }

@@ -110,7 +110,13 @@ fn element(
                 // height (the font's line, not its caps)
                 let (_, th) = measure(measurer, text, style);
                 let y = rect.y + (rect.h - th) / 2.0;
-                out.push(text_command(text, label_box(rect, style), y, style, style.color));
+                out.push(text_command(
+                    text,
+                    label_box(rect, style),
+                    y,
+                    style,
+                    style.color,
+                ));
             }
         }
         ElementType::TextInput => {

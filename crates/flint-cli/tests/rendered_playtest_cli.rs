@@ -349,16 +349,26 @@ fn a_script_saves_a_screenshot_and_hears_where() {
             .collect();
         assert_eq!(
             files,
-            ["screenshots/bare.png", "screenshots/lap.png", "screenshots/lap-2.png"],
+            [
+                "screenshots/bare.png",
+                "screenshots/lap.png",
+                "screenshots/lap-2.png"
+            ],
             "{d:#}"
         );
         // With the HUD, and without it: the same scene under both
         let shots = dir.join("screenshots");
         assert!(lettering(&shots.join("lap.png")) > 40, "the HUD is in it");
         assert_eq!(lettering(&shots.join("bare.png")), 0, "and left out");
-        assert_eq!(rgb(&shots.join("lap.png"), 160, 90), rgb(&shots.join("bare.png"), 160, 90));
+        assert_eq!(
+            rgb(&shots.join("lap.png"), 160, 90),
+            rgb(&shots.join("bare.png"), 160, 90)
+        );
         bytes.push(std::fs::read(shots.join("lap.png")).unwrap());
-        assert!(!shots.join("lap-3.png").exists(), "a second run counts from the start");
+        assert!(
+            !shots.join("lap-3.png").exists(),
+            "a second run counts from the start"
+        );
     }
     assert!(bytes[0] == bytes[1], "two runs, one picture");
 }

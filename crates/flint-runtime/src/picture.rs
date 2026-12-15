@@ -52,9 +52,27 @@ mod tests {
     #[test]
     fn a_picture_is_a_plain_png_name() {
         assert_eq!(picture_file_name("skein").unwrap(), "skein.png");
-        assert_eq!(picture_file_name(" Last Sortie.PNG ").unwrap(), "Last Sortie.PNG");
-        assert_eq!(picture_file_name("run 3.final").unwrap_err(), "`run 3.final`: a screenshot is a PNG, not .final");
-        for bad in ["", "  ", "../skein", "shots/skein", "C:skein", ".hidden", "a\\b", "skein.", "nul", "COM1.png", "a\tb"] {
+        assert_eq!(
+            picture_file_name(" Last Sortie.PNG ").unwrap(),
+            "Last Sortie.PNG"
+        );
+        assert_eq!(
+            picture_file_name("run 3.final").unwrap_err(),
+            "`run 3.final`: a screenshot is a PNG, not .final"
+        );
+        for bad in [
+            "",
+            "  ",
+            "../skein",
+            "shots/skein",
+            "C:skein",
+            ".hidden",
+            "a\\b",
+            "skein.",
+            "nul",
+            "COM1.png",
+            "a\tb",
+        ] {
             assert!(picture_file_name(bad).is_err(), "{bad:?}");
         }
         assert!(picture_file_name(&"x".repeat(MAX_PICTURE_NAME + 1)).is_err());

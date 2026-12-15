@@ -1302,8 +1302,14 @@ mod tests {
             written: Vec::new(),
         };
         let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(name(keeps.write(&dir, "skein.png", b"one").unwrap()), "skein.png");
-        assert_eq!(name(keeps.write(&dir, "skein.png", b"two").unwrap()), "skein-2.png");
+        assert_eq!(
+            name(keeps.write(&dir, "skein.png", b"one").unwrap()),
+            "skein.png"
+        );
+        assert_eq!(
+            name(keeps.write(&dir, "skein.png", b"two").unwrap()),
+            "skein-2.png"
+        );
         // Another run of the game: the folder is as the last left it
         let mut later = ShotWriter {
             done: done.clone(),
@@ -1322,8 +1328,14 @@ mod tests {
             replace: true,
             written: Vec::new(),
         };
-        assert_eq!(name(playtest.write(&dir, "skein.png", b"four").unwrap()), "skein.png");
-        assert_eq!(name(playtest.write(&dir, "skein.png", b"five").unwrap()), "skein-2.png");
+        assert_eq!(
+            name(playtest.write(&dir, "skein.png", b"four").unwrap()),
+            "skein.png"
+        );
+        assert_eq!(
+            name(playtest.write(&dir, "skein.png", b"five").unwrap()),
+            "skein-2.png"
+        );
         assert_eq!(std::fs::read(dir.join("skein.png")).unwrap(), b"four");
         assert_eq!(std::fs::read(dir.join("skein-3.png")).unwrap(), b"three");
         let _ = std::fs::remove_dir_all(&dir);
