@@ -3,7 +3,11 @@
 //! Rays and character moves take a layer mask (#729): a layer's name or a
 //! list of names from the project's `[project.physics] layers`. A
 //! collider's own layer and mask change with `set_collision_layer` and
-//! `set_collision_mask`, heard at the next step (#1221).
+//! `set_collision_mask`, heard at the next step (#1221). A swept sphere and
+//! the overlaps of a sphere or a box (#2348: `sphere_cast`,
+//! `overlap_sphere`, `overlap_box`) take the same mask, or a map of it and
+//! what else a query may be told (`#{mask, ignore, sensors}`), as `raycast`
+//! does since.
 //!
 //! The physics package's since #1617 (they were flint-script's): each reads
 //! the run's `PhysicsSystem` through [`Call::resource`]. A body's push
@@ -15,7 +19,7 @@
 //! every scene of a run with the package.
 
 use crate::components;
-use crate::{EntityRaycastHit, LayerMask, PhysicsSystem, Push};
+use crate::{EntityRaycastHit, LayerMask, PhysicsSystem, Push, ShapeQuery};
 use flint_script::api::builder::kind::{Any, Array, Entity, Map as MapKind, Num, Str};
 use flint_script::api::{Call, CallResult, Module};
 use flint_script::context::ScriptCommand;
@@ -138,6 +142,74 @@ fn mask_names(call: &Call, mask: &Dynamic) -> CallResult<Vec<String>> {
     Ok(names)
 }
 
+/// The keys a query's options map may hold.
+const QUERY_KEYS: &str = "`mask`, `ignore` and `sensors`";
+
+/// What a query's last argument says (#2348), laid over `query`: a mask (a
+/// layer's name or an array of names), or a map of `mask`, `ignore` (an
+/// entity or an array of them, left out beside the ones `query` already
+/// leaves out) and `sensors` (whether a sensor is met). A key it doesn't
+/// know is a script error naming the three, so a typo isn't a filter that
+/// silently did nothing.
+fn read_query(
+    call: &Call,
+    physics: &PhysicsSystem,
+    arg: &Dynamic,
+    mut query: ShapeQuery,
+) -> CallResult<ShapeQuery> {
+    let Some(map) = arg.read_lock::<Map>() else {
+        query.mask = Some(read_mask(call, physics, arg)?);
+        return Ok(query);
+    };
+    for (key, value) in map.iter() {
+        match key.as_str() {
+            "mask" => query.mask = Some(read_mask(call, physics, value)?),
+            "ignore" => {
+                let wrong = |v: &Dynamic| {
+                    call.error(format!(
+                        "`ignore` is an entity or an array of entities, not a {}",
+                        v.type_name()
+                    ))
+                };
+                // An id that names nothing (-1, a ship since despawned)
+                // leaves nothing out, quietly: `ignore: owner` needs no test
+                let mut put = |v: &Dynamic| match v.as_int() {
+                    Ok(id) => {
+                        query.ignore.extend(u64::try_from(id).ok().map(flint_core::EntityId::from_raw));
+                        Ok(())
+                    }
+                    Err(_) => Err(wrong(v)),
+                };
+                match value.read_lock::<rhai::Array>() {
+                    Some(list) => list.iter().try_for_each(&mut put)?,
+                    None => put(value)?,
+                }
+            }
+            "sensors" => {
+                query.sensors = value.as_bool().map_err(|kind| {
+                    call.error(format!("`sensors` is true or false, not a {kind}"))
+                })?;
+            }
+            other => {
+                return Err(call.error(format!(
+                    "`{other}` is not a query option: they are {QUERY_KEYS}"
+                )))
+            }
+        }
+    }
+    Ok(query)
+}
+
+/// What a script's query meets before its last argument is read: the
+/// calling entity's own collider left out, sensors met or not.
+fn query_of(call: &Call, sensors: bool) -> ShapeQuery {
+    ShapeQuery {
+        mask: None,
+        ignore: vec![call.ctx_ref().current_entity],
+        sensors,
+    }
+}
+
 /// Write one field of an entity's collider, refused when it has none (a
 /// `collider` made here would have no body: physics never sees one alone).
 fn set_collider_field(
@@ -193,20 +265,81 @@ fn cast_3d(
     max_dist: f64,
     mask: Option<&Dynamic>,
 ) -> CallResult<Dynamic> {
-    let exclude = Some(call.ctx_ref().current_entity);
     let Some(physics) = physics(call) else {
         return Ok(Dynamic::UNIT);
     };
-    let mask = mask.map(|m| read_mask(call, physics, m)).transpose()?;
+    let mut query = query_of(call, true);
+    if let Some(arg) = mask {
+        query = read_query(call, physics, arg, query)?;
+    }
     Ok(physics
-        .raycast_masked(
+        .raycast_with(
             [ox as f32, oy as f32, oz as f32],
             [dx as f32, dy as f32, dz as f32],
             max_dist as f32,
-            exclude,
-            mask,
+            &query,
         )
         .map_or(Dynamic::UNIT, hit_3d))
+}
+
+/// A sphere swept in 3D from a script (#2348): the calling entity's own
+/// collider left out, sensors met as a ray meets them.
+fn sweep_3d(
+    call: &Call,
+    origin: (f64, f64, f64),
+    direction: (f64, f64, f64),
+    (max_dist, radius): (f64, f64),
+    mask: Option<&Dynamic>,
+) -> CallResult<Dynamic> {
+    let Some(physics) = physics(call) else {
+        return Ok(Dynamic::UNIT);
+    };
+    let mut query = query_of(call, true);
+    if let Some(arg) = mask {
+        query = read_query(call, physics, arg, query)?;
+    }
+    Ok(physics
+        .sphere_cast(
+            vec3(origin.0, origin.1, origin.2),
+            vec3(direction.0, direction.1, direction.2),
+            max_dist as f32,
+            radius as f32,
+            &query,
+        )
+        .map_or(Dynamic::UNIT, hit_3d))
+}
+
+/// What a sphere (`half` `None`) or a box overlaps, from a script (#2348):
+/// the calling entity's own collider left out, sensors too unless asked,
+/// in name order.
+fn overlap_3d(
+    call: &Call,
+    centre: (f64, f64, f64),
+    radius: f64,
+    half: Option<(f64, f64, f64)>,
+    mask: Option<&Dynamic>,
+) -> CallResult<rhai::Array> {
+    let Some(physics) = physics(call) else {
+        return Ok(rhai::Array::new());
+    };
+    let mut query = query_of(call, false);
+    if let Some(arg) = mask {
+        query = read_query(call, physics, arg, query)?;
+    }
+    let centre = vec3(centre.0, centre.1, centre.2);
+    let hits = match half {
+        Some((hx, hy, hz)) => physics.overlap_box(centre, vec3(hx, hy, hz), &query),
+        None => physics.overlap_sphere(centre, radius as f32, &query),
+    };
+    // The same contract as every entity list a script gets (#688)
+    let hits = match call.world() {
+        Ok(world) => world.in_name_order(hits),
+        Err(_) => hits,
+    };
+    Ok(hits
+        .into_iter()
+        .map(|eid| Dynamic::from(eid.raw() as i64))
+        .collect())
 }
 
 fn cast_2d(
@@ -294,7 +427,7 @@ fn declare_physics(m: &mut Module<'_>) {
 
     m.func(
         "raycast",
-        "The nearest collider on a layer of `mask` (a layer's name or an array of names) a ray meets, the calling entity's own excluded.",
+        "The nearest collider on a layer of `mask` (a layer's name or an array of names) a ray meets, the calling entity's own excluded. `mask` may be a map instead: `#{mask: \"ship\", ignore: shooter, sensors: false}`, every key optional (`ignore` an entity or an array of them, `sensors` whether a sensor is met: true unsaid).",
     )
     .arg("ox", Num)
     .arg("oy", Num)
@@ -308,6 +441,8 @@ fn declare_physics(m: &mut Module<'_>) {
     .run(|call, (ox, oy, oz, dx, dy, dz, max_dist, mask)| {
         cast_3d(call, (ox, oy, oz), (dx, dy, dz), max_dist, Some(&mask))
     });
+
+    declare_shapes(m);
 
     m.func(
         "collision_layers",
@@ -357,6 +492,107 @@ fn declare_physics(m: &mut Module<'_>) {
     declare_joints(m);
     declare_pushes(m);
     declare_gravity(m);
+}
+
+/// A swept sphere and what a sphere or a box overlaps (#2348): a bolt with
+/// some width, a fuse, a blast, "is there room here".
+fn declare_shapes(m: &mut Module<'_>) {
+    const SWEPT: &str =
+        "#{entity, distance, point_x, point_y, point_z, normal_x, normal_y, normal_z}: how far the sphere's centre went, where the two touch and the surface's normal there; () for no hit or no physics";
+    const OVERLAPPED: &str = "their ids, in name order; empty with no physics";
+
+    m.func(
+        "sphere_cast",
+        "The first collider a sphere of `radius` meets, swept from a point along a direction (any length) for up to `max_dist` metres, the calling entity's own excluded: a ray with some width. One that starts touching something meets it at distance 0.",
+    )
+    .arg("ox", Num)
+    .arg("oy", Num)
+    .arg("oz", Num)
+    .arg("dx", Num)
+    .arg("dy", Num)
+    .arg("dz", Num)
+    .arg("max_dist", Num)
+    .arg("radius", Num)
+    .returns(MapKind, SWEPT)
+    .run(|call, (ox, oy, oz, dx, dy, dz, max_dist, radius)| {
+        sweep_3d(call, (ox, oy, oz), (dx, dy, dz), (max_dist, radius), None)
+    });
+
+    m.func(
+        "sphere_cast",
+        "The first collider on a layer of `mask` (a layer's name or an array of names) a swept sphere meets, the calling entity's own excluded. `mask` may be a map instead: `#{mask: \"ship\", ignore: shooter, sensors: false}`, every key optional (`ignore` an entity or an array of them, `sensors` whether a sensor is met: true unsaid, as for a ray).",
+    )
+    .arg("ox", Num)
+    .arg("oy", Num)
+    .arg("oz", Num)
+    .arg("dx", Num)
+    .arg("dy", Num)
+    .arg("dz", Num)
+    .arg("max_dist", Num)
+    .arg("radius", Num)
+    .arg("mask", Any)
+    .returns(MapKind, SWEPT)
+    .run(|call, (ox, oy, oz, dx, dy, dz, max_dist, radius, mask)| {
+        sweep_3d(
+            call,
+            (ox, oy, oz),
+            (dx, dy, dz),
+            (max_dist, radius),
+            Some(&mask),
+        )
+    });
+
+    m.func(
+        "overlap_sphere",
+        "Every entity whose collider touches a sphere, as of the last physics step, the calling entity's own and sensors left out: a blast's reach, what is near.",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .arg("radius", Num)
+    .returns(Array, OVERLAPPED)
+    .run(|call, (x, y, z, radius)| overlap_3d(call, (x, y, z), radius, None, None));
+
+    m.func(
+        "overlap_sphere",
+        "Every entity on a layer of `mask` (a layer's name or an array of names) whose collider touches a sphere, the calling entity's own left out. `mask` may be a map instead: `#{mask: \"ship\", ignore: me, sensors: true}`, every key optional (`sensors`: false unsaid, so a trigger volume is found only when asked).",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .arg("radius", Num)
+    .arg("mask", Any)
+    .returns(Array, OVERLAPPED)
+    .run(|call, (x, y, z, radius, mask)| overlap_3d(call, (x, y, z), radius, None, Some(&mask)));
+
+    m.func(
+        "overlap_box",
+        "Every entity whose collider touches a box along the world's axes, `hx`, `hy`, `hz` its half extents, the calling entity's own and sensors left out: is there room here.",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .arg("hx", Num)
+    .arg("hy", Num)
+    .arg("hz", Num)
+    .returns(Array, OVERLAPPED)
+    .run(|call, (x, y, z, hx, hy, hz)| overlap_3d(call, (x, y, z), 0.0, Some((hx, hy, hz)), None));
+
+    m.func(
+        "overlap_box",
+        "Every entity on a layer of `mask` (a layer's name or an array of names) whose collider touches a box along the world's axes, the calling entity's own left out. `mask` may be a map instead, as `overlap_sphere`'s: `#{mask, ignore, sensors}`.",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .arg("hx", Num)
+    .arg("hy", Num)
+    .arg("hz", Num)
+    .arg("mask", Any)
+    .returns(Array, OVERLAPPED)
+    .run(|call, (x, y, z, hx, hy, hz, mask)| {
+        overlap_3d(call, (x, y, z), 0.0, Some((hx, hy, hz)), Some(&mask))
+    });
 }
 
 /// The world's gravity (#1774): the scene's `[physics] gravity` over the
