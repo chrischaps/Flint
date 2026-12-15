@@ -299,7 +299,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .run_pure(|(axis, degrees)| quat_map(axis_angle(vec_of(&axis), degrees)));
     m.func(
         "quat_from_euler",
-        "The rotation set_rotation(x, y, z) gives an entity, from Euler degrees.",
+        "A rotation from Euler degrees, read as set_rotation reads its three.",
     )
     .arg("x_deg", Num)
     .arg("y_deg", Num)

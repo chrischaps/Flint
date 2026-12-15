@@ -8,7 +8,7 @@
 // player does as on_ui(element_id, event):
 //
 //     import "menu" as menu;
-//     load_ui("ui/pause.ui.toml");
+//     load_ui(layout);   // your menu's .ui.toml, by its path from the project root
 //
 //     fn on_draw_ui() {
 //         if is_action_just_pressed("pause") { menu::toggle_pause("pause_menu"); }
