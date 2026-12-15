@@ -120,6 +120,10 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     noted("load_chunk", "a capture draws the scene as it loaded"),
     noted("unload_chunk", "a capture draws the scene as it loaded"),
     noted("quit_game", "a capture ends at its last frame"),
+    noted(
+        "save_screenshot",
+        "a capture's picture is its --output; the player keeps the player's",
+    ),
     noted("set_velocity_2d", "physics doesn't step in a capture"),
     noted("set_velocity", "physics doesn't step in a capture"),
     noted("set_angular_velocity", "physics doesn't step in a capture"),

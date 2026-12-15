@@ -24,6 +24,7 @@ mod input;
 pub mod pad;
 pub mod pad_read;
 pub mod persist;
+pub mod picture;
 pub mod response;
 pub mod rumble;
 pub mod state;

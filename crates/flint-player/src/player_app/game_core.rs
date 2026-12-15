@@ -1097,6 +1097,7 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::LoadScene { .. }
         | C::ReloadScene
         | C::QuitGame
+        | C::SaveScreenshot { .. }
         | C::LoadChunk { .. }
         | C::UnloadChunk { .. } => true,
         _ => false,

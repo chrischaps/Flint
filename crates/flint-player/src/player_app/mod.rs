@@ -118,6 +118,7 @@ mod pacing;
 pub(crate) mod perf;
 mod perf_report;
 mod persist;
+pub(crate) mod pictures;
 pub mod playtest;
 pub mod playtest_warnings;
 #[cfg(test)]

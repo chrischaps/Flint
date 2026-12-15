@@ -180,6 +180,10 @@ impl ScriptHost for PlayerApp {
         PlayerApp::quit_game(self);
     }
 
+    fn save_screenshot(&mut self, name: String, ui: bool) {
+        self.ask_picture(super::pictures::Named::Script(name), ui);
+    }
+
     fn load_chunk(&mut self, path: String, offset_x: f64, offset_y: f64, chunk_id: String) {
         PlayerApp::load_chunk(self, &path, offset_x as f32, offset_y as f32, &chunk_id);
     }
