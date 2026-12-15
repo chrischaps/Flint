@@ -378,6 +378,58 @@ fn the_terrain_still_shows_where_each_scatter_rule_grows() {
     );
 }
 
+/// #2267: `--line` draws a line falloff's points over the terrain still,
+/// in the cold blue of a line that carves (the gully), and says which; a
+/// still without it draws none of that blue; a layer that is no line is
+/// refused, naming the recipe's lines.
+#[test]
+fn the_terrain_still_draws_a_lines_points_over_the_ground() {
+    let tmp = dir("terrain_line");
+    let recipe = repo().join("tests/fixtures/scenes/terrain/lines.terrain.toml");
+    let camera = ["--no-grid", "--pitch", "70", "--distance", "800"];
+    // The carving line's tint (112, 196, 255), wherever it is opaque
+    let ice = |path: &Path| {
+        let img = image::open(path).unwrap().to_rgb8();
+        img.pixels()
+            .filter(|p| {
+                let [r, g, b] = [p[0] as i32, p[1] as i32, p[2] as i32];
+                (r - 112).abs() <= 12 && (g - 196).abs() <= 12 && (b - 255).abs() <= 12
+            })
+            .count()
+    };
+    let shown = tmp.join("shown.png");
+    let o = edit(&recipe, &shown, &[&camera[..], &["--line", "5"]].concat());
+    if no_gpu(&o) {
+        return;
+    }
+    assert!(o.status.success(), "{}", stderr(&o));
+    let said = String::from_utf8_lossy(&o.stdout);
+    assert!(said.contains("line: height_layers[5], 4 points"), "{said}");
+    let lit = ice(&shown);
+    // Its points and rings at 160 x 96: a dozen or so pixels
+    assert!(
+        lit > 8,
+        "the gully's points and rings drew {lit} blue pixels"
+    );
+
+    let bare = tmp.join("bare.png");
+    let o = edit(&recipe, &bare, &camera);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(ice(&bare), 0, "blue with no line drawn");
+
+    let o = edit(
+        &recipe,
+        &tmp.join("no.png"),
+        &[&camera[..], &["--line", "0"]].concat(),
+    );
+    assert!(!o.status.success());
+    let err = stderr(&o);
+    assert!(
+        err.contains("Gradient") && err.contains("its lines: 2, 5, 6"),
+        "{err}"
+    );
+}
+
 /// The camera flags mean the same in every editor with a view: a yaw
 /// turns the procgen mesh as it turns the model.
 #[test]

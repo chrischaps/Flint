@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::line_edit::{self, Gesture, Hover, LineEdit, Which};
 use super::scatter_view::{self, ScatterView};
 use crate::render::TerrainFeature;
 use crate::spec::{
@@ -70,6 +71,17 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
     };
 
     let spec_issues = spec_issues(&spec_path);
+    // The line drawn over the ground from the start (#2267)
+    let line = match &args.line {
+        Some(words) => {
+            let which = Which::parse(words).map_err(|e| anyhow::anyhow!("--line {words}: {e}"))?;
+            which
+                .check(&spec)
+                .map_err(|e| anyhow::anyhow!("--line {words}: {e}"))?;
+            Some(which)
+        }
+        None => None,
+    };
     Ok(TerrainEditApp {
         spec,
         saved_spec,
@@ -87,6 +99,9 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
         // Procgen state
         maps: None,
         scatter_view: ScatterView::new(args.show_scatter),
+        line: LineEdit::new(line),
+        ground_rev: 0,
+        baked_at: Instant::now(),
         ground_moved: false,
         heightmap_data: Vec::new(),
         splat_data: Vec::new(),
@@ -125,6 +140,11 @@ pub fn editor(args: SpecEdit) -> Result<TerrainEditApp> {
     })
 }
 
+/// A line's point dragged bakes as it goes while the last bake took less
+/// than this (ms), at most every twice its time; a slower recipe bakes
+/// once the drag stops (#2267).
+const LIVE_BAKE_MS: f64 = 250.0;
+
 // ─── Edit modes ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,6 +179,13 @@ pub struct TerrainEditApp {
     maps: Option<crate::TerrainMaps>,
     /// Where each scatter rule grows, over the ground (#2277)
     scatter_view: ScatterView,
+    /// The line falloff drawn and edited over the ground (#2267)
+    line: LineEdit,
+    /// Moves whenever the drawn heights do: a bake, a sculpt
+    ground_rev: u64,
+    /// When the last bake finished: a drag bakes again at most every twice
+    /// its time
+    baked_at: Instant,
     /// A sculpt moved the ground since the placements were made: they are
     /// made again once the stroke ends
     ground_moved: bool,
@@ -280,8 +307,10 @@ impl TerrainEditApp {
         self.maps = Some(maps);
         self.scatter_view.stale();
         self.ground_moved = false;
+        self.ground_rev += 1;
 
         self.gen_time_ms = start.elapsed().as_secs_f64() * 1000.0;
+        self.baked_at = Instant::now();
 
         self.upload_full_terrain();
         self.dirty = false;
@@ -465,6 +494,7 @@ impl TerrainEditApp {
                 // The dots stand on the new ground at once, the trees are
                 // placed on it once the stroke ends
                 self.ground_moved = true;
+                self.ground_rev += 1;
                 self.scatter_view.ground_moved();
             }
             EditMode::Paint => {
@@ -500,6 +530,8 @@ impl TerrainEditApp {
                 Ok(new_spec) => {
                     self.saved_spec = new_spec.clone();
                     self.spec = new_spec;
+                    // An undo step of the old file could put it back
+                    self.line.forget();
                     self.spec_issues = spec_issues(&self.spec_path);
                     self.mark_dirty();
                 }
@@ -514,7 +546,12 @@ impl TerrainEditApp {
     }
 
     fn should_regenerate(&self) -> bool {
-        self.dirty && self.last_change.elapsed() > Duration::from_millis(self.debounce_ms)
+        let quiet = self.last_change.elapsed() > Duration::from_millis(self.debounce_ms);
+        // A line's point dragged: the bake follows it, if it is quick
+        let live = self.line.dragging().is_some()
+            && self.gen_time_ms < LIVE_BAKE_MS
+            && self.baked_at.elapsed().as_secs_f64() * 1000.0 >= (2.0 * self.gen_time_ms).max(30.0);
+        self.dirty && (quiet || live)
     }
 
     // ─── Save / Export ───────────────────────────────────────────────────
@@ -683,6 +720,305 @@ impl TerrainEditApp {
         scatter_view::paint(&painter, rect, &dots, &self.spec, placed);
     }
 
+    // ─── A line's points over the ground (#2267) ─────────────────────────
+
+    /// The chosen line's shapes on a screen of `size` points, kept until
+    /// the camera, the screen, the ground or the line moves; `None` with no
+    /// line chosen.
+    fn line_drawn(&mut self, size: egui::Vec2) -> Option<line_edit::Drawn> {
+        let (_, f) = self.line.line(&self.spec)?;
+        let f = f.clone();
+        let geo = &self.spec.geometry;
+        let ground = scatter_view::Ground {
+            heights: &self.heightmap_data,
+            resolution: geo.resolution,
+            width: geo.width,
+            depth: geo.depth,
+            height_scale: geo.height_scale,
+        };
+        Some(
+            self.line
+                .drawn(&f, &ground, self.ground_rev, &self.camera, size)
+                .clone(),
+        )
+    }
+
+    /// The map point under `at` (points) on a screen of `size` points: the
+    /// camera's ray marched against the drawn heights, as the brush is.
+    fn ground_uv(&self, at: egui::Pos2, size: egui::Vec2) -> Option<[f64; 2]> {
+        if size.x <= 0.0 || size.y <= 0.0 {
+            return None;
+        }
+        let ndc = (at.x / size.x * 2.0 - 1.0, 1.0 - at.y / size.y * 2.0);
+        let (origin, dir) = self.camera.unproject_ray(ndc.0, ndc.1);
+        let geo = &self.spec.geometry;
+        ray_heightmap_intersect(
+            origin,
+            dir,
+            &self.heightmap_data,
+            geo.resolution,
+            geo.width,
+            geo.depth,
+            geo.height_scale,
+        )
+        .map(|(u, v)| [u as f64, v as f64])
+    }
+
+    /// The chosen line edited by `edit`, through [`Self::take_edit`] (so the
+    /// bake follows), its undo step kept first when `gesture` begins one.
+    fn edit_line<R>(
+        &mut self,
+        gesture: Option<Gesture>,
+        edit: impl FnOnce(&mut FalloffLayer) -> R,
+    ) -> Option<R> {
+        let (which, now) = self.line.line(&self.spec)?;
+        let now = now.clone();
+        let mut spec = self.spec.clone();
+        let f = which.of_mut(&mut spec)?;
+        let out = edit(f);
+        if let Some(g) = gesture {
+            self.line.step(g, which, &now);
+        }
+        self.take_edit(spec);
+        Some(out)
+    }
+
+    /// The window's screen in points and the pointer on it.
+    fn pointer(&self) -> Option<(egui::Pos2, egui::Vec2)> {
+        let (x, y) = self.cursor_pos?;
+        let gpu = self.render_context.as_ref()?;
+        let ppp = self.egui_ctx.pixels_per_point();
+        Some((
+            egui::pos2(x as f32 / ppp, y as f32 / ppp),
+            egui::vec2(gpu.width as f32 / ppp, gpu.height as f32 / ppp),
+        ))
+    }
+
+    /// The left button pressed at `at`: a point grabbed (Ctrl: taken away),
+    /// a point added on the segment under it, or with Shift (or on a line
+    /// with none) at the nearer end. False when it is the orbit's.
+    fn line_press(&mut self, at: egui::Pos2, size: egui::Vec2, mods: egui::Modifiers) -> bool {
+        let Some((_, f)) = self.line.line(&self.spec) else {
+            return false;
+        };
+        let empty = f.points.is_empty();
+        let Some(drawn) = self.line_drawn(size) else {
+            return false;
+        };
+        match line_edit::pick(&drawn, at) {
+            Hover::Point(i) if mods.command => {
+                self.edit_line(Some(Gesture::Remove), |f| line_edit::remove_point(f, i));
+                self.line.selected = None;
+                self.line.hover = Hover::Nothing;
+                true
+            }
+            Hover::Point(i) => {
+                if let Some((which, f)) = self.line.line(&self.spec) {
+                    let f = f.clone();
+                    self.line.step(Gesture::Drag, which, &f);
+                }
+                self.line.grab(i);
+                true
+            }
+            Hover::Segment { seg, t } => {
+                let added =
+                    self.edit_line(Some(Gesture::Add), |f| line_edit::insert_point(f, seg, t));
+                if let Some(i) = added {
+                    self.line.grab(i);
+                }
+                true
+            }
+            Hover::Nothing if mods.shift || empty => {
+                let Some(uv) = self.ground_uv(at, size) else {
+                    return false;
+                };
+                let added = self.edit_line(Some(Gesture::Add), |f| line_edit::extend(f, uv));
+                if let Some(i) = added {
+                    self.line.grab(i);
+                }
+                true
+            }
+            Hover::Nothing => false,
+        }
+    }
+
+    /// The pointer moved to `at`: the point dragged follows the ground
+    /// under it, else what it is over is lit.
+    fn line_moved(&mut self, at: egui::Pos2, size: egui::Vec2) {
+        if let Some(i) = self.line.dragging() {
+            if let Some(uv) = self.ground_uv(at, size) {
+                self.edit_line(None, |f| line_edit::move_point(f, i, uv));
+                self.line.moved();
+            }
+            return;
+        }
+        self.line.hover = match self.line_drawn(size) {
+            Some(drawn) => line_edit::pick(&drawn, at),
+            None => Hover::Nothing,
+        };
+    }
+
+    /// `notches` of the wheel at `at`: the radius of the point under it
+    /// (Shift: its weight). False when no point is under it (the orbit's).
+    fn line_wheel(&mut self, at: egui::Pos2, size: egui::Vec2, notches: f32, shift: bool) -> bool {
+        let Some(drawn) = self.line_drawn(size) else {
+            return false;
+        };
+        let Hover::Point(i) = line_edit::pick(&drawn, at) else {
+            return false;
+        };
+        self.line.selected = Some(i);
+        self.edit_line(
+            Some(Gesture::Wheel {
+                point: i,
+                weight: shift,
+            }),
+            |f| {
+                if shift {
+                    let w = line_edit::wheel_weight(f, i, notches);
+                    line_edit::set_weight(f, i, w);
+                } else {
+                    let r = line_edit::wheel_radius(f, i, notches);
+                    line_edit::set_radius(f, i, r);
+                }
+            },
+        );
+        true
+    }
+
+    /// Ctrl+Z (or with Shift, Ctrl+Y: again) of the line's edits.
+    fn line_undo(&mut self, again: bool) -> bool {
+        let spec = if again {
+            self.line.redo(&self.spec)
+        } else {
+            self.line.undo(&self.spec)
+        };
+        match spec {
+            Some(spec) => {
+                self.take_edit(spec);
+                self.set_status(if again { "Redone" } else { "Undone" });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// What a window event does to the chosen line, in generate mode:
+    /// `None` when it is the rest of the editor's.
+    fn line_event(&mut self, event: &WindowEvent) -> Option<Flow> {
+        let mods = self.egui_ctx.input(|i| i.modifiers);
+        match event {
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyZ) if mods.command => {
+                        self.line_undo(mods.shift).then_some(Flow::Handled)
+                    }
+                    PhysicalKey::Code(KeyCode::KeyY) if mods.command => {
+                        self.line_undo(true).then_some(Flow::Handled)
+                    }
+                    PhysicalKey::Code(KeyCode::Delete | KeyCode::Backspace) => {
+                        let i = self.line.selected?;
+                        self.edit_line(Some(Gesture::Remove), |f| line_edit::remove_point(f, i))?;
+                        self.line.selected = None;
+                        Some(Flow::Handled)
+                    }
+                    // The line put away first, the editor closed after
+                    PhysicalKey::Code(KeyCode::Escape) if self.line.which.is_some() => {
+                        self.line.choose(None);
+                        Some(Flow::Handled)
+                    }
+                    _ => None,
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor_pos = Some((position.x, position.y));
+                if self.line.which.is_some() {
+                    let (at, size) = self.pointer()?;
+                    self.line_moved(at, size);
+                }
+                // The orbit's drag too
+                Some(Flow::Pass)
+            }
+            &WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.line.which?;
+                if state == ElementState::Released {
+                    if self.line.release() {
+                        // Baked once more as it lies, after the debounce
+                        self.mark_dirty();
+                    }
+                    return Some(Flow::Pass);
+                }
+                let (at, size) = self.pointer()?;
+                self.line_press(at, size, mods).then_some(Flow::Handled)
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.line.which?;
+                let notches = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => *y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                let (at, size) = self.pointer()?;
+                self.line_wheel(at, size, notches, mods.shift)
+                    .then_some(Flow::Handled)
+            }
+            _ => None,
+        }
+    }
+
+    /// The chosen line over the view, behind the panels: its band, rings
+    /// and points, and a caption naming it.
+    fn paint_line(&mut self, ctx: &egui::Context) {
+        if self.edit_mode != EditMode::Generate {
+            return;
+        }
+        let rect = ctx.content_rect();
+        let Some(drawn) = self.line_drawn(rect.size()) else {
+            return;
+        };
+        let Some((which, f)) = self.line.line(&self.spec) else {
+            return;
+        };
+        let metres = self.spec.geometry.width;
+        // Each point's own radius is its tag's; the layer's only when it is
+        // every point's
+        let whole = if f.radii.is_empty() {
+            format!("whole to {:.1} m, ", f.radius as f32 * metres)
+        } else {
+            String::new()
+        };
+        let mut caption = format!(
+            "{}  \u{00b7}  {} points  \u{00b7}  {whole}fading over {:.1} m",
+            which.label(&self.spec),
+            f.points.len(),
+            f.width as f32 * metres,
+        );
+        if self.window.is_some() {
+            caption.push_str(
+                "\ndrag a point  \u{00b7}  click the line to add one  \u{00b7}  Shift+click: at its end  \
+                 \u{00b7}  Ctrl+click or Del: take it away  \u{00b7}  wheel: radius, Shift: weight  \
+                 \u{00b7}  Ctrl+Z  \u{00b7}  Esc: done",
+            );
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("line_overlay"),
+        ));
+        line_edit::paint(
+            &painter,
+            rect,
+            f,
+            &drawn,
+            self.line.selected,
+            self.line.hover,
+            &caption,
+            metres,
+        );
+    }
+
     // ─── egui UI ─────────────────────────────────────────────────────────
 
     fn render_egui(&mut self, ui: &mut egui::Ui) {
@@ -721,6 +1057,15 @@ impl TerrainEditApp {
             .scatter_view
             .last()
             .map(|p| (p.counts.clone(), p.took_ms));
+        // The line drawn over the ground, and its points' rows (#2267)
+        let mut line_panel = LinePanel {
+            chosen: self.line.which,
+            selected: self.line.selected,
+            metres: f64::from(spec.geometry.width).max(1e-6),
+            choose: None,
+            select: None,
+            edited: None,
+        };
 
         {
             let ctx = &ui.ctx().clone();
@@ -904,7 +1249,12 @@ impl TerrainEditApp {
                                                 .id_salt(format!("hlayer_{i}"))
                                                 .default_open(i == 0)
                                                 .show(ui, |ui| {
-                                                    dirty |= render_height_layer_ui(ui, layer, i);
+                                                    dirty |= render_height_layer_ui(
+                                                        ui,
+                                                        layer,
+                                                        i,
+                                                        &mut line_panel,
+                                                    );
                                                     if ui.small_button("Remove").clicked() {
                                                         remove_idx = Some(i);
                                                     }
@@ -1055,8 +1405,12 @@ impl TerrainEditApp {
                                                     if show_scatter {
                                                         rule_swatch(ui, i);
                                                     }
-                                                    dirty |=
-                                                        render_scatter_falloffs_ui(ui, rule, i);
+                                                    dirty |= render_scatter_falloffs_ui(
+                                                        ui,
+                                                        rule,
+                                                        i,
+                                                        &mut line_panel,
+                                                    );
                                                 });
                                             }
                                         });
@@ -1222,8 +1576,25 @@ impl TerrainEditApp {
         // Tessellate and render egui
 
         // Apply deferred mutations
+        if let Some(which) = line_panel.edited {
+            // The line as it was, so Ctrl+Z takes the panel's edit back too
+            if let Some(f) = which.of(&self.spec) {
+                let f = f.clone();
+                self.line.step(Gesture::Panel, which, &f);
+            }
+        }
         if dirty {
             self.take_edit(spec);
+        }
+        if let Some(choice) = line_panel.choose {
+            self.line.choose(choice);
+        }
+        if let Some(point) = line_panel.select {
+            self.line.selected = point;
+        }
+        // A line the edit took away (a layer removed, its shape changed)
+        if self.line.which.is_some() && self.line.line(&self.spec).is_none() {
+            self.line.choose(None);
         }
         if current_seed != self.current_seed {
             self.current_seed = current_seed;
@@ -1430,6 +1801,12 @@ impl Editor for TerrainEditApp {
     }
 
     fn event(&mut self, event: &WindowEvent) -> Flow {
+        // A line's points over the ground (#2267)
+        if self.edit_mode == EditMode::Generate {
+            if let Some(flow) = self.line_event(event) {
+                return flow;
+            }
+        }
         match event {
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.physical_key {
@@ -1569,11 +1946,26 @@ impl Editor for TerrainEditApp {
     /// otherwise, so a still is the bare view.
     fn overlay(&mut self, ctx: &egui::Context) {
         self.paint_scatter(ctx);
+        // The line chosen (#2267), over the dots
+        self.paint_line(ctx);
     }
 
     fn still_note(&self) -> Option<String> {
-        let placed = self.scatter_view.last()?;
-        Some(scatter_view::note(&self.spec, placed))
+        let scatter = self
+            .scatter_view
+            .last()
+            .map(|placed| scatter_view::note(&self.spec, placed));
+        let line = self.line.line(&self.spec).map(|(which, f)| {
+            format!(
+                "line: {}, {} points",
+                which.label(&self.spec),
+                f.points.len()
+            )
+        });
+        match (scatter, line) {
+            (Some(s), Some(l)) => Some(format!("{s}; {l}")),
+            (s, l) => s.or(l),
+        }
     }
 }
 
@@ -1669,7 +2061,12 @@ fn drag_i64(
     *value != before
 }
 
-fn render_height_layer_ui(ui: &mut egui::Ui, layer: &mut HeightLayer, _idx: usize) -> bool {
+fn render_height_layer_ui(
+    ui: &mut egui::Ui,
+    layer: &mut HeightLayer,
+    idx: usize,
+    line: &mut LinePanel,
+) -> bool {
     let mut dirty = false;
     match layer {
         HeightLayer::Noise(n) => {
@@ -1781,13 +2178,18 @@ fn render_height_layer_ui(ui: &mut egui::Ui, layer: &mut HeightLayer, _idx: usiz
             }
             dirty |= drag_f64(ui, "Strength", &mut e.strength, 0.01, 0.0..=2.0);
         }
-        HeightLayer::Falloff(f) => dirty |= render_falloff_ui(ui, f),
+        HeightLayer::Falloff(f) => dirty |= render_falloff_ui(ui, f, Which::Height(idx), line),
     }
     dirty
 }
 
 /// A falloff's fields (#1694), each shown only where its shape reads it.
-fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
+fn render_falloff_ui(
+    ui: &mut egui::Ui,
+    f: &mut FalloffLayer,
+    here: Which,
+    line: &mut LinePanel,
+) -> bool {
     let mut dirty = false;
     ui.horizontal(|ui| {
         ui.label("Shape:");
@@ -1828,14 +2230,9 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
         }
     }
     if f.shape == FalloffShape::Line {
-        // The points are drawn in the recipe; here only the band's size
+        // The band's size; its points are drawn over the ground (#2267)
         dirty |= drag_f64(ui, "Radius", &mut f.radius, 0.001, 0.0..=0.5);
-        ui.label(format!(
-            "{} points (radii {}, weights {}): edit them in the recipe",
-            f.points.len(),
-            if f.radii.is_empty() { "unset" } else { "set" },
-            if f.weights.is_empty() { "unset" } else { "set" },
-        ));
+        dirty |= line.points_ui(ui, f, here);
     }
     dirty |= drag_f64(ui, "Width", &mut f.width, 0.005, 0.0..=1.0);
     dirty |= drag_f64(ui, "Curve", &mut f.curve, 0.05, 0.05..=8.0);
@@ -1862,6 +2259,150 @@ fn render_falloff_ui(ui: &mut egui::Ui, f: &mut FalloffLayer) -> bool {
     dirty
 }
 
+/// The panel's side of the line drawn over the ground (#2267): which is
+/// drawn, which point is chosen, and what the rows asked.
+struct LinePanel {
+    chosen: Option<Which>,
+    selected: Option<usize>,
+    /// Metres a map unit along u: a radius is shown in metres
+    metres: f64,
+    /// A box ticked or unticked: the line to draw, or none
+    choose: Option<Option<Which>>,
+    /// A row's number clicked (or its point taken away)
+    select: Option<Option<usize>>,
+    /// A row edited this line
+    edited: Option<Which>,
+}
+
+impl LinePanel {
+    /// Line `here`'s box, and while it is drawn a row a point: where it is,
+    /// its radius in metres and its weight. True when a row changed it.
+    fn points_ui(&mut self, ui: &mut egui::Ui, f: &mut FalloffLayer, here: Which) -> bool {
+        let mut on = self.chosen == Some(here);
+        if ui
+            .checkbox(
+                &mut on,
+                format!("Draw over the ground ({} points)", f.points.len()),
+            )
+            .on_hover_text(
+                "Its points over the view: drag one over the ground, click the line to \
+                 add one, Shift+click to add one at its end, Ctrl+click or Del to take \
+                 one away, the wheel over one for its radius (Shift: its weight)",
+            )
+            .changed()
+        {
+            self.choose = Some(on.then_some(here));
+        }
+        if !on {
+            return false;
+        }
+        if f.points.is_empty() {
+            ui.weak("Click the ground for its first point");
+            return false;
+        }
+        let mut dirty = false;
+        let mut remove = None;
+        let metres = self.metres;
+        egui::Grid::new(("line_points", format!("{here:?}")))
+            .striped(true)
+            .num_columns(6)
+            .show(ui, |ui| {
+                for head in ["#", "u (+X)", "v (+Z)", "radius m", "weight", ""] {
+                    ui.weak(head);
+                }
+                ui.end_row();
+                for i in 0..f.points.len() {
+                    if ui
+                        .selectable_label(self.selected == Some(i), i.to_string())
+                        .clicked()
+                    {
+                        self.select = Some(Some(i));
+                    }
+                    let [mut u, mut v] = f.points[i];
+                    let mut moved = false;
+                    for c in [&mut u, &mut v] {
+                        moved |= ui
+                            .add(
+                                egui::DragValue::new(c)
+                                    .speed(0.001)
+                                    .range(0.0..=1.0)
+                                    .max_decimals(4),
+                            )
+                            .changed();
+                    }
+                    if moved {
+                        line_edit::move_point(f, i, [u, v]);
+                        dirty = true;
+                    }
+                    let mut r = line_edit::radius_of(f, i) * metres;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut r)
+                                .speed(0.1)
+                                .range(0.0..=metres * 0.5)
+                                .max_decimals(2),
+                        )
+                        .changed()
+                    {
+                        line_edit::set_radius(f, i, r / metres);
+                        dirty = true;
+                    }
+                    let mut w = line_edit::weight_of(f, i);
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut w)
+                                .speed(0.01)
+                                .range(0.0..=4.0)
+                                .max_decimals(3),
+                        )
+                        .changed()
+                    {
+                        line_edit::set_weight(f, i, w);
+                        dirty = true;
+                    }
+                    if ui
+                        .small_button("x")
+                        .on_hover_text("Take this point away")
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(i) = remove {
+            line_edit::remove_point(f, i);
+            self.select = Some(None);
+            dirty = true;
+        }
+        // A list back to what the layer says for every point
+        ui.horizontal(|ui| {
+            if !f.radii.is_empty()
+                && ui
+                    .small_button("Every radius the band's")
+                    .on_hover_text("Take `radii` out: each point whole to `radius`")
+                    .clicked()
+            {
+                f.radii.clear();
+                dirty = true;
+            }
+            if !f.weights.is_empty()
+                && ui
+                    .small_button("Every weight 1")
+                    .on_hover_text("Take `weights` out: each point the whole shape")
+                    .clicked()
+            {
+                f.weights.clear();
+                dirty = true;
+            }
+        });
+        if dirty {
+            self.edited = Some(here);
+        }
+        dirty
+    }
+}
+
 /// Rule `rule`'s colour over the ground (#2277), as a swatch and a word.
 fn rule_swatch(ui: &mut egui::Ui, rule: usize) {
     ui.horizontal(|ui| {
@@ -1882,7 +2423,12 @@ fn rule_swatch(ui: &mut egui::Ui, rule: usize) {
 
 /// A scatter rule's `[[scatter.falloff]]` (#1989): each a falloff as a
 /// height layer's, where `add`'s amplitude raises the density instead.
-fn render_scatter_falloffs_ui(ui: &mut egui::Ui, rule: &mut ScatterRule, idx: usize) -> bool {
+fn render_scatter_falloffs_ui(
+    ui: &mut egui::Ui,
+    rule: &mut ScatterRule,
+    idx: usize,
+    line: &mut LinePanel,
+) -> bool {
     let mut dirty = false;
     ui.label(format!(
         "density {} a m², spacing {} m: the falloffs shape where it grows",
@@ -1894,7 +2440,11 @@ fn render_scatter_falloffs_ui(ui: &mut egui::Ui, rule: &mut ScatterRule, idx: us
             .id_salt(format!("scatter_{idx}_falloff_{j}"))
             .default_open(true)
             .show(ui, |ui| {
-                dirty |= render_falloff_ui(ui, f);
+                let here = Which::Scatter {
+                    rule: idx,
+                    falloff: j,
+                };
+                dirty |= render_falloff_ui(ui, f, here, line);
                 if ui.small_button("Remove").clicked() {
                     remove = Some(j);
                 }
@@ -2217,6 +2767,7 @@ mod tests {
             no_grid: true,
             auto_orbit: false,
             show_scatter: false,
+            line: None,
         }
     }
 
@@ -2320,6 +2871,7 @@ mod tests {
             no_grid: true,
             auto_orbit: false,
             show_scatter,
+            line: None,
         }
     }
 
@@ -2467,6 +3019,279 @@ mod tests {
             .filter(|d| (gap..gap + metres(6.0)).contains(&to_line(d.at)))
             .count();
         assert!(beside > 15, "{beside} dots line the gap");
+    }
+
+    /// The lines fixture (#1986): a cliff band and its break, a gully
+    /// narrowing at its neck, an arête. `line` is `--line`'s words.
+    fn lines(spec: &std::path::Path, line: &str) -> SpecEdit {
+        SpecEdit {
+            spec: spec.to_string_lossy().into_owned(),
+            seed: None,
+            width: 800,
+            height: 800,
+            no_grid: true,
+            auto_orbit: false,
+            show_scatter: false,
+            line: Some(line.into()),
+        }
+    }
+
+    fn lines_recipe() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tests/fixtures/scenes/terrain/lines.terrain.toml")
+    }
+
+    /// The gully (`height_layers[5]`) from straight above it,
+    /// on an 800-point screen.
+    fn over_the_gully() -> (TerrainEditApp, egui::Vec2) {
+        let mut app = opened(lines(&lines_recipe(), "5"));
+        app.camera.target = flint_core::Vec3::new(300.0, 150.0, 780.0);
+        // From over the gully, the slope's top inside the far plane
+        app.camera.distance = 700.0;
+        app.camera.pitch = Camera::PITCH_LIMIT;
+        app.camera.update_orbit();
+        (app, egui::vec2(800.0, 800.0))
+    }
+
+    /// Where point `i` of the gully is on the screen.
+    fn point_at(app: &mut TerrainEditApp, size: egui::Vec2, i: usize) -> egui::Pos2 {
+        let drawn = app.line_drawn(size).expect("the gully is drawn");
+        drawn.points[i].at.expect("on the screen")
+    }
+
+    fn gully(app: &TerrainEditApp) -> &FalloffLayer {
+        Which::Height(5).of(&app.spec).expect("the gully")
+    }
+
+    /// #2267's first done-when, without a window: a point grabbed and
+    /// dragged lands where the pointer meets the ground, the bake follows
+    /// it, and while the bake is quick it follows during the drag.
+    #[test]
+    fn a_dragged_point_lands_where_the_pointer_meets_the_ground() {
+        let (mut app, size) = over_the_gully();
+        let none = egui::Modifiers::NONE;
+        let heights = app.heightmap_data.clone();
+        let from = point_at(&mut app, size, 1);
+        assert!(app.line_press(from, size, none), "the point is grabbed");
+        assert_eq!(app.line.dragging(), Some(1));
+
+        let to = from + egui::vec2(60.0, 25.0);
+        let uv = app.ground_uv(to, size).expect("the ground is under it");
+        app.line_moved(to, size);
+        let p = gully(&app).points[1];
+        assert!(
+            (p[0] - uv[0]).abs() < 2e-4 && (p[1] - uv[1]).abs() < 2e-4,
+            "the point is at {p:?}, the pointer over {uv:?}"
+        );
+        assert!(app.dirty, "the gully moved: the bake is asked for");
+        // A quick bake follows the drag, not only its end
+        app.gen_time_ms = 10.0;
+        app.baked_at = Instant::now() - Duration::from_millis(100);
+        assert!(app.should_regenerate(), "a quick recipe bakes mid-drag");
+        app.gen_time_ms = LIVE_BAKE_MS * 2.0;
+        assert!(
+            !app.should_regenerate(),
+            "a slow one waits for the drag to stop"
+        );
+
+        app.regenerate();
+        assert_ne!(app.heightmap_data, heights, "the ground follows the gully");
+        assert!(app.line.release(), "the drag moved something");
+        // The point is drawn where it was dropped, a few points off: the
+        // gully has since carved the ground under it, so it stands lower
+        let now = point_at(&mut app, size, 1);
+        assert!(
+            (now - to).length() < 8.0,
+            "drawn at {now:?}, dropped at {to:?}"
+        );
+    }
+
+    /// A click on a segment adds a point there that changes no height;
+    /// Ctrl+click takes it away; Shift+click adds one at the nearer end;
+    /// Ctrl+Z takes each back.
+    #[test]
+    fn a_point_is_added_on_the_line_and_taken_away() {
+        let (mut app, size) = over_the_gully();
+        let none = egui::Modifiers::NONE;
+        let before = gully(&app).clone();
+        let (a, b) = (point_at(&mut app, size, 1), point_at(&mut app, size, 2));
+        let mid = a + (b - a) * 0.5;
+        assert!(app.line_press(mid, size, none));
+        assert!(!app.line.release(), "a click, not a drag");
+        let added = gully(&app).clone();
+        assert_eq!(added.points.len(), 5);
+        assert_eq!(app.line.selected, Some(2));
+        assert!(
+            (added.radii[2] - 0.007).abs() < 1e-3,
+            "eased: {:?}",
+            added.radii
+        );
+        let mask = |f: &FalloffLayer| {
+            (0..33 * 33)
+                .map(|i| {
+                    let (u, v) = ((i % 33) as f64 / 32.0, (i / 33) as f64 / 32.0);
+                    crate::procgen::falloff_mask(f, u, v)
+                })
+                .collect::<Vec<_>>()
+        };
+        let moved = mask(&before)
+            .iter()
+            .zip(mask(&added))
+            .map(|(x, y)| (x - y).abs())
+            .fold(0.0, f64::max);
+        assert!(moved < 0.02, "adding a point moved the mask by {moved}");
+
+        let ctrl = egui::Modifiers::COMMAND;
+        let new = point_at(&mut app, size, 2);
+        assert!(app.line_press(new, size, ctrl));
+        assert_eq!(gully(&app).points, before.points, "taken away again");
+
+        let shift = egui::Modifiers::SHIFT;
+        let past = point_at(&mut app, size, 3) + egui::vec2(0.0, 80.0);
+        assert!(app.line_press(past, size, shift));
+        app.line.release();
+        assert_eq!(gully(&app).points.len(), 5);
+        assert_eq!(app.line.selected, Some(4), "the end nearer the click");
+
+        // Three steps back to the recipe's line
+        for _ in 0..3 {
+            assert!(app.line_undo(false));
+        }
+        assert_eq!(gully(&app), &before);
+        assert!(!app.line_undo(false));
+        assert!(app.line_undo(true), "and forward again");
+        assert_eq!(gully(&app).points.len(), 5);
+    }
+
+    /// The line is drawn where the bake carves it: across the gully at
+    /// each segment's middle, the drawn ground is lowest within a few
+    /// metres of the line the overlay lays over it.
+    #[test]
+    fn the_line_is_drawn_along_the_gullys_floor() {
+        let app = opened(lines(&lines_recipe(), "5"));
+        let geo = &app.spec.geometry;
+        let ground = scatter_view::Ground {
+            heights: &app.heightmap_data,
+            resolution: geo.resolution,
+            width: geo.width,
+            depth: geo.depth,
+            height_scale: geo.height_scale,
+        };
+        let f = gully(&app);
+        for pair in f.points.windows(2).take(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+            let e = [b[0] - a[0], b[1] - a[1]];
+            let len = e[0].hypot(e[1]);
+            let n = [-e[1] / len, e[0] / len];
+            // Across it, a metre a step, 40 m either side
+            let lowest = (-40i32..=40)
+                .map(|k| {
+                    let off = k as f64 / geo.width as f64;
+                    let (u, v) = (mid[0] + n[0] * off, mid[1] + n[1] * off);
+                    let h = ground
+                        .at(u as f32 * geo.width, v as f32 * geo.depth)
+                        .unwrap();
+                    (k, h)
+                })
+                .min_by(|x, y| x.1.total_cmp(&y.1))
+                .unwrap();
+            assert!(
+                lowest.0.abs() <= 4,
+                "the floor is {} m off the line at {mid:?}",
+                lowest.0
+            );
+        }
+    }
+
+    /// A click on the ground away from the line is the orbit's.
+    #[test]
+    fn a_click_off_the_line_is_the_orbits() {
+        let (mut app, size) = over_the_gully();
+        let before = gully(&app).clone();
+        assert!(!app.line_press(egui::pos2(40.0, 760.0), size, egui::Modifiers::NONE));
+        assert_eq!(gully(&app), &before);
+        assert!(!app.dirty, "nothing to bake");
+        assert!(!app.line_wheel(egui::pos2(40.0, 760.0), size, 1.0, false));
+    }
+
+    #[test]
+    fn the_wheel_over_a_point_sets_its_radius_and_with_shift_its_weight() {
+        let (mut app, size) = over_the_gully();
+        let at = point_at(&mut app, size, 2);
+        let r = line_edit::radius_of(gully(&app), 2);
+        assert!(app.line_wheel(at, size, 2.0, false));
+        let grown = line_edit::radius_of(gully(&app), 2);
+        assert!(grown > r * 1.2, "{r} to {grown}");
+        assert!(app.line_wheel(at, size, -2.0, true));
+        assert!((line_edit::weight_of(gully(&app), 2) - 0.7).abs() < 1e-9);
+        // Two runs of notches, two steps
+        assert!(app.line_undo(false) && app.line_undo(false));
+        assert!((line_edit::radius_of(gully(&app), 2) - r).abs() < 1e-12);
+    }
+
+    /// #2267's second done-when: a save after a drag writes the gully's
+    /// `points` line and nothing else of the recipe, its comments and
+    /// order kept.
+    #[test]
+    fn a_saved_drag_writes_the_points_line_alone() {
+        let dir = std::env::temp_dir().join(format!("flint-line-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("lines.terrain.toml");
+        let text = flint_core::vfs::read_to_string(lines_recipe()).unwrap();
+        std::fs::write(&path, &text).unwrap();
+
+        let mut app = opened(lines(&path, "5"));
+        app.camera.target = flint_core::Vec3::new(300.0, 150.0, 780.0);
+        // From over the gully, the slope's top inside the far plane
+        app.camera.distance = 700.0;
+        app.camera.pitch = Camera::PITCH_LIMIT;
+        app.camera.update_orbit();
+        let size = egui::vec2(800.0, 800.0);
+        let from = point_at(&mut app, size, 0);
+        assert!(app.line_press(from, size, egui::Modifiers::NONE));
+        app.line_moved(from + egui::vec2(-30.0, 10.0), size);
+        app.line.release();
+        app.write_spec(&path.clone()).expect("saved");
+
+        let saved = flint_core::vfs::read_to_string(&path).unwrap();
+        let changed: Vec<(&str, &str)> = text
+            .lines()
+            .zip(saved.lines())
+            .filter(|(a, b)| a != b)
+            .collect();
+        assert_eq!(text.lines().count(), saved.lines().count());
+        assert_eq!(changed.len(), 1, "{changed:#?}");
+        let (was, now) = changed[0];
+        assert!(was.starts_with("points = [[0.3, 0.95]"), "{was}");
+        assert!(
+            now.starts_with("points = [[0.") && now.ends_with("[0.3, 0.58]]"),
+            "{now}"
+        );
+        // It reads back as the line the editor drew
+        let back = TerrainSpec::from_file(&path).unwrap();
+        assert_eq!(Which::Height(5).of(&back), Some(gully(&app)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_line_flag_that_names_no_line_says_what_is_there() {
+        let err = editor(lines(&lines_recipe(), "0"))
+            .err()
+            .expect("a gradient is no line")
+            .to_string();
+        assert!(
+            err.contains("--line 0") && err.contains("Gradient") && err.contains("2, 5, 6"),
+            "{err}"
+        );
+        assert!(editor(lines(&lines_recipe(), "gully")).is_err());
+        let stand = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../../tests/fixtures/scenes/terrain/stand.terrain.toml");
+        let app = editor(lines(&stand, "scatter.0.1")).expect("the route's gap is a line");
+        assert_eq!(
+            app.still_note().as_deref(),
+            Some("line: scatter[0] (pines) falloff[1], 4 points")
+        );
     }
 
     #[test]

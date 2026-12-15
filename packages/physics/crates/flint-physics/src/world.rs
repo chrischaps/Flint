@@ -32,6 +32,13 @@ pub struct PhysicsWorld {
     pub(crate) multibody_joint_set: MultibodyJointSet,
     pub(crate) ccd_solver: CCDSolver,
     pub(crate) query_pipeline: QueryPipeline,
+    /// Colliders added or reshaped since `query_pipeline` last caught up,
+    /// by a step or [`catch_up_queries`](Self::catch_up_queries) (#2269)
+    queries_behind: Vec<ColliderHandle>,
+    /// Colliders removed since then: a catch-up must take them out of the
+    /// tree before it refits, which reads every collider of a leaf it
+    /// touches
+    queries_gone: Vec<ColliderHandle>,
     /// Changes whenever a collider on a fixed body comes, goes or turns
     /// sensor: what a navigation grid is baked from (#969)
     pub(crate) static_generation: u64,
@@ -83,6 +90,8 @@ impl PhysicsWorld {
             multibody_joint_set: MultibodyJointSet::new(),
             ccd_solver: CCDSolver::new(),
             query_pipeline: QueryPipeline::new(),
+            queries_behind: Vec::new(),
+            queries_gone: Vec::new(),
             static_generation,
             static_changes: std::collections::VecDeque::new(),
             static_log_from: static_generation,
@@ -110,6 +119,39 @@ impl PhysicsWorld {
             &(),
             &self.event_handler,
         );
+        // Rapier's step brought the pipeline up to every change since the
+        // last one (the collider set keeps its own list)
+        self.queries_behind.clear();
+        self.queries_gone.clear();
+    }
+
+    /// Bring Rapier's query pipeline up to the colliders added, reshaped
+    /// and removed since the last step (#2269), so a ray cast before the
+    /// next step meets a collider made between steps: a streamed tile's
+    /// heightfield, a chunk's bodies, the scene's own before its first
+    /// step. Rapier updates the pipeline only inside a step. With nothing
+    /// changed it is two length checks. Returns whether it did anything.
+    pub fn catch_up_queries(&mut self) -> bool {
+        if self.queries_behind.is_empty() && self.queries_gone.is_empty() {
+            return false;
+        }
+        // What the step's own update does: removals first, then each
+        // collider still in the set marked, then one refit and rebalance
+        self.query_pipeline.update_incremental(
+            &self.collider_set,
+            &self.queries_behind,
+            &self.queries_gone,
+            true,
+        );
+        self.queries_behind.clear();
+        self.queries_gone.clear();
+        true
+    }
+
+    /// A collider's shape or place on its body changed outside a step:
+    /// the next [`catch_up_queries`](Self::catch_up_queries) refits it.
+    pub(crate) fn queries_reshaped(&mut self, handle: ColliderHandle) {
+        self.queries_behind.push(handle);
     }
 
     /// Drain collision events from the last step
@@ -136,6 +178,7 @@ impl PhysicsWorld {
         let handle =
             self.collider_set
                 .insert_with_parent(collider, parent, &mut self.rigid_body_set);
+        self.queries_behind.push(handle);
         if fixed {
             // Placed on its body by the insert
             let region = self.collider_set[handle].compute_aabb();
@@ -215,6 +258,9 @@ impl PhysicsWorld {
                 self.touch_static(region);
             }
         }
+        if let Some(body) = self.rigid_body_set.get(handle) {
+            self.queries_gone.extend_from_slice(body.colliders());
+        }
         self.rigid_body_set.remove(
             handle,
             &mut self.island_manager,
@@ -230,6 +276,9 @@ impl PhysicsWorld {
         if self.is_fixed_collider(handle) {
             let region = self.collider_set[handle].compute_aabb();
             self.touch_static(region);
+        }
+        if self.collider_set.contains(handle) {
+            self.queries_gone.push(handle);
         }
         self.collider_set.remove(
             handle,

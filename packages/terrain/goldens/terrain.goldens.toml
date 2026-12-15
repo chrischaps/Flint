@@ -78,6 +78,20 @@ name = "terrain-tracks"
 scene = "packages/terrain/goldens/scenes/tracks.scene.toml"
 args = ["--no-grid", "--scripts", "--target", "10,3,-38", "--distance", "14", "--pitch", "35", "--yaw", "160"]
 
+# The same tracks in the normals view (#2273), closer, where the carve ends:
+# each ski's groove is a thin line across the ripples, the pair running
+# into the skid, where the ripples are pressed out and the snow is level.
+# The view draws through `fs_debug_layered_tracked`; before, it drew the
+# slope as if nothing had touched it. The tolerance is tight on purpose: a
+# groove leans the normal by 30 levels at most (the view is tonemapped), so
+# the frame without them puts 4,803 pixels (2.1%) past 8 levels, and WARP's
+# frame is the RTX's within 4
+[[case]]
+name = "terrain-tracks-normals"
+scene = "packages/terrain/goldens/scenes/tracks.scene.toml"
+args = ["--no-grid", "--scripts", "--debug-mode", "normals", "--target", "11,3,-36", "--distance", "9", "--pitch", "50", "--yaw", "160"]
+tolerance = { level = 8, share = 0.005 }
+
 # Distance LOD with no seams (#1822): hills at a grazing angle (`--pitch 5`)
 # with chunks at all three levels, where a slit between two levels would
 # show the sky. The tolerance is tight on purpose: the same frame drawn with

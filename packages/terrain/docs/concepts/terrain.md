@@ -280,7 +280,7 @@ That is [`tests/fixtures/scenes/terrain/island.terrain.toml`](https://github.com
 | `radii` | none | Each point's own `radius` (`line`), eased between points; unset, `radius` at every point |
 | `weights` | none | Each point's share of the shape (`line`), eased between points; unset, 1 at every point |
 
-The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's count of points, which are edited in the recipe).
+The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's points, which are drawn over the ground: [Drawing the line](#drawing-the-line)).
 
 #### Landforms along a line
 
@@ -346,6 +346,22 @@ amplitude = 0.14
 ![A slope with a cliff band across it broken by a ramp, a gully narrowing down from the top, and a sharp arête in the east](../images/terrain-line-falloffs.jpg)
 
 That is [`tests/fixtures/scenes/terrain/lines.terrain.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/lines.terrain.toml). The line is read at its **nearest point**: a place beside a joint takes the radius and weight eased to that point of its own segment, so a bend's outside is rounded and nothing steps where the weights change. One point is a disc; no points, nothing. SkiMountain draws its whole route network this way: three cliff bands and their breaks, a ledge, switchbacks round rock fins, forking gullies.
+
+#### Drawing the line
+
+A line's points are places on the slope, so the terrain editor lets you put them there. In its generate mode, tick a line falloff's **Draw over the ground** box (a height layer's, or a scatter rule's under **Scatter**). The line is then drawn over the ground. A solid ring round each point and the band's edges between them show where the shape is whole (its `radius`). Dashed ones further out show where it has faded to nothing (`radius + width`). A point's fill is its weight: a hollow point is a weight of 0. The colour says what the line does. Blue carves (a negative `add`), amber raises (a positive one), rose cuts through (`invert`), and white masks.
+
+- **Drag a point** over the ground. The heights follow as you drag while the recipe bakes in under a quarter of a second, and once you let go otherwise.
+- **Click the line** to add a point there. It takes the radius and weight the line already had at that place, so the land doesn't move until you drag it. **Shift+click** adds one at the nearer end. On a line with no points yet, a plain click sets the first.
+- **Ctrl+click** a point, or choose it and press **Delete**, to take it away.
+- **The wheel** over a point sets its radius, and **Shift+wheel** its weight. The panel lists each point's `u`, `v`, radius in metres and weight to type in, with buttons that hand `radii` or `weights` back to the layer's.
+- **Ctrl+Z** and **Ctrl+Y** undo and redo the line's edits. **Esc** puts the line away.
+
+Saving writes the new `points` (and `radii` and `weights`, once a point has its own) in place of the old lines and leaves the rest of the recipe as it was: comments, order and every other key. A point is written to four decimals (half a texel of a 4097² bake). `flint edit x.terrain.toml --line 5 --render out.png` draws the same picture as a still, `--line scatter.0.1` for a scatter rule's falloff (the rule, then its falloff), and a `--line` that names no line is refused with the recipe's lines listed.
+
+![The gully of the recipe above in the terrain editor: its four points over the snow, a solid blue ring round each and the band's edges between them narrowing at the neck, dashed rings where it has faded, the last point hollow where its weight is 0](../images/terrain-line-editor.jpg)
+
+*`flint edit lines.terrain.toml --line 5`: the gully, narrow at its neck and fading out where it opens onto the ledge.*
 
 ## A Terrain Made From Its Recipe
 
@@ -940,7 +956,7 @@ fn fixed_update(&mut self, ctx: &mut FixedCtx) {
 }
 ```
 
-**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks to draw again when it streams back in. Four keys on the first terrain that writes any set it up:
+**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks: its [stand-in](#tiles-that-stream) draws them while it is out (a line carved down a far slope is still there seen from the ridge), and the tile again when it streams back in (Flint#2272). A [far ring](#a-far-ring) draws none: nothing stands there to press them. Four keys on the first terrain that writes any set it up:
 
 | Key | Default | What it is |
 |---|---|---|
@@ -972,7 +988,7 @@ flint render levels/island.scene.toml --debug-mode normals --output normals.png 
 
 *Relief's island with `--debug-mode wireframe-overlay`: 513 x 513 heights in 8 x 8 chunks of 64 quads, with the chunk borders in amber.*
 
-Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
+Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. They draw [tracks](#tracks-in-the-snow) too: the normals view shows each groove's leaned walls and the ripples a skid pressed out, unlit the bluer floor of packed snow, metal/rough the churned snow's roughness. That makes the normals view the one to check a groove's lean in, where the lit frame mixes it with the light. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
 
 ### Distance LOD
 
@@ -1139,7 +1155,7 @@ if terrain_ready_at(cp.x, cp.z) {
 }
 ```
 
-`terrain_hold(x, z, radius)` keeps every tile within `radius` metres of the point in, whatever the camera does, beside the camera's own load radius; 0 holds the tile under the point. A held tile goes to the worker before any the camera wants, nearest its point first. `terrain_ready_at(x, z)` is true once no tile under the point is out or still on its way, which is the frame its collider stands, before that frame's physics steps (`terrain_height` reads the ground at once; a `raycast` meets the collider once physics has stepped, which in a free-running frame may be the next); off every streamed tile, and in a scene that doesn't stream, it is always true. The event `terrain_ready` (`data`: `handle`, `x`, `z`) comes the frame after a held point's ground is in, once for each time it comes in, so a script can wait for it rather than ask each frame. A hold ends with `terrain_release(handle)`, with the entity whose script made it, or with the scene. A checkpoint game can hold its next and last checkpoints all the time: a respawn then waits on nothing, the body put there stands on ground in the frame it is put there. The F3 Terrain streaming panel counts the tiles held and the holds, so one never let go shows.
+`terrain_hold(x, z, radius)` keeps every tile within `radius` metres of the point in, whatever the camera does, beside the camera's own load radius; 0 holds the tile under the point. A held tile goes to the worker before any the camera wants, nearest its point first. `terrain_ready_at(x, z)` is true once no tile under the point is out or still on its way, which is the frame its collider stands, before that frame's physics steps (`terrain_height` reads the ground at once; a `raycast` meets the collider from the next frame, the one `terrain_ready` is heard in, whether physics has stepped or not, #2269); off every streamed tile, and in a scene that doesn't stream, it is always true. The event `terrain_ready` (`data`: `handle`, `x`, `z`) comes the frame after a held point's ground is in, once for each time it comes in, so a script can wait for it rather than ask each frame. A hold ends with `terrain_release(handle)`, with the entity whose script made it, or with the scene. A checkpoint game can hold its next and last checkpoints all the time: a respawn then waits on nothing, the body put there stands on ground in the frame it is put there. A held point's trees are there too (Flint#2268): the trees within `radius` of it are entities with their trunks, as they would be round the camera, and so are those up to 64 m past it, so a body put there and set moving meets every trunk it reaches, though the camera is a kilometre off and draws them as cards. A hold with no forest round it adds no tree. The F3 Terrain streaming panel counts the tiles held and the holds, so one never let go shows.
 
 ```bash
 flint playtest tests/fixtures/scenes/terrain/hold.scene.toml   # a crate put down 1,100 m from the camera, and on a held checkpoint

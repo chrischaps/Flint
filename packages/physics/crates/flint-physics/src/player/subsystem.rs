@@ -270,6 +270,10 @@ impl Subsystem for PhysicsSubsystem {
                 let Some(physics) = of_mut(ctx.resources) else {
                     return;
                 };
+                // What came in since the last step (a streamed tile's
+                // ground, a rebake, a chunk's removals) is under the next
+                // frame's rays even when no step runs this frame (#2269)
+                physics.catch_up_queries();
                 physics.begin_frame(ratio);
             }
             // The bodies drawn between the frame's last step and the next

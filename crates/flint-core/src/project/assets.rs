@@ -1501,10 +1501,11 @@ impl Project {
 
     /// The project a scene belongs to, for a loader that has to carry on
     /// whatever the manifest says: as [`for_path`](Self::for_path), and when
-    /// the manifest can't be read, a warning and the project without it.
+    /// the manifest can't be read, a warning (once a process: see
+    /// [`warn_unread_manifest`]) and the project without it.
     pub fn for_scene(scene: &Path) -> Project {
         Self::for_path(scene).unwrap_or_else(|e| {
-            tracing::warn!("{e}; searching for assets as if there were no manifest");
+            warn_unread_manifest(&e);
             let dir = scene.parent().filter(|p| !p.as_os_str().is_empty());
             Project::bare(
                 dir.map(Path::to_path_buf)
@@ -1512,6 +1513,29 @@ impl Project {
             )
         })
     }
+}
+
+/// Warn that a manifest can't be read and assets are searched for as if it
+/// weren't there: once a process for each distinct mistake (#2233). Every
+/// loader that carries on asks for its project, so one bad `flint.toml` was
+/// said once a lookup (ten times before `flint check`'s report on a new
+/// game); the same words again tell nothing new. A different mistake (the
+/// file edited, another project's) is said, since the key is the message,
+/// which names the file.
+fn warn_unread_manifest(e: &super::ProjectError) {
+    let said = e.to_string();
+    if first_unread(&said) {
+        tracing::warn!("{said}; searching for assets as if there were no manifest");
+    }
+}
+
+/// Whether this process has not yet warned of the unread manifest `said`.
+fn first_unread(said: &str) -> bool {
+    static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(said.to_string())
 }
 
 /// A project and the directory its searches start from: what a loader that
@@ -1550,7 +1574,7 @@ impl AssetScope {
             scene_dir
         };
         let project = Project::for_path(dir).unwrap_or_else(|e| {
-            tracing::warn!("{e}; searching for assets as if there were no manifest");
+            warn_unread_manifest(&e);
             Project::bare(dir.to_path_buf())
         });
         Self::new(project, dir)
@@ -2211,5 +2235,78 @@ mod tests {
             Some("fire")
         );
         assert_eq!(info.name_of(Path::new("x/fire.toml")), None);
+    }
+
+    /// The WARN events of this thread, in order, so a test can hold "said
+    /// once".
+    struct Warnings(Arc<Mutex<Vec<String>>>);
+
+    impl tracing::Subscriber for Warnings {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Message<'a>(&'a mut String);
+            impl tracing::field::Visit for Message<'_> {
+                fn record_debug(&mut self, f: &tracing::field::Field, v: &dyn fmt::Debug) {
+                    if f.name() == "message" {
+                        *self.0 = format!("{v:?}");
+                    }
+                }
+            }
+            if *event.metadata().level() == tracing::Level::WARN {
+                let mut said = String::new();
+                event.record(&mut Message(&mut said));
+                self.0.lock().unwrap().push(said);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// #2233: a `flint.toml` that can't be read is warned of once a
+    /// process, however many loaders ask for the scene's project (each by
+    /// `for_scene` or `for_dir`), and each still gets the project without
+    /// it. Another bad manifest is its own mistake, said once too.
+    #[test]
+    fn a_bad_manifest_is_warned_of_once_however_many_loaders_ask() {
+        let mut source = MemorySource::new();
+        source.insert("game-2233/flint.toml", "[project]\nid = 3\n");
+        source.insert("game-2233/scenes/a.scene.toml", "");
+        source.insert("other-2233/flint.toml", "[project]\nstrict = \"yes\"\n");
+        source.insert("other-2233/b.scene.toml", "");
+        let warnings = Arc::new(Mutex::new(Vec::new()));
+        let said = || warnings.lock().unwrap().clone();
+        let scene = Path::new("game-2233/scenes/a.scene.toml");
+        vfs::scoped(Arc::new(source), || {
+            tracing::subscriber::with_default(Warnings(warnings.clone()), || {
+                for _ in 0..10 {
+                    let project = Project::for_scene(scene);
+                    assert_eq!(project.root, Path::new("game-2233/scenes"));
+                    let scope = AssetScope::for_dir(Path::new("game-2233/scenes"));
+                    assert_eq!(scope.project.root, Path::new("game-2233/scenes"));
+                }
+                let once = said();
+                assert_eq!(once.len(), 1, "said once: {once:?}");
+                assert!(once[0].contains("game-2233"), "names the file: {}", once[0]);
+                assert!(
+                    once[0].contains("as if there were no manifest"),
+                    "{}",
+                    once[0]
+                );
+
+                for _ in 0..3 {
+                    AssetScope::for_scene(Path::new("other-2233/b.scene.toml"));
+                }
+                let both = said();
+                assert_eq!(both.len(), 2, "the other manifest said once: {both:?}");
+                assert!(both[1].contains("other-2233"), "{}", both[1]);
+            });
+        });
     }
 }

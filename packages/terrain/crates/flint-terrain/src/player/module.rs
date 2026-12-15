@@ -151,7 +151,7 @@ impl ScriptModule for TerrainModule {
 
         m.func(
             "terrain_ready_at",
-            "Whether the ground at world (x, z) is in (#1990): no streamed tile under the point is out or still being made, so its collider stands before this frame's physics steps and a body put there lands on it (terrain_height reads it at once; a raycast meets it once physics has stepped, which in a free-running frame may be the next). Off every streamed tile, or in a scene that doesn't stream, it is.",
+            "Whether the ground at world (x, z) is in (#1990): no streamed tile under the point is out or still being made, so its collider stands before this frame's physics steps and a body put there lands on it (terrain_height reads it at once; a raycast meets it from the next frame, whether physics has stepped or not, #2269). Off every streamed tile, or in a scene that doesn't stream, it is.",
         )
         .arg("x", Num)
         .arg("z", Num)

@@ -59,6 +59,7 @@ pub(crate) fn run_in(args: TerrainEditArgs, points: &Points) -> Result<()> {
         no_grid: args.no_grid,
         auto_orbit: false,
         show_scatter: false,
+        line: None,
     })?;
     host::run(editor, options)
 }
