@@ -241,11 +241,14 @@ impl PlayerApp {
         // A script's or the `screenshot` action's pictures (#2349), copied
         // in this encoder as the window's are: before the HUD pass for one
         // that asked for no UI, after it for the rest
+        #[cfg(not(target_arch = "wasm32"))]
         let shots = !self.frame_grabs.idle();
+        #[cfg(not(target_arch = "wasm32"))]
         let at = super::frame_grab::GrabClock {
             game_time: self.core.clock.total_time,
             stepped: self.core.clock.frame_step.is_some(),
         };
+        #[cfg(not(target_arch = "wasm32"))]
         if shots {
             self.frame_grabs
                 .before_hud(&gpu.device, &mut encoder, &gpu.color_texture, true, at);
@@ -257,6 +260,7 @@ impl PlayerApp {
             ..Default::default()
         });
         self.render_hud(&hud_view, &mut encoder);
+        #[cfg(not(target_arch = "wasm32"))]
         if shots {
             let place = super::frame_grab::GrabPlace {
                 capture_dir: None,
@@ -277,6 +281,7 @@ impl PlayerApp {
         }
         // On a stepped clock the frame waits for its pictures, so their
         // event is heard on the next frame, every run
+        #[cfg(not(target_arch = "wasm32"))]
         if shots {
             self.frame_grabs.wait_for_shots(&gpu.device);
             self.deliver_screenshots();
