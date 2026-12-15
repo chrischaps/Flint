@@ -19,7 +19,17 @@
 //! meshes at every distance, so its trees are in a patch with no reach,
 //! always in while the tile is, spawned a share a frame as every tree was
 //! before (whole on the tile underfoot).
+//!
+//! A point a script holds (#1990, #2268) wants its patches as the camera
+//! does, as a camera whose trees' reach is the hold's radius: a patch with
+//! a tree within the radius is late, spawned whole the frame its tile is
+//! in (a body may stand there already), one within [`PATCH_LEAD`] more
+//! comes under the budget, and it goes [`PATCH_KEEP`] past that. So a body
+//! put at a held point meets the trunks round it a kilometre from the
+//! camera, where every tree is otherwise its card, and a hold with no
+//! forest round it spawns nothing.
 
+use crate::player::hold::HeldPoint;
 use crate::scatter::{ModelAssets, Placement};
 use crate::spec::TerrainSpec;
 use flint_core::components as comp;
@@ -116,6 +126,26 @@ pub(super) fn want(reach: f32, distance: f32, scale: f32, underfoot: bool) -> Wa
         Want::Keep
     } else {
         Want::Out
+    }
+}
+
+/// [`Want`] for a patch `distance` metres from a point held with `radius`:
+/// [`want`]'s for a camera whose trees reach `radius`, at no draw distance
+/// scale (a hold is for bodies, not for what is drawn).
+pub(super) fn held_want(radius: f32, distance: f32) -> Want {
+    want(radius, distance, 1.0, false)
+}
+
+impl Want {
+    /// What a patch is to two that weigh it: in if either wants it (late
+    /// if either is late), else kept if either keeps it.
+    fn or(self, other: Want) -> Want {
+        match (self, other) {
+            (Want::In { late: a }, Want::In { late: b }) => Want::In { late: a || b },
+            (Want::In { late }, _) | (_, Want::In { late }) => Want::In { late },
+            (Want::Keep, _) | (_, Want::Keep) => Want::Keep,
+            (Want::Out, Want::Out) => Want::Out,
+        }
     }
 }
 
@@ -298,24 +328,40 @@ impl Forest {
     }
 
     /// Each patch weighed for a camera at (`x`, `z`) and draw distance
-    /// `scale`: those to go have their trees moved to `leaving`, those to
-    /// come (and not yet whole) are pushed onto `wanted` as tile `tile`'s.
+    /// `scale`, and for each of `holds` ([`held_want`]): those none wants
+    /// go, their trees moved to `leaving`; those one wants (and not yet
+    /// whole) are pushed onto `wanted` as tile `tile`'s, at the distance
+    /// of the nearest that wants them.
+    #[allow(clippy::too_many_arguments)]
     pub fn weigh(
         &mut self,
         tile: usize,
         (x, z): (f32, f32),
         scale: f32,
         underfoot: bool,
+        holds: &[HeldPoint],
         leaving: &mut Vec<EntityId>,
         wanted: &mut Vec<Wanted>,
     ) {
         for (j, patch) in self.patches.iter_mut().enumerate() {
-            let distance = if patch.always() {
-                0.0
+            let (distance, verdict) = if patch.always() {
+                (0.0, want(patch.reach, 0.0, scale, underfoot))
             } else {
-                patch.distance(x, z)
+                let mut distance = patch.distance(x, z);
+                let mut verdict = want(patch.reach, distance, scale, underfoot);
+                for hold in holds {
+                    let d = patch.distance(hold.x, hold.z);
+                    let held = held_want(hold.radius, d);
+                    if matches!(held, Want::In { .. })
+                        && (d < distance || !matches!(verdict, Want::In { .. }))
+                    {
+                        distance = d;
+                    }
+                    verdict = verdict.or(held);
+                }
+                (distance, verdict)
             };
-            match want(patch.reach, distance, scale, underfoot) {
+            match verdict {
                 Want::Out if patch.next > 0 => {
                     leaving.append(&mut patch.ids);
                     patch.next = 0;
@@ -568,7 +614,7 @@ mod tests {
         let mut leaving = Vec::new();
         let mut frame = |forest: &mut Forest, x: f32, leaving: &mut Vec<EntityId>| {
             let mut wanted = Vec::new();
-            forest.weigh(0, (x, 5.0), 1.0, false, leaving, &mut wanted);
+            forest.weigh(0, (x, 5.0), 1.0, false, &[], leaving, &mut wanted);
             wanted.sort_by(Wanted::order);
             for w in wanted {
                 forest.spawn(w.patch, usize::MAX, &mut world, terrain, "t", leaving);
@@ -597,5 +643,97 @@ mod tests {
         assert_eq!(ids(&forest), first);
         assert_eq!(leaving.len(), 55);
         assert!(first.iter().all(|id| !leaving.contains(id)));
+    }
+
+    #[test]
+    fn a_held_patch_is_late_within_its_radius_and_wanted_or_kept_past_it() {
+        assert_eq!(held_want(20.0, 0.0), Want::In { late: true });
+        assert_eq!(held_want(20.0, 20.0), Want::In { late: true });
+        assert_eq!(held_want(20.0, 84.0), Want::In { late: false });
+        assert_eq!(held_want(20.0, 100.0), Want::Keep);
+        assert_eq!(held_want(20.0, 117.0), Want::Out);
+        // Radius 0: the patches round the point still come, its own late
+        assert_eq!(held_want(0.0, 0.0), Want::In { late: true });
+        assert_eq!(held_want(0.0, 50.0), Want::In { late: false });
+        // Either one that wants a patch has it
+        let late = Want::In { late: true };
+        let lead = Want::In { late: false };
+        assert_eq!(Want::Out.or(lead), lead);
+        assert_eq!(lead.or(late), late);
+        assert_eq!(Want::Keep.or(Want::Out), Want::Keep);
+        assert_eq!(Want::Keep.or(lead), lead);
+        assert_eq!(Want::Out.or(Want::Out), Want::Out);
+    }
+
+    /// #2268: a point held a kilometre from the camera has the trunks of
+    /// the patches round it, late and nearest it, and they go when the
+    /// hold does; a hold with no tree near it spawns none.
+    #[test]
+    fn a_held_point_far_from_the_camera_spawns_the_patches_round_it() {
+        let spec = spec();
+        let mut world = FlintWorld::new();
+        let terrain = world.spawn("t").unwrap();
+        // A row of pines every 10 m along x, out to 1 km
+        let placements: Vec<Placement> = (0..100)
+            .map(|i| tree(0, &format!("pines_{i}_0"), i as f32 * 10.0, 5.0))
+            .collect();
+        let mut forest = Forest::of(&spec, placements, &ModelAssets::default(), [0.0; 3]);
+        let mut leaving = Vec::new();
+        // The camera 2 km down the row: nothing is within its reach
+        let camera = (-2000.0, 5.0);
+        let mut frame = |forest: &mut Forest, holds: &[HeldPoint], leaving: &mut Vec<_>| {
+            let mut wanted = Vec::new();
+            forest.weigh(0, camera, 1.0, false, holds, leaving, &mut wanted);
+            wanted.sort_by(Wanted::order);
+            for w in &wanted {
+                forest.spawn(w.patch, usize::MAX, &mut world, terrain, "t", leaving);
+            }
+            wanted
+        };
+        assert!(frame(&mut forest, &[], &mut leaving).is_empty());
+        assert_eq!(forest.spawned(), 0);
+
+        // A hold with no forest round it spawns nothing
+        let bare = HeldPoint {
+            x: 500.0,
+            z: 400.0,
+            radius: 20.0,
+        };
+        assert!(frame(&mut forest, &[bare], &mut leaving).is_empty());
+        assert_eq!(forest.spawned(), 0);
+
+        // Held at x 700 with radius 20: the squares from 640 to 767 hold a
+        // tree within it (at 700 and 710), late, nearest first; those whose
+        // nearest tree is within 64 m more (576 to 639, 768 to 831) come
+        // under the budget
+        let held = HeldPoint {
+            x: 700.0,
+            z: 5.0,
+            radius: 20.0,
+        };
+        let wanted = frame(&mut forest, &[held], &mut leaving);
+        let late: Vec<f32> = wanted
+            .iter()
+            .filter(|w| w.late)
+            .map(|w| w.distance)
+            .collect();
+        assert_eq!(late, [0.0, 10.0]);
+        assert_eq!(wanted.len(), 4);
+        assert!(wanted.iter().all(|w| w.distance <= 84.0));
+        // x 580 to 830: 26 trunks
+        assert_eq!(forest.spawned(), 26);
+        let spawned: Vec<f32> = forest
+            .patches
+            .iter()
+            .filter(|p| !p.ids.is_empty())
+            .flat_map(|p| [p.min[0], p.max[0]])
+            .collect();
+        assert_eq!(spawned.iter().copied().fold(f32::INFINITY, f32::min), 580.0);
+        assert_eq!(spawned.iter().copied().fold(0.0, f32::max), 830.0);
+
+        // Let go, they go
+        frame(&mut forest, &[bare], &mut leaving);
+        assert_eq!(forest.spawned(), 0);
+        assert_eq!(leaving.len(), 26);
     }
 }

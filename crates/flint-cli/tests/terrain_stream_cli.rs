@@ -268,6 +268,61 @@ fn a_held_point_a_kilometre_from_the_camera_has_ground_a_body_stands_on() {
     );
 }
 
+/// #2268: a held point's trees are entities a kilometre from the camera.
+/// Hold Forest (`tests/fixtures/scenes/terrain/hold_forest.scene.toml`):
+/// Hold's range with a stand of pines round the far point, which hand over
+/// to cards at 250 m, so with the camera 1,100 m off a pine there is an
+/// entity only if a hold wants it. The script holds the far point and the
+/// checkpoint (where nothing grows), 20 m round each, and throws a
+/// weightless ball at the trunk nearest the far point.
+/// Measured (2026-12-15): no trunk before the holds; once the far point is
+/// ready (0.033 s) its stand's 99 trunks stand, 8 within the radius, the
+/// farthest 83 m off (the stand's whole), none within 454 m of the
+/// checkpoint; the ball stops 0.599 m short of the trunk's axis (its 0.2 m
+/// and the trunk's 0.4). On main the same run has the ground and no
+/// trunk. With no hold the ground isn't in, so there is no control to run.
+#[test]
+fn a_ball_thrown_at_a_tree_round_a_held_point_far_from_the_camera_stops_at_its_trunk() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/hold_forest.scene.toml");
+    let first = playtest_report(scene);
+    assert!(first == playtest_report(scene), "two runs differ");
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let num = |key: &str| {
+        log[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {report:#}"))
+    };
+
+    // The camera's tile has no forest, and the stand is a kilometre off
+    assert_eq!(num("trunks_before"), 0.0, "{report:#}");
+    // Held: the trunks round the far point stand
+    assert!(num("trunks_round_far") > 0.0, "{report:#}");
+    // ...and none past the patches a hold wants: a tree within the radius
+    // and 64 m more (`PATCH_LEAD`), and a 64 m patch's diagonal past that
+    let farthest = 20.0 + 64.0 + 64.0 * std::f64::consts::SQRT_2;
+    assert!(num("farthest_from_far") <= farthest, "{report:#}");
+    // The checkpoint's hold has no forest round it, and spawns none
+    assert!(num("nearest_checkpoint") > 200.0, "{report:#}");
+
+    // The ball stops at the trunk: short of its axis by the two radii
+    let tree = log["tree"].as_array().expect("a tree to throw at");
+    let ball = log["ball"].as_array().expect("where the ball is");
+    let tree_x = tree[0].as_f64().unwrap();
+    assert!(tree_x - 200.0 > 1000.0, "the tree is {tree_x}");
+    let stopped = ball[0].as_f64().unwrap();
+    let reach = 0.4 + 0.2;
+    assert!(
+        stopped < tree_x - reach + 0.05,
+        "the ball passed the trunk: {report:#}"
+    );
+    assert!(
+        stopped > tree_x - reach - 0.3,
+        "the ball stopped before the trunk: {report:#}"
+    );
+}
+
 /// #2287: a point on a streamed tile that is out reads its stand-in's
 /// ground, not the nearest tile in's edge. Stand-in Ground
 /// (`tests/fixtures/scenes/terrain/stand_in_ground.scene.toml`): a 2 x 2
