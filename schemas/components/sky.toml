@@ -1,5 +1,5 @@
 [component.sky]
-description = "Procedural sky: gradient + sun disc + stars + FBM clouds. Replaces the texture skybox. Sun disc follows the scene's first directional light. Drive fields per frame for time-of-day."
+description = "Procedural sky: gradient + sun disc + stars + FBM clouds. Replaces the texture skybox. Sun disc follows the scene's first directional light. Drive fields per frame for time-of-day. For a sky seen from space, set the gradient black, cloud_coverage 0 and stars_everywhere, then add nebula_color, galaxy_color and a planet."
 
 [component.sky.fields]
 zenith_color = { type = "color", description = "Sky color straight up (RGBA linear)", default = [0.12, 0.34, 0.72, 1.0] }
@@ -16,3 +16,26 @@ cloud_drift_x = { type = "f32", description = "Cloud drift speed X", default = 0
 cloud_drift_y = { type = "f32", description = "Cloud drift speed Y", default = 0.0015 }
 ambient_sky = { type = "color", description = "Optional hemisphere ambient override, sky half (RGBA linear)", default = [0.12, 0.13, 0.18, 1.0] }
 ambient_ground = { type = "color", description = "Optional hemisphere ambient override, ground half (RGBA linear)", default = [0.06, 0.05, 0.04, 1.0] }
+# A sky seen from space (each off by default: a sky that sets none draws as before)
+stars_everywhere = { type = "bool", description = "Stars below the horizon too, with no fade toward it, and a second layer of faint ones: a sky with no ground under it", default = false }
+star_density = { type = "f32", description = "How many stars: 1 as authored, 2 twice the share of the sky", default = 1.0, min = 0.0, max = 8.0 }
+star_size = { type = "f32", description = "Star size: 1 as authored, 0.5 pinpoints", default = 1.0, min = 0.05, max = 8.0 }
+star_twinkle = { type = "f32", description = "How much stars twinkle: 1 as under air, 0 steady as in vacuum", default = 1.0, min = 0.0, max = 1.0 }
+star_color = { type = "f32", description = "How far each star takes a temperature's colour (blue-white through gold to red), 0 white - 1 full", default = 0.0, min = 0.0, max = 1.0 }
+nebula_color = { type = "color", description = "Nebula wisps' first colour (RGB linear); alpha = strength, 0 none", default = [0.35, 0.12, 0.45, 0.0] }
+nebula_color_b = { type = "color", description = "Nebula wisps' second colour, mixed with the first across the sky (alpha unused)", default = [0.08, 0.28, 0.42, 1.0] }
+nebula_scale = { type = "f32", description = "Nebula noise frequency: lower is broader clouds", default = 1.6, min = 0.05, max = 32.0 }
+nebula_offset = { type = "vec3", description = "Where in the noise the sky sits: another offset is another sky", default = [0.0, 0.0, 0.0] }
+galaxy_color = { type = "color", description = "A galaxy's band of glow and dense faint stars round the sky (RGB linear); alpha = strength, 0 none", default = [0.55, 0.58, 0.70, 0.0] }
+galaxy_axis = { type = "vec3", description = "The galaxy band's pole: the band lies at right angles to it", default = [0.0, 1.0, 0.0] }
+galaxy_width = { type = "f32", description = "The galaxy band's half-width, as the sine of its angle from the plane", default = 0.22, min = 0.01, max = 2.0 }
+planet_size = { type = "f32", description = "A planet's angular radius in radians, 0 none. It is lit by the scene's first directional light, so its phase agrees with the scene's shadows", default = 0.0, min = 0.0, max = 1.5 }
+planet_direction = { type = "vec3", description = "The world direction toward the planet", default = [0.0, 0.3, -1.0] }
+planet_axis = { type = "vec3", description = "The planet's pole: bands run round it and the ring lies across it", default = [0.0, 1.0, 0.0] }
+planet_bands = { type = "f32", description = "How many cloud bands from pole to pole", default = 7.0, min = 0.0, max = 64.0 }
+planet_color = { type = "color", description = "The planet's colour (RGB linear)", default = [0.78, 0.62, 0.44, 1.0] }
+planet_band_color = { type = "color", description = "Its bands' colour; alpha = how far a band takes it", default = [0.52, 0.34, 0.24, 0.8] }
+planet_atmosphere = { type = "color", description = "Its air's rim and halo on the lit side; alpha = strength, 0 none", default = [0.45, 0.62, 1.0, 0.0] }
+planet_ring_color = { type = "color", description = "Its ring's colour; alpha = opacity, 0 no ring. The planet shadows it", default = [0.80, 0.74, 0.62, 0.0] }
+planet_ring_inner = { type = "f32", description = "The ring's inner radius, in planet radii", default = 1.35, min = 1.0, max = 16.0 }
+planet_ring_outer = { type = "f32", description = "The ring's outer radius, in planet radii", default = 2.3, min = 1.0, max = 16.0 }

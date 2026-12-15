@@ -723,8 +723,9 @@ fn a_fetched_package_builds_and_plays() {
     let again = build();
     assert!(!again.contains("Compiling flint-toy"), "{again}");
 
+    // The game's own flint, in its folder of the profile's (#2216)
     let built = target
-        .join("debug")
+        .join("debug/flint-games/toy-game")
         .join(format!("flint{}", std::env::consts::EXE_SUFFIX));
     let scene = game.join("scenes/spring.scene.toml");
     let scene = scene.to_string_lossy().into_owned();
@@ -1503,8 +1504,9 @@ fn a_game_package_on_a_replaced_crate_builds_linking_one_physics() {
     );
     assert!(text.contains("Compiling flint-toy v0.1.0+p"), "{text}");
 
-    // What the player links, by its dep-info: one flint-physics, the copy
-    let deps = std::fs::read_to_string(target.join("debug/flint-player.d"))
+    // What the player links, by its dep-info: one flint-physics, the copy.
+    // The launcher's player, named for its crate (#2216)
+    let deps = std::fs::read_to_string(target.join("debug/flint-launch-game-player.d"))
         .unwrap()
         .replace('\\', "/");
     let copy = format!("physics-{bumped}/crates/flint-physics/src/");
@@ -1522,9 +1524,10 @@ fn a_game_package_on_a_replaced_crate_builds_linking_one_physics() {
         "the toy from its written copy"
     );
 
-    // The built flint knows both: physics from the folder, the toy as the game's
+    // The built flint knows both: physics from the folder, the toy as the
+    // game's. The game's own, in its folder of the profile's (#2216)
     let built = target
-        .join("debug")
+        .join("debug/flint-games/game")
         .join(format!("flint{}", std::env::consts::EXE_SUFFIX));
     let o = Command::new(&built)
         .args(["--json", "package", "list", "--built"])

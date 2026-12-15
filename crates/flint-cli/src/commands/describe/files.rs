@@ -38,6 +38,16 @@
 //! holds them, and the rest as path, kind and counts. A big scene (a stand
 //! placed by prefab 2,000 times) is a big document, so the values wait to
 //! be asked for.
+//!
+//! **`--files=map`** (#2214) is the project from far out: every file with
+//! its kind and `counts` (the lengths of the lists `--files` gives it), and
+//! `reaches[]` as the map's edges, each file it names once (`kind`, `name`,
+//! `path`, an asset's `asset`) with how many `times`; a reference to an
+//! entity stays in its scene. SkiMountain's stands prefab writes 1,781
+//! entities, so `--files` is 11.5 MB there and the map 0.5 MB, most of it
+//! the engine part. Collapsing prefab-made entities under their instance
+//! was measured too and left 6 MB: the prefab file itself is the size.
+//! `project.form` says which form a document is: `detail`, `map` or `one`.
 
 use crate::check::{self, references, Checks, Subject};
 use anyhow::Result;
@@ -50,10 +60,22 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use toml_edit::{ImDocument, Item, Key, TableLike};
 
-/// What to describe: every file, or one in full.
+/// What to describe: every file, every file as the map, or one in full.
 pub(crate) enum Wanted<'a> {
     All,
+    Map,
     One(&'a str),
+}
+
+impl Wanted<'_> {
+    /// `project.form`.
+    fn form(&self) -> &'static str {
+        match self {
+            Wanted::All => "detail",
+            Wanted::Map => "map",
+            Wanted::One(_) => "one",
+        }
+    }
 }
 
 /// The file kinds, in the order the text counts them.
@@ -192,6 +214,7 @@ pub(crate) fn describe(
         let kind = kind_of(file);
         let full = match wanted {
             Wanted::All => true,
+            Wanted::Map => false,
             Wanted::One(one) => one == file,
         };
         let mut v = json!({ "path": file, "kind": kind });
@@ -211,6 +234,10 @@ pub(crate) fn describe(
             if full {
                 for (k, d) in detail {
                     v[k] = d;
+                }
+            } else if matches!(wanted, Wanted::Map) {
+                if let Some(reaches) = detail.get("reaches").and_then(Value::as_array) {
+                    v["reaches"] = json!(edges(reaches));
                 }
             }
         }
@@ -239,10 +266,42 @@ pub(crate) fn describe(
             "left_out": names(&|p| !on(p)),
             "own": names(&|p| p.tier == Tier::Game),
         },
-        "file": match wanted { Wanted::One(one) => json!(one), Wanted::All => Value::Null },
+        "form": wanted.form(),
+        "file": match wanted { Wanted::One(one) => json!(one), _ => Value::Null },
         "counts": by_kind,
         "files": out,
     }))
+}
+
+/// A file's `reaches[]` as the map's edges: each file it names once, in
+/// the order first named, with how many `times`. References to entities
+/// are left out: they stay inside their scene.
+fn edges(reaches: &[Value]) -> Vec<Value> {
+    let mut out: Vec<Value> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    for r in reaches.iter().filter(|r| r["kind"] != "entity") {
+        let key = format!("{}\u{0}{}\u{0}{}", r["kind"], r["name"], r["path"]);
+        match at.get(&key) {
+            Some(&i) => {
+                let times = out[i]["times"].as_u64().unwrap_or(0) + 1;
+                out[i]["times"] = json!(times);
+            }
+            None => {
+                let mut edge = json!({
+                    "kind": r["kind"],
+                    "name": r["name"],
+                    "path": r["path"],
+                    "times": 1,
+                });
+                if let Some(asset) = r.get("asset") {
+                    edge["asset"] = asset.clone();
+                }
+                at.insert(key, out.len());
+                out.push(edge);
+            }
+        }
+    }
+    out
 }
 
 /// How many of each list a file's detail has.

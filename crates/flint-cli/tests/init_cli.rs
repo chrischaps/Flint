@@ -1468,8 +1468,10 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
         "the parked launcher comes back compiled:
 {again}"
     );
+    // The game's own flint, beside no other game's (#2216)
     let exe = format!("flint{}", std::env::consts::EXE_SUFFIX);
-    let built = target.join("debug").join(exe);
+    let kept = target.join("debug/flint-games/game");
+    let built = kept.join(exe);
     let run = |args: &[&str]| {
         let o = Command::new(&built)
             .args(args)
@@ -1494,5 +1496,9 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
     assert!(
         !target.join("flint-launch/game").exists(),
         "and its parked copy"
+    );
+    assert!(
+        !kept.exists(),
+        "and the game's own pair: the stock one is its"
     );
 }

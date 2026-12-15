@@ -17,6 +17,13 @@
 //! left in `launch/` would join the lock of every cargo command run there,
 //! which in a dev checkout a game's `--engine path` names is `git status`
 //! noise, and `flint-arch-analyzer --check-book` would count it.
+//!
+//! Each game keeps its own binaries (#2216): the launcher's bins are named
+//! for its crate, `flint-launch-<id>-player` and `-flint`, and after the
+//! build they are copied to `<profile>/flint-games/<id>/` as `flint-player`
+//! and `flint`, which the build's `binaries` name. Two games built from one
+//! checkout each have their pair at once, and a stock build's `flint` in
+//! the profile folder is never a launcher's.
 
 use super::*;
 use flint_core::package::Package;
@@ -159,6 +166,7 @@ pub(super) fn plan(
         "    flint_player::packages::launch_with(&[{}]);\n",
         players.join(", ")
     );
+    let [(player_bin, _), (cli_bin, _)] = bins_of(&krate);
     let files = vec![
         (
             "Cargo.toml",
@@ -166,8 +174,8 @@ pub(super) fn plan(
                 "{MARK}{id} (#1562): the game's flint-player and\n\
                  # flint, with the packages its flint.toml lists. Gitignored.\n\
                  [package]\nname = \"{krate}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
-                 publish = false\n\n[[bin]]\nname = \"{PLAYER}\"\npath = \"player.rs\"\n\n\
-                 [[bin]]\nname = \"{CLI_BIN}\"\npath = \"flint.rs\"\n\n[lints]\nworkspace = true\n\n\
+                 publish = false\n\n[[bin]]\nname = \"{player_bin}\"\npath = \"player.rs\"\n\n\
+                 [[bin]]\nname = \"{cli_bin}\"\npath = \"flint.rs\"\n\n[lints]\nworkspace = true\n\n\
                  [dependencies]\n{deps}"
             ),
         ),
@@ -579,67 +587,91 @@ const MARK: &str = "# Written by `flint build` for ";
 #[cfg(test)]
 pub(super) const MARK_FOR_TESTS: &str = MARK;
 
-/// The file beside the binaries naming the launcher that last linked them,
-/// with each binary's length and time then.
-const LINKED: &str = ".flint-launch-linked";
+// ── Each game's own binaries (#2216) ─────────────────────────────────
+//
+// A launcher's bins were named `flint` and `flint-player`, so every game's
+// launcher wrote the same two files in the engine's target folder, and on
+// Windows cargo names a bin in `deps/` without a hash too. The last game
+// built owned them; a game whose launcher was fresh kept another's, and
+// #2174 had to touch its sources to make cargo link it again. Now each
+// launcher's bins carry its crate's name, so no two games (and no stock
+// build) write one file, and cargo's own freshness is right again. What a
+// game runs is still `flint` and `flint-player`: after the build they are
+// copied to `<profile>/flint-games/<id>/` under those names, so the
+// binary's name, the `.old` copies it sweeps and every message naming it
+// read as before, and each game built from one checkout keeps its pair.
 
-/// What [`LINKED`] holds for `launch` and the binaries now at `bins`.
-fn linked_record(launch: &Launch, bins: &[PathBuf]) -> String {
-    let mut out = format!("{}\n", launch.krate);
-    for bin in bins {
-        let (len, nanos) = std::fs::metadata(bin)
-            .ok()
-            .map(|m| {
-                let t = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-                (m.len(), t.map(|t| t.as_nanos()).unwrap_or(0))
-            })
-            .unwrap_or((0, 0));
-        out.push_str(&format!("{}\t{len}\t{nanos}\n", slashed(bin)));
-    }
-    out
+/// The launcher crate `krate`'s two bin targets, each with the name its
+/// game's copy takes: `<krate>-player` as `flint-player`, `<krate>-flint`
+/// as `flint`. The suffixes differ, so no id's bin is another id's.
+pub(super) fn bins_of(krate: &str) -> [(String, &'static str); 2] {
+    [
+        (format!("{krate}-player"), PLAYER),
+        (format!("{krate}-flint"), CLI_BIN),
+    ]
 }
 
-/// Make cargo link this launcher's binaries again when the ones in the
-/// target folder are another's (#2174). Every launcher's bins are named
-/// `flint` and `flint-player`, and on Windows cargo names a binary in
-/// `deps/` without a hash, so two games' launchers write one file: a game
-/// whose launcher is fresh would get the binaries the last build linked,
-/// another game's or the stock ones. When [`LINKED`] doesn't name this
-/// launcher with the binaries as they are, its two sources are touched,
-/// and cargo builds that one small crate again.
-pub(super) fn relink_unless_ours(launch: &Launch, bins: &[PathBuf]) -> Result<()> {
-    let Some(dir) = bins.first().and_then(|b| b.parent()) else {
-        return Ok(());
-    };
-    let had = std::fs::read_to_string(dir.join(LINKED)).unwrap_or_default();
-    if had == linked_record(launch, bins) {
-        return Ok(());
-    }
-    let now = std::time::SystemTime::now();
-    for (name, _) in &launch.files {
-        if name.ends_with(".rs") {
-            let file = launch.dir.join(name);
-            std::fs::File::options()
-                .write(true)
-                .open(&file)
-                .and_then(|f| f.set_modified(now))
-                .with_context(|| format!("touching {}", project::shown(&file)))?;
+/// Where the game's own `flint` and `flint-player` go: `out` (the target
+/// folder's profile, `--target`'s triple included) `/flint-games/<id>`.
+pub(super) fn kept_in(out: &Path, project: &Project) -> PathBuf {
+    out.join(KEPT).join(id_of(project))
+}
+
+/// The folder in a profile holding each game's binaries.
+const KEPT: &str = "flint-games";
+
+/// After a build, each of `bins` (what cargo linked, where the game's copy
+/// goes) copied to its place: only when its length or time differs from
+/// the copy's, so a build that linked nothing copies nothing. The copy
+/// takes the linked file's time. A copy being replaced is set aside first
+/// on Windows (a game's `flint-player` may be open), where the next start
+/// of the new one deletes it; elsewhere the new file is renamed over it.
+pub(super) fn keep(bins: &[(PathBuf, PathBuf)]) -> Result<()> {
+    for (linked, kept) in bins {
+        let from = std::fs::metadata(linked)
+            .with_context(|| format!("reading {}, which cargo linked", project::shown(linked)))?;
+        let modified = from.modified()?;
+        if let Ok(to) = std::fs::metadata(kept) {
+            if to.len() == from.len() && to.modified().ok() == Some(modified) {
+                continue;
+            }
         }
+        let dir = kept.parent().unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", project::shown(dir)))?;
+        let name = kept.file_name().unwrap_or_default().to_string_lossy();
+        let fresh = dir.join(format!("{name}.new"));
+        std::fs::copy(linked, &fresh).with_context(|| {
+            format!(
+                "copying {} to {}",
+                project::shown(linked),
+                project::shown(&fresh)
+            )
+        })?;
+        std::fs::File::options()
+            .write(true)
+            .open(&fresh)
+            .and_then(|f| f.set_modified(modified))
+            .with_context(|| format!("dating {}", project::shown(&fresh)))?;
+        if cfg!(windows) && kept.exists() {
+            super::set_aside(kept)?;
+        }
+        std::fs::rename(&fresh, kept).with_context(|| {
+            format!(
+                "moving {} to {}",
+                project::shown(&fresh),
+                project::shown(kept)
+            )
+        })?;
     }
     Ok(())
 }
 
-/// After a build: this launcher linked the binaries at `bins`.
-pub(super) fn record_linked(launch: &Launch, bins: &[PathBuf]) -> Result<()> {
-    let Some(dir) = bins.first().and_then(|b| b.parent()) else {
-        return Ok(());
-    };
-    let file = dir.join(LINKED);
-    std::fs::write(&file, linked_record(launch, bins))
-        .with_context(|| format!("writing {}", project::shown(&file)))
+/// Take away a game's kept binaries once its build has no launcher (its
+/// list lost its last package with Rust): its pair is the stock one in the
+/// profile folder again, and an old pair left here would answer as the
+/// game's. A copy still running stays, for the next build to take.
+pub(super) fn forget_kept(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A package a launcher's manifest reaches outside the engine, by path:
@@ -982,72 +1014,92 @@ mod clash_tests {
         .unwrap();
     }
 
-    /// #2174: a launcher whose binaries another build linked since (another
-    /// game's launcher, or the stock crates, which write the same files on
-    /// Windows) has its sources touched, so cargo links it again; one that
-    /// linked them last is left alone, so a second build compiles nothing.
+    /// #2216: each launcher's bins are named for its crate, so no two ids
+    /// (and no stock build) link one file, whatever the ids are spelled.
     #[test]
-    fn a_launcher_links_again_when_the_binaries_are_not_its_own() {
-        let tmp = std::env::temp_dir().join(format!("flint-launch-relink-{}", std::process::id()));
+    fn no_two_launchers_link_a_binary_of_one_name() {
+        let ids = ["a", "b", "a-player", "a-flint", "player", "flint", "game"];
+        let mut names = BTreeSet::new();
+        for id in ids {
+            let krate = format!("flint-launch-{id}");
+            let [(player, as_player), (cli, as_cli)] = bins_of(&krate);
+            assert_eq!((as_player, as_cli), (PLAYER, CLI_BIN));
+            for name in [player, cli] {
+                assert!(name != PLAYER && name != CLI_BIN, "{name}");
+                assert!(names.insert(name.clone()), "{name} twice");
+            }
+        }
+    }
+
+    /// #2216: the game's copies take the linked binaries' bytes and time;
+    /// a build that linked nothing copies nothing, and one that linked
+    /// anew replaces the copy (set aside first on Windows, where it may be
+    /// running).
+    #[test]
+    fn a_games_binaries_are_copied_to_its_own_folder_when_they_change() {
+        let tmp = std::env::temp_dir().join(format!("flint-launch-keep-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
-        let dir = tmp.join("launch/a");
         let debug = tmp.join("target/debug");
-        std::fs::create_dir_all(&dir).unwrap();
         std::fs::create_dir_all(&debug).unwrap();
-        let launch = Launch {
-            dir: dir.clone(),
-            krate: "flint-launch-a".into(),
-            packages: Vec::new(),
-            crates: Vec::new(),
-            files: vec![
-                ("Cargo.toml", String::new()),
-                ("player.rs", String::new()),
-                ("flint.rs", String::new()),
-            ],
-        };
-        let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
-        let backdate = || {
-            for name in ["Cargo.toml", "player.rs", "flint.rs"] {
-                let f = std::fs::File::create(dir.join(name)).unwrap();
-                f.set_modified(old).unwrap();
+        let kept = debug.join(KEPT).join("a");
+        let exe = |name: &str| format!("{name}{}", if cfg!(windows) { ".exe" } else { "" });
+        let bins = vec![
+            (
+                debug.join(exe("flint-launch-a-flint")),
+                kept.join(exe("flint")),
+            ),
+            (
+                debug.join(exe("flint-launch-a-player")),
+                kept.join(exe("flint-player")),
+            ),
+        ];
+        let linked_at =
+            |secs: u64| std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        let link = |text: &str, secs: u64| {
+            for (linked, _) in &bins {
+                std::fs::write(linked, text).unwrap();
+                let f = std::fs::File::options().write(true).open(linked).unwrap();
+                f.set_modified(linked_at(secs)).unwrap();
             }
         };
-        let touched = |name: &str| {
-            std::fs::metadata(dir.join(name))
-                .unwrap()
-                .modified()
-                .unwrap()
-                != old
-        };
-        let bins = vec![debug.join("flint.exe"), debug.join("flint-player.exe")];
-        for bin in &bins {
-            std::fs::write(bin, "game b's").unwrap();
-        }
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
 
-        // No record: the binaries are nobody's we know, so link again
-        backdate();
-        relink_unless_ours(&launch, &bins).unwrap();
-        assert!(touched("player.rs") && touched("flint.rs") && !touched("Cargo.toml"));
-        // Linked by this launcher, unchanged since: nothing touched
-        record_linked(&launch, &bins).unwrap();
-        backdate();
-        relink_unless_ours(&launch, &bins).unwrap();
-        assert!(!touched("player.rs") && !touched("flint.rs"));
-        // Another build wrote the binaries since: link again
-        std::fs::write(&bins[0], "the stock flint, longer").unwrap();
-        relink_unless_ours(&launch, &bins).unwrap();
-        assert!(touched("player.rs") && touched("flint.rs"));
-        // Another launcher's record: link again
-        backdate();
-        let b = Launch {
-            krate: "flint-launch-b".into(),
-            ..launch.clone()
-        };
-        record_linked(&b, &bins).unwrap();
-        relink_unless_ours(&launch, &bins).unwrap();
-        let again = touched("player.rs") && touched("flint.rs");
+        link("game a's", 1_000_000);
+        keep(&bins).unwrap();
+        for (linked, copy) in &bins {
+            assert_eq!(read(copy), read(linked));
+            let t = std::fs::metadata(copy).unwrap().modified().unwrap();
+            assert_eq!(t, linked_at(1_000_000), "the copy keeps the link's time");
+        }
+        // Nothing linked since: the copy is left as it is (a stand-in with
+        // the same length and time shows it wasn't written)
+        let (_, copy) = &bins[0];
+        std::fs::write(copy, "game A's").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(copy)
+            .unwrap()
+            .set_modified(linked_at(1_000_000))
+            .unwrap();
+        keep(&bins).unwrap();
+        assert_eq!(read(copy), "game A's", "an unchanged build copies nothing");
+        // Linked anew: replaced
+        link("game a's, again", 2_000_000);
+        keep(&bins).unwrap();
+        assert_eq!(read(copy), "game a's, again");
+        let aside = flint_player::packages::set_aside_name(copy);
+        let set_aside = aside.exists();
+        let leftovers: Vec<String> = std::fs::read_dir(&kept)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".new"))
+            .collect();
+        forget_kept(&kept);
+        let gone = !kept.exists();
         let _ = std::fs::remove_dir_all(&tmp);
-        assert!(again, "game b's record makes game a link again");
+        assert_eq!(set_aside, cfg!(windows), "{}", aside.display());
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        assert!(gone, "forget_kept takes the game's folder away");
     }
 
     #[test]
