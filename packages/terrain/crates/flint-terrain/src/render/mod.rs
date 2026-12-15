@@ -973,18 +973,21 @@ impl TerrainFeature {
     /// its tracks' group 3 when it draws through a tracked twin (#1987): a
     /// debug view draws through `fs_debug` and the wireframe overlay lit
     /// under its lines (#1692), once their pipelines are made; a layered
-    /// terrain (#1823) through each one's layered twin; a terrain with
-    /// tracks over it through the tracked twins, the debug views' too
-    /// (#2273), once they are made.
+    /// terrain (#1823) through each one's layered twin; a chunk with tracks
+    /// near it (`tracked`, [`TerrainRenderer::tracked`], #2274) through the
+    /// tracked twins, the debug views' too (#2273), once they are made.
     fn scene_pipeline<'a>(
         &'a self,
         lit: &'a TerrainPipeline,
         terrain: &'a TerrainRenderer,
+        tracked: bool,
     ) -> (&'a wgpu::RenderPipeline, Option<&'a wgpu::BindGroup>) {
         let layered = terrain.layered;
         let debug_view = self.debug.is_some()
             && (self.view.as_u32() != 0 || self.view == DebugMode::WireframeOverlay);
-        if let (true, Some(t), Some(d)) = (debug_view, &terrain.tracks, &self.tracked_debug) {
+        if let (true, true, Some(t), Some(d)) =
+            (debug_view, tracked, &terrain.tracks, &self.tracked_debug)
+        {
             let p = match (self.view.as_u32() != 0, layered) {
                 (true, false) => &d.shaded,
                 (true, true) => &d.shaded_layered,
@@ -1003,7 +1006,7 @@ impl TerrainFeature {
                 false => &d.lit_under_lines,
             },
             _ => match (&terrain.tracks, &self.tracked) {
-                (Some(t), Some(p)) => {
+                (Some(t), Some(p)) if tracked => {
                     let p = match layered {
                         true => &p.layered,
                         false => &p.plain,
@@ -1239,6 +1242,9 @@ impl RenderFeature for TerrainFeature {
         for chunks in &mut self.terrains {
             let entity = chunks.entity;
             chunks.held.clone_from(&chunks.drawn);
+            if let Some(tracks) = &mut chunks.tracks {
+                tracks.refit(&chunks.draws);
+            }
             for (n, d) in chunks.draws.iter().enumerate() {
                 let levels = d.levels.len();
                 let held = chunks.held.get(n).copied().flatten();
@@ -1267,7 +1273,7 @@ impl RenderFeature for TerrainFeature {
                             bounds: Some((d.aabb_min, d.aabb_max)),
                             triangles: 0,
                             pipeline: names[usize::from(chunks.layered)]
-                                [usize::from(chunks.tracks.is_some())],
+                                [usize::from(chunks.tracked(n))],
                             instances: 1,
                             soft_edge: false,
                             lod,
@@ -1405,6 +1411,7 @@ impl RenderFeature for TerrainFeature {
                 let draw = terrain.draws.get(n)?;
                 Some((
                     terrain,
+                    n,
                     draw,
                     draw.levels.get((item.index % stride) as usize)?,
                 ))
@@ -1421,14 +1428,19 @@ impl RenderFeature for TerrainFeature {
                 // wireframe overlay lit under its lines (#1692), once their
                 // pipelines are made; a layered terrain (#1823) through
                 // each one's layered twin
+                // A chunk with tracks near it through the tracked twin, the
+                // rest of its terrain through the plain one (#2274): bound
+                // again when the run moves from one to the other
                 let mut bound: Option<&TerrainRenderer> = None;
-                for (terrain, draw, level) in chunks() {
-                    if !same(bound, terrain) {
+                let mut bound_tracked = false;
+                for (terrain, n, draw, level) in chunks() {
+                    let tracked = terrain.tracked(n);
+                    if !same(bound, terrain) || tracked != bound_tracked {
                         let Some(material) = &terrain.material_bind_group else {
                             continue;
                         };
                         // Its twin in a replay's overdraw view (#1817)
-                        let (pipeline, tracks) = self.scene_pipeline(lit, terrain);
+                        let (pipeline, tracks) = self.scene_pipeline(lit, terrain, tracked);
                         if !cx.set_pipeline(pipeline) {
                             continue;
                         }
@@ -1438,6 +1450,7 @@ impl RenderFeature for TerrainFeature {
                             cx.pass.set_bind_group(3, tracks, &[]);
                         }
                         bound = Some(terrain);
+                        bound_tracked = tracked;
                     }
                     cx.pass.set_bind_group(0, &*draw.transform_bind_group, &[]);
                     cx.pass
@@ -1458,7 +1471,7 @@ impl RenderFeature for TerrainFeature {
                 if depth_first {
                     cx.pass.set_pipeline(&debug.depth);
                     let mut bound: Option<&TerrainRenderer> = None;
-                    for (terrain, draw, level) in chunks() {
+                    for (terrain, _, draw, level) in chunks() {
                         if !same(bound, terrain) {
                             let Some(material) = &terrain.material_bind_group else {
                                 continue;
@@ -1478,7 +1491,7 @@ impl RenderFeature for TerrainFeature {
                 }
                 cx.pass.set_pipeline(&debug.wire);
                 let mut bound: Option<&TerrainRenderer> = None;
-                for (terrain, draw, level) in chunks() {
+                for (terrain, _, draw, level) in chunks() {
                     let Some((wire, count)) = terrain.wire_of(level) else {
                         continue;
                     };
@@ -1779,11 +1792,13 @@ mod tests {
         );
     }
 
-    /// The tracks' uniform is the WGSL's 32 bytes, its fields where the
-    /// WGSL puts them.
+    /// The tracks' uniform is the WGSL's 48 bytes, its fields where the
+    /// WGSL puts them, and the shader's page and cell shifts are the
+    /// field's `PAGE` and `CELL` (#2274).
     #[test]
     fn the_track_uniforms_are_laid_out_as_the_wgsl() {
-        assert_eq!(std::mem::size_of::<TrackUniforms>(), 32);
+        use flint_geometry::tracks::{CELL, CELLS, PAGE};
+        assert_eq!(std::mem::size_of::<TrackUniforms>(), 48);
         let u = TrackUniforms {
             first_page: [1, 2],
             page: 3,
@@ -1792,11 +1807,44 @@ mod tests {
             depth: 6.0,
             levels: 7,
             gradient_max: 8.0,
+            table: [9, 10],
+            reach: 11,
+            pad: 12,
         };
         let words: &[u32] = bytemuck::cast_slice(bytemuck::bytes_of(&u));
         assert_eq!(&words[..4], &[1, 2, 3, 4]);
         assert_eq!(f32::from_bits(words[4]), 5.0);
         assert_eq!(words[6], 7);
+        assert_eq!(&words[8..], &[9, 10, 11, 12]);
+        let module = naga::front::wgsl::parse_str(&tracked_source()).expect("parses");
+        let (_, ty) = module
+            .types
+            .iter()
+            .find(|(_, t)| t.name.as_deref() == Some("TrackUniforms"))
+            .expect("the WGSL's TrackUniforms");
+        let naga::TypeInner::Struct { members, span } = &ty.inner else {
+            panic!("a struct");
+        };
+        assert_eq!(*span as usize, std::mem::size_of::<TrackUniforms>());
+        let offset = |name: &str| {
+            members
+                .iter()
+                .find(|m| m.name.as_deref() == Some(name))
+                .map(|m| m.offset)
+        };
+        assert_eq!(offset("table"), Some(32));
+        assert_eq!(offset("reach"), Some(40));
+        let wgsl = include_str!("tracks.wgsl");
+        assert!(wgsl.contains(&format!(
+            "TRACK_PAGE_SHIFT: u32 = {}u;",
+            PAGE.trailing_zeros()
+        )));
+        assert!(wgsl.contains(&format!(
+            "TRACK_CELL_SHIFT: u32 = {}u;",
+            CELL.trailing_zeros()
+        )));
+        assert!(wgsl.contains(&format!("TRACK_CELLS: u32 = {CELLS}u;")));
+        assert!(wgsl.contains(&format!("TRACK_FAST: f32 = {:.1};", tracks::FAST)));
     }
 
     /// Its one kind takes the core's old terrain rank, and the core keeps

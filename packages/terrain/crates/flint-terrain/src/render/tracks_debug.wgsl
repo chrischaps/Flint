@@ -9,6 +9,9 @@
 // groove's leaned normal, unlit the pressed snow's colour, metal/rough the
 // churned snow's roughness. Depth and the UV checker are the surface's, as
 // the groove is no geometry.
+//
+// Both take `vs_tracked`'s output, as the lit twins do (#2274): a pixel that
+// reads no track shades what `fs_debug` / `fs_debug_layered` shade.
 
 // The UV checker both debug stages draw (mode 3), on the terrain-wide UV.
 fn track_debug_checker(uv: vec2<f32>) -> vec4<f32> {
@@ -21,14 +24,19 @@ fn track_debug_checker(uv: vec2<f32>) -> vec4<f32> {
 }
 
 @fragment
-fn fs_debug_tracked(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_debug_tracked(tracked: TrackedVertexOutput) -> @location(0) vec4<f32> {
+    let in = track_plain_input(tracked);
     // Taken first, where control flow is uniform
     let footprint = track_footprint(in.world_pos);
     let dm = terrain.debug_mode;
     let geo = normalize(in.normal);
-    let t = track_sample(in.world_pos.xz, footprint);
+    let t = track_sample(in.world_pos.xz, footprint, tracked.track_near);
     if (dm == 1u) {
-        return vec4<f32>(track_normal(geo, t) * 0.5 + 0.5, 1.0);
+        var N = geo;
+        if (t.read) {
+            N = track_normal(geo, t);
+        }
+        return vec4<f32>(N * 0.5 + 0.5, 1.0);
     }
     if (dm == 2u) {
         let linear = pow(in.clip_position.z, 0.4);
@@ -38,22 +46,35 @@ fn fs_debug_tracked(in: VertexOutput) -> @location(0) vec4<f32> {
         return track_debug_checker(in.uv);
     }
     if (dm == 5u) {
-        return vec4<f32>(terrain.metallic, track_roughness(max(terrain.roughness, 0.04), t), 0.0, 1.0);
+        var roughness = max(terrain.roughness, 0.04);
+        if (t.read) {
+            roughness = track_roughness(roughness, t);
+        }
+        return vec4<f32>(terrain.metallic, roughness, 0.0, 1.0);
     }
-    return vec4<f32>(track_albedo(splat_albedo(in), t), 1.0);
+    var albedo = splat_albedo(in);
+    if (t.read) {
+        albedo = track_albedo(albedo, t);
+    }
+    return vec4<f32>(albedo, 1.0);
 }
 
 @fragment
-fn fs_debug_layered_tracked(in: VertexOutput) -> @location(0) vec4<f32> {
+fn fs_debug_layered_tracked(tracked: TrackedVertexOutput) -> @location(0) vec4<f32> {
+    let in = track_plain_input(tracked);
     let footprint = track_footprint(in.world_pos);
     let dm = terrain.debug_mode;
     let geo = normalize(in.normal);
     let surface = layered_surface(in, geo);
-    let t = track_sample(in.world_pos.xz, footprint);
+    let t = track_sample(in.world_pos.xz, footprint, tracked.track_near);
     if (dm == 1u) {
-        // As `fs_layered_tracked`: pressed snow has lost its ripples
-        let settled = normalize(mix(surface.normal, geo, clamp(t.depth / 0.02, 0.0, 1.0) * 0.85));
-        return vec4<f32>(track_normal(settled, t) * 0.5 + 0.5, 1.0);
+        var N = surface.normal;
+        if (t.read) {
+            // As `fs_layered_tracked`: pressed snow has lost its ripples
+            let settled = normalize(mix(surface.normal, geo, clamp(t.depth / 0.02, 0.0, 1.0) * 0.85));
+            N = track_normal(settled, t);
+        }
+        return vec4<f32>(N * 0.5 + 0.5, 1.0);
     }
     if (dm == 2u) {
         let linear = pow(in.clip_position.z, 0.4);
@@ -63,7 +84,15 @@ fn fs_debug_layered_tracked(in: VertexOutput) -> @location(0) vec4<f32> {
         return track_debug_checker(in.uv);
     }
     if (dm == 5u) {
-        return vec4<f32>(terrain.metallic, track_roughness(surface.roughness, t), 0.0, 1.0);
+        var roughness = surface.roughness;
+        if (t.read) {
+            roughness = track_roughness(roughness, t);
+        }
+        return vec4<f32>(terrain.metallic, roughness, 0.0, 1.0);
     }
-    return vec4<f32>(track_albedo(surface.albedo, t), 1.0);
+    var albedo = surface.albedo;
+    if (t.read) {
+        albedo = track_albedo(albedo, t);
+    }
+    return vec4<f32>(albedo, 1.0);
 }
