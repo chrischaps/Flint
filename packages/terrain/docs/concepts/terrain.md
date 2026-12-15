@@ -972,7 +972,7 @@ flint render levels/island.scene.toml --debug-mode normals --output normals.png 
 
 *Relief's island with `--debug-mode wireframe-overlay`: 513 x 513 heights in 8 x 8 chunks of 64 quads, with the chunk borders in amber.*
 
-Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
+Normals, depth, UV, unlit (the splat's blend of the layers, unlit) and metal/rough work as well. They draw [tracks](#tracks-in-the-snow) too: the normals view shows each groove's leaned walls and the ripples a skid pressed out, unlit the bluer floor of packed snow, metal/rough the churned snow's roughness. That makes the normals view the one to check a groove's lean in, where the lit frame mixes it with the light. These views use pipelines of their own, built the first time one is asked for, so a game that never opens them builds none of them, and its normal frame is drawn exactly as before.
 
 ### Distance LOD
 
