@@ -1,4 +1,0 @@
-### A point held with `terrain_hold` has its trees' trunks, however far the camera is (#2268)
-**Package.** terrain
-**What changed.** On a streamed range a tree is an entity, with its trunk's collider, only in the patches near the camera; past them it is a card with no trunk. A point a script holds with `terrain_hold(x, z, radius)` now wants its patches the same way: every tree within `radius` of it, and within 64 m past that, is spawned with its trunk while the hold lasts, and goes when it is released. So a body put at a held point (a respawn in a forest, a ball thrown at a far checkpoint) meets the trunks round it, where before it passed through every tree. A hold with no forest round it spawns nothing, and nothing changes for a game that holds no point.
-**What to do.** Nothing. A hold's `radius` now also says how far round the point the trees stand as trunks: give it the reach of what you put there.
