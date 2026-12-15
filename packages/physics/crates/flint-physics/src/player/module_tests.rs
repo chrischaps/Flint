@@ -367,3 +367,180 @@ fn set_gravity_queues_the_world_change_and_get_gravity_reads_it() {
     });
     assert_eq!(kind, "()");
 }
+
+/// A world of static boxes, each `(name, position, size, extra collider
+/// lines)`, made and stepped once on `layers`, lent to scripts.
+fn queried(
+    world: &mut FlintWorld,
+    layers: &[&str],
+    boxes: &[(&str, [f32; 3], [f32; 3], &str)],
+) -> Resources {
+    let mut physics = PhysicsSystem::new();
+    physics.set_layers(CollisionLayers::new(layers).unwrap());
+    for (name, at, size, extra) in boxes {
+        let text = format!(
+            "[transform]\nposition = {at:?}\n[rigidbody]\nbody_type = \"static\"\n\
+             [collider]\nshape = \"box\"\nsize = {size:?}\n{extra}\n"
+        );
+        spawn(world, name, &text);
+    }
+    physics.initialize(world).unwrap();
+    physics
+        .fixed_update(world, 1.0 / 60.0, &mut EventBus::new())
+        .unwrap();
+    lent(physics)
+}
+
+/// The script's answers, each `to_string`ed, of `script` (an array).
+fn answers(system: &mut ScriptSystem, world: &mut FlintWorld, script: &str) -> Vec<String> {
+    system.with_world(world, |rhai| {
+        let list: rhai::Array = rhai.eval(script).unwrap();
+        list.iter().map(|v| v.to_string()).collect()
+    })
+}
+
+/// #2348: a bolt 0.5 m round flown past a thin plate it would graze. The
+/// ray along its centre passes under; `sphere_cast` reports the plate.
+#[test]
+fn a_sphere_cast_reports_a_plate_its_centre_ray_misses() {
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    let resources = queried(
+        &mut world,
+        &[],
+        &[("plate", [5.0, 1.3, 0.0], [0.05, 2.0, 2.0], "")],
+    );
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let got = answers(
+        &mut system,
+        &mut world,
+        r#"
+        let ray = raycast(0, 0, 0, 1, 0, 0, 20);
+        let bolt = sphere_cast(0, 0, 0, 1, 0, 0, 20, 0.5);
+        [type_of(ray), entity_name(bolt.entity), (bolt.distance * 1000.0).round() / 1000.0,
+         type_of(sphere_cast(0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 4.0, 0.5))]
+        "#,
+    );
+    assert_eq!(got, ["()", "plate", "4.575", "()"]);
+}
+
+/// #2348: a blast at the origin finds the crates within its radius in name
+/// order (spawned the other way round), a trigger zone only with
+/// `sensors: true`, and passes through what `ignore` names.
+#[test]
+fn overlap_sphere_finds_a_blasts_crates_in_name_order() {
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    let resources = queried(
+        &mut world,
+        &[],
+        &[
+            ("zeta", [1.0, 0.0, 0.0], [1.0; 3], ""),
+            ("beta", [0.0, 0.0, -2.0], [1.0; 3], ""),
+            ("alpha", [-2.0, 0.0, 0.0], [1.0; 3], ""),
+            ("far", [9.0, 0.0, 0.0], [1.0; 3], ""),
+            ("zone", [0.0, 2.0, 0.0], [2.0; 3], "is_sensor = true"),
+        ],
+    );
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let got = answers(
+        &mut system,
+        &mut world,
+        r#"
+        fn names(ids) { ids.map(|id| entity_name(id)) }
+        let z = get_entity("zeta");
+        [names(overlap_sphere(0, 0, 0, 3)),
+         names(overlap_sphere(0, 0, 0, 3, #{sensors: true})),
+         names(overlap_sphere(0, 0, 0, 3, #{ignore: z})),
+         names(overlap_sphere(0, 0, 0, 3, #{ignore: [z, get_entity("alpha")], sensors: true})),
+         names(overlap_box(0.0, 0.0, 0.0, 1.0, 1.0, 1.0)),
+         names(overlap_box(5, 0, 0, 1, 1, 1))]
+        "#,
+    );
+    assert_eq!(
+        got,
+        [
+            r#"["alpha", "beta", "zeta"]"#,
+            r#"["alpha", "beta", "zeta", "zone"]"#,
+            r#"["alpha", "beta"]"#,
+            r#"["beta", "zone"]"#,
+            r#"["zeta"]"#,
+            "[]",
+        ]
+    );
+}
+
+/// #2348: a mask naming an unknown layer is an error in `raycast`'s words,
+/// whether it is the last argument or an options map's `mask`, and an
+/// option that isn't one, or a size under 0, is an error too.
+#[test]
+fn a_shape_querys_unknown_layer_is_an_error_in_raycasts_words() {
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    let resources = queried(
+        &mut world,
+        &["glass", "wall"],
+        &[("wall", [5.0, 0.0, 0.0], [1.0; 3], "layer = \"wall\"")],
+    );
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let errors: Vec<String> = system.with_world(&mut world, |rhai| {
+        [
+            r#"raycast(0, 0, 0, 1, 0, 0, 50, "wal")"#,
+            r#"sphere_cast(0, 0, 0, 1, 0, 0, 50, 0.5, "wal")"#,
+            r#"overlap_sphere(5, 0, 0, 1, #{mask: "wal"})"#,
+            r#"overlap_box(5, 0, 0, 1, 1, 1, ["glass", "wal"])"#,
+            r#"raycast(0, 0, 0, 1, 0, 0, 50, #{mask: "wal"})"#,
+        ]
+        .iter()
+        .map(|s| rhai.eval::<rhai::Dynamic>(s).unwrap_err().to_string())
+        .collect()
+    });
+    for err in &errors {
+        assert!(err.contains("`wal` is not a collision layer"), "{err}");
+        assert!(err.contains("did you mean `wall`?"), "{err}");
+    }
+    let (found, others) = system.with_world(&mut world, |rhai| {
+        let found: String = rhai
+            .eval(r#"entity_name(sphere_cast(0, 0, 0, 1, 0, 0, 50, 0.5, #{mask: "wall"}).entity)"#)
+            .unwrap();
+        let others: Vec<String> = [
+            "overlap_sphere(0, 0, 0, 1, #{ignroe: 3})",
+            "overlap_sphere(0, 0, 0, -1)",
+            r#"overlap_box(0, 0, 0, 1, 1, 1, #{ignore: "wall"})"#,
+        ]
+        .iter()
+        .map(|s| rhai.eval::<rhai::Dynamic>(s).unwrap_err().to_string())
+        .collect();
+        (found, others)
+    });
+    assert_eq!(found, "wall");
+    assert!(
+        others[0].contains("`ignroe` is not a query option"),
+        "{}",
+        others[0]
+    );
+    assert!(others[1].contains("`radius` is a size"), "{}", others[1]);
+    assert!(others[2].contains("`ignore` is an entity"), "{}", others[2]);
+}
+
+/// With no physics lent (a capture), the queries only ask, so they answer
+/// nothing, as `raycast` does.
+#[test]
+fn the_shape_queries_answer_nothing_with_no_physics() {
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    let resources = Resources::new();
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let got = answers(
+        &mut system,
+        &mut world,
+        r#"[type_of(sphere_cast(0, 0, 0, 1, 0, 0, 9, 1)), overlap_sphere(0, 0, 0, 9, "x"),
+            overlap_box(0, 0, 0, 1, 1, 1)]"#,
+    );
+    assert_eq!(got, ["()", "[]", "[]"]);
+    assert!(system.drain_commands().is_empty());
+}
