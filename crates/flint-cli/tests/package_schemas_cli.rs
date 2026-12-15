@@ -227,33 +227,29 @@ fn a_bundle_packs_and_lists_the_packages_schemas() {
         String::from_utf8_lossy(&out.stderr)
     );
     let bundle = Bundle::parse(std::fs::read(dir.join("dist/grove.flintpack")).unwrap()).unwrap();
-    assert_eq!(
-        bundle.manifest.schemas,
-        [
-            "engine/schemas",
-            "engine/packages/animation/schemas",
-            "engine/packages/ascii/schemas",
-            "engine/packages/audio/schemas",
-            "engine/packages/contour/schemas",
-            "engine/packages/first-person/schemas",
-            "engine/packages/flipbook/schemas",
-            "engine/packages/grass/schemas",
-            "engine/packages/kuwahara/schemas",
-            "engine/packages/living/schemas",
-            "engine/packages/music/schemas",
-            "engine/packages/ocean/schemas",
-            "engine/packages/panels/schemas",
-            "engine/packages/particles/schemas",
-            "engine/packages/pencil/schemas",
-            "engine/packages/physics/schemas",
-            "engine/packages/rig/schemas",
-            "engine/packages/sprite/schemas",
-            "engine/packages/terrain/schemas",
-            "engine/packages/vehicle/schemas",
-            "engine/packages/watercolor/schemas",
-            "schemas"
-        ]
+    // The game has no `[packages]`, so every package is in: the kernel's,
+    // then each package that has a `schemas/` by name, then the game's. Read
+    // from the tree, so a package that gains schemas (rig-2d, #2052) changes
+    // this list, not the test (#2218)
+    let mut with_schemas: Vec<String> = std::fs::read_dir(repo().join("packages"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().join("schemas").is_dir())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    with_schemas.sort();
+    assert!(
+        with_schemas.iter().any(|p| p == "living"),
+        "{with_schemas:?}"
     );
+    let mut expected = vec!["engine/schemas".to_string()];
+    expected.extend(
+        with_schemas
+            .iter()
+            .map(|p| format!("engine/packages/{p}/schemas")),
+    );
+    expected.push("schemas".to_string());
+    assert_eq!(bundle.manifest.schemas, expected);
     let files: Vec<String> = bundle.files().map(|(p, _)| p.to_string()).collect();
     for want in [
         "engine/packages/living/schemas/components/living_prop.toml",

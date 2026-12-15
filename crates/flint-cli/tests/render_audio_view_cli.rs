@@ -165,8 +165,9 @@ fn debug_mode_names_the_audio_view_with_its_package() {
     assert!(err.contains("audio (the audio package"), "{err}");
 }
 
-/// A script's plays in a run with no mixer: each is in the report, the one
-/// whose name is a typo and the one on a bus that isn't there by name. A
+/// A script's plays in a playtest, which mixes stepped with no device: each
+/// is in the report, the one whose name is a typo and the one on a bus that
+/// isn't there by name. A
 /// run that asks for nothing has no `sound` in its report.
 #[test]
 fn a_playtest_reports_the_plays_it_was_asked_for() {
@@ -193,10 +194,13 @@ fn a_playtest_reports_the_plays_it_was_asked_for() {
             play_sound("bel");
         }"#,
     );
+    // A playtest steps, so it mixes on the game clock with no device
+    // (#2067): both bells are started, none goes unheard (#2218)
     let sound = &asked["sound"];
-    assert_eq!(sound["started"], 0, "{sound:#}");
-    assert_eq!(sound["unheard"], 2, "{sound:#}");
-    assert_eq!(sound["sounds"]["audio/bell.wav"]["unheard"], 2, "{sound:#}");
+    assert_eq!(sound["started"], 2, "{sound:#}");
+    assert_eq!(sound["unheard"], 0, "{sound:#}");
+    assert_eq!(sound["sounds"]["audio/bell.wav"]["started"], 2, "{sound:#}");
+    assert_eq!(sound["by_bus"]["sfx"], 2, "{sound:#}");
     assert_eq!(sound["unknown_sounds"]["bel"], 1, "{sound:#}");
     assert_eq!(sound["unknown_buses"]["wrld"], 1, "{sound:#}");
     let silent = report("fn on_update() {}");

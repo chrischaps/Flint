@@ -579,6 +579,20 @@ jobs:
         if: success() || failure()
         run: cargo test -p flint-cli --test terrain_spec_cli
 
+      # Eight binaries no job ran, all red on main by 2026-12-09 and unseen
+      # (#2218): a fixture moved to its package (#1812), lists the packages
+      # grew (rig-2d, cave, flight, the impostor passes), a playtest that
+      # began to mix its sounds (#2067), a build time on a failed render's
+      # stdout. Here for the step above's reason; about a minute on WARP
+      - name: cargo test -p flint-cli (the eight of #2218)
+        if: success() || failure()
+        run: >
+          cargo test -p flint-cli --no-fail-fast
+          --test project_done_when_cli --test package_schemas_cli
+          --test scene_tables_cli --test asset_resolve_cli
+          --test project_schemas_cli --test frame_cli
+          --test render_audio_view_cli --test render_feature_cli
+
       # The kernel's goldens on a build with no package (#1745): every case
       # of crates/flint-cli/tests/golden/stylize.goldens.toml, and every
       # package's list skipped, saying so. The render_goldens step above ran
