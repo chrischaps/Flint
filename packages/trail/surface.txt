@@ -1,0 +1,25 @@
+# The public surface of `trail` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record trail`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	trail	{"open":false}
+component_field	trail.blend	{"default":"additive","required":false,"type":"enum","values":["additive","alpha"]}
+component_field	trail.brightness	{"default":1,"required":false,"type":"f32"}
+component_field	trail.color	{"default":[1,1,1,1],"required":false,"type":"color"}
+component_field	trail.color_end	{"default":[1,1,1,0],"required":false,"type":"color"}
+component_field	trail.emitting	{"default":true,"required":false,"type":"bool"}
+component_field	trail.keep	{"default":false,"required":false,"type":"bool"}
+component_field	trail.lifetime	{"default":1,"required":false,"type":"f32"}
+component_field	trail.max_points	{"default":4096,"required":false,"type":"i32"}
+component_field	trail.max_spacing	{"required":false,"type":"f32"}
+component_field	trail.min_pixels	{"default":0,"required":false,"type":"f32"}
+component_field	trail.offset	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	trail.spacing	{"default":0.5,"required":false,"type":"f32"}
+component_field	trail.width	{"default":0.4,"required":false,"type":"f32"}
+component_field	trail.width_end	{"default":0,"required":false,"type":"f32"}
+fn	trail::clear_trails/0	()
+fn	trail::cut_trail/1	(entity)
+fn	trail::set_trail_reveal/1	(num)
+fn	trail::set_trail_reveal/2	(num, num)
+fn	trail::trail_points/0	() -> int
+fn	trail::trail_time/0	() -> num

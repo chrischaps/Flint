@@ -907,6 +907,7 @@ mod tests {
             "living",
             "music",
             "rig-2d",
+            "trail",
             "vehicle",
             "toy",
         ];
@@ -953,6 +954,7 @@ mod tests {
             "living",
             "music",
             "rig-2d",
+            "trail",
             "vehicle",
         ]
         .into_iter()
@@ -989,6 +991,7 @@ mod tests {
             "living",
             "music",
             "rig-2d",
+            "trail",
             "vehicle",
         ] {
             assert!(PLAYER_PACKAGES.contains(&name), "{name}");

@@ -66,6 +66,7 @@
     ["living", "feature"],
     ["music", "feature"],
     ["rig-2d", "feature"],
+    ["trail", "feature"],
     ["vehicle", "feature"]
   ]
 }

@@ -46,7 +46,8 @@ packages = [
     "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
     "first-person", "flight", "flipbook", "grass", "invert", "kuwahara", "living", "music",
     "ocean", "palette-style", "panels", "particles", "pencil", "physics", "procgen",
-    "reality", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "reality", "rig", "rig-2d", "sprite", "terrain", "trail", "user-styles", "vehicle",
+    "watercolor",
 ]
 packages-gamepad = []
 packages-sound = ["flint-audio?/device", "flint-music?/device"]
@@ -83,6 +84,7 @@ terrain = [
     "dep:flint-terrain", "flint-terrain?/player", "flint-grass?/terrain",
     "flint-procgen?/terrain",
 ]
+trail = ["dep:flint-trail", "flint-trail?/player"]
 user-styles = ["dep:flint-user-styles", "flint-user-styles?/player"]
 vehicle = ["physics", "dep:flint-vehicle", "flint-vehicle?/player"]
 watercolor = ["dep:flint-watercolor", "flint-watercolor?/player"]
@@ -178,6 +180,7 @@ flint-rig = { workspace = true, optional = true }
 flint-rig-2d = { workspace = true, optional = true }
 flint-sprite = { workspace = true, optional = true }
 flint-terrain = { workspace = true, optional = true }
+flint-trail = { workspace = true, optional = true }
 flint-user-styles = { workspace = true, optional = true }
 flint-vehicle = { path = "../../packages/vehicle/crates/flint-vehicle", optional = true }
 flint-watercolor = { workspace = true, optional = true }

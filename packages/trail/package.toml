@@ -1,0 +1,39 @@
+# Ribbon trails (#2345): an entity with a `trail` component leaves a ribbon
+# of light behind it as it moves. An engine's wake, a tracer, a missile's
+# smoke, a sword's swing, a thread kept for the whole fight. A feature
+# package: in a game only when its flint.toml lists `trail`.
+#
+# Built first as a game's own package (a space dogfighter's threads) and
+# brought here as it stood. Its crate is in this folder: crates/flint-trail.
+# Without a feature it is the store (the points, laid by a straight-line
+# tolerance, in chunks of one vertex arena) as plain data. `render` is the
+# renderer's trail feature: one vertex buffer, a triangle strip a chunk,
+# drawn after the opaque pass and fogged as the scene is. Its `player` part
+# (`flint_trail::player::PACKAGE`) registers that feature for every host's
+# renderer, the subsystem that feeds every trail from where its entity is
+# drawn, and the `trail` script module.
+
+[package]
+name = "trail"
+version = "0.1.0"
+tier = "feature"
+summary = "Ribbon trails: an entity with a trail component leaves a ribbon of light behind it as it moves"
+engine = ">=0.1, <0.3"
+
+[build]
+features = ["trail"]
+
+[rust]
+player = "flint-trail"
+
+[provides]
+crates = ["flint-trail"]
+components = ["trail"]
+script_modules = ["trail"]
+# Every function the module declares (#1641)
+script_functions = ["cut_trail", "clear_trails", "trail_points", "set_trail_reveal", "trail_time"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a scene
+# with a `trail` hears once that it draws none.
+[without]
+does = "leave no ribbon"
