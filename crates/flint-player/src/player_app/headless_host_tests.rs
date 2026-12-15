@@ -362,6 +362,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             chunk_id: s("a"),
         },
         C::UnloadChunk { chunk_id: s("a") },
+        C::PreloadPrefab {
+            name: s("bolt"),
+            prefab: std::sync::Arc::new(toml::from_str("[prefab]\nname = \"bolt\"").unwrap()),
+        },
         C::SetCamera {
             camera: CameraOverrides {
                 fov: Some(50.0),

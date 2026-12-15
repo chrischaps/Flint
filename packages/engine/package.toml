@@ -74,7 +74,7 @@ script_modules = [
     "data", "persistence", "camera", "camera_2d", "camera_rig", "draw",
     "draw_world", "ui", "touch", "view",
     "post_process", "quality", "test", "expression", "chunk", "spline",
-    "field", "debug_view",
+    "field", "debug_view", "prefab",
     # stylize
     "style", "style_field",
 ]

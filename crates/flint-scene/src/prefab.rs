@@ -47,23 +47,7 @@ pub fn expand_prefabs_in(
         let prefab = if let Some(cached) = cache.get(&instance.template) {
             cached.clone()
         } else {
-            let prefab_path = project
-                .resolve(AssetKind::Prefabs, &instance.template, scene_dir)
-                .map_err(|not_found| FlintError::ParseError(not_found.to_string()))?;
-            let content = vfs::read_to_string(&prefab_path).map_err(|e| {
-                FlintError::ParseError(format!(
-                    "Failed to read prefab '{}': {}",
-                    prefab_path.display(),
-                    e
-                ))
-            })?;
-            let prefab: PrefabFile = toml::from_str(&content).map_err(|e| {
-                FlintError::ParseError(format!(
-                    "Failed to parse prefab '{}': {}",
-                    prefab_path.display(),
-                    e
-                ))
-            })?;
+            let prefab = read_prefab(project, &instance.template, scene_dir)?;
             cache.insert(instance.template.clone(), prefab.clone());
             prefab
         };
@@ -121,8 +105,32 @@ pub fn expand_prefabs_in(
     Ok(())
 }
 
+/// The prefab `name` as the project's one asset search finds it from
+/// `from_dir` (`AssetKind::Prefabs`, ADR 0114), read and parsed: what a
+/// scene's `[prefabs]` instance and a script's `spawn_prefab` (#2347) take.
+/// A miss lists every path tried.
+pub fn read_prefab(project: &Project, name: &str, from_dir: &Path) -> Result<PrefabFile> {
+    let prefab_path = project
+        .resolve(AssetKind::Prefabs, name, from_dir)
+        .map_err(|not_found| FlintError::ParseError(not_found.to_string()))?;
+    let content = vfs::read_to_string(&prefab_path).map_err(|e| {
+        FlintError::ParseError(format!(
+            "Failed to read prefab '{}': {}",
+            prefab_path.display(),
+            e
+        ))
+    })?;
+    toml::from_str(&content).map_err(|e| {
+        FlintError::ParseError(format!(
+            "Failed to parse prefab '{}': {}",
+            prefab_path.display(),
+            e
+        ))
+    })
+}
+
 /// Recursively substitute `${VAR}` patterns in string values within a toml::Value tree.
-fn substitute_in_value(value: &mut toml::Value, vars: &HashMap<String, String>) {
+pub(crate) fn substitute_in_value(value: &mut toml::Value, vars: &HashMap<String, String>) {
     match value {
         toml::Value::String(s) => {
             for (key, replacement) in vars {

@@ -1,12 +1,12 @@
 //! Scene loading from TOML files
 
 use crate::diagnose::{diagnose_scene, diagnose_scene_in};
-use crate::format::{PostProcessDef, SceneFile};
+use crate::format::{EntityDef, PostProcessDef, SceneFile};
 use crate::prefab;
 use flint_core::diagnostic::{self, Diagnostic};
 use flint_core::project::Project;
 use flint_core::vfs;
-use flint_core::{FlintError, Result};
+use flint_core::{EntityId, FlintError, Result};
 use flint_ecs::FlintWorld;
 use flint_schema::SchemaRegistry;
 use std::path::Path;
@@ -386,48 +386,7 @@ fn populate_world(
     // Second pass: set up components and relationships
     for (name, entity_def) in &scene_file.entities {
         let id = world.get_id(name).unwrap();
-
-        // Set archetype. One the registry doesn't know gives no defaults;
-        // `diagnose_scene` has said so (unknown-archetype)
-        if let Some(archetype) = &entity_def.archetype {
-            // Apply archetype defaults through set_component to maintain index
-            if let Some(arch_schema) = registry.get_archetype(archetype) {
-                for (comp_name, defaults) in &arch_schema.defaults {
-                    if !world.get_components(id).map_or(false, |c| c.has(comp_name)) {
-                        let _ = world.set_component(id, comp_name, defaults.clone());
-                    }
-                }
-            }
-            // Set archetype name after defaults so get_components check works
-            if let Some(mut components) = world.get_components_mut(id) {
-                components.set_archetype(Some(archetype.clone()));
-            }
-        }
-
-        // Set component data
-        for (comp_name, comp_data) in &entity_def.components {
-            // Checked against its schema by `diagnose_scene`, which the
-            // loaders run first: a load warns and never fails on it
-            if comp_name == "transform" {
-                warn_on_shear(name, comp_data);
-            }
-            world.merge_component(id, comp_name, comp_data.clone())?;
-        }
-
-        // Apply component schema defaults for missing fields
-        for comp_name in entity_def.components.keys() {
-            if let Some(schema) = registry.get_component(comp_name) {
-                if let Some(mut components) = world.get_components_mut(id) {
-                    for (field_name, field_schema) in &schema.fields {
-                        if let Some(default) = &field_schema.default {
-                            if components.get_field(comp_name, field_name).is_none() {
-                                components.set_field(comp_name, field_name, default.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        apply_entity(world, id, name, entity_def, registry)?;
 
         // Set parent relationship
         if let Some(parent_name) = &entity_def.parent {
@@ -438,10 +397,64 @@ fn populate_world(
     Ok(())
 }
 
+/// An entity's archetype defaults, its own components merged over them and
+/// its components' schema defaults for the fields still missing: what a
+/// load lays on each entity it spawned, and what a prefab spawned at run
+/// time lays on each of its entities (#2347). Its parent is the caller's.
+pub(crate) fn apply_entity(
+    world: &mut FlintWorld,
+    id: EntityId,
+    name: &str,
+    entity_def: &EntityDef,
+    registry: &SchemaRegistry,
+) -> Result<()> {
+    // Set archetype. One the registry doesn't know gives no defaults;
+    // `diagnose_scene` has said so (unknown-archetype)
+    if let Some(archetype) = &entity_def.archetype {
+        // Apply archetype defaults through set_component to maintain index
+        if let Some(arch_schema) = registry.get_archetype(archetype) {
+            for (comp_name, defaults) in &arch_schema.defaults {
+                if !world.get_components(id).map_or(false, |c| c.has(comp_name)) {
+                    let _ = world.set_component(id, comp_name, defaults.clone());
+                }
+            }
+        }
+        // Set archetype name after defaults so get_components check works
+        if let Some(mut components) = world.get_components_mut(id) {
+            components.set_archetype(Some(archetype.clone()));
+        }
+    }
+
+    // Set component data
+    for (comp_name, comp_data) in &entity_def.components {
+        // Checked against its schema by `diagnose_scene`, which the
+        // loaders run first: a load warns and never fails on it
+        if comp_name == "transform" {
+            warn_on_shear(name, comp_data);
+        }
+        world.merge_component(id, comp_name, comp_data.clone())?;
+    }
+
+    // Apply component schema defaults for missing fields
+    for comp_name in entity_def.components.keys() {
+        if let Some(schema) = registry.get_component(comp_name) {
+            if let Some(mut components) = world.get_components_mut(id) {
+                for (field_name, field_schema) in &schema.fields {
+                    if let Some(default) = &field_schema.default {
+                        if components.get_field(comp_name, field_name).is_none() {
+                            components.set_field(comp_name, field_name, default.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flint_core::EntityId;
 
     #[test]
     fn test_load_scene_string() {

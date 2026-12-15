@@ -11,6 +11,7 @@ pub mod patcher;
 mod place;
 mod prefab;
 mod saver;
+mod spawn;
 
 pub use diagnose::{
     asset_references, declared_assets, diagnose, diagnose_all, diagnose_scene, diagnose_scene_in,
@@ -28,4 +29,6 @@ pub use loader::{
 };
 pub use patcher::{FieldHome, SceneDocument};
 pub use place::place_table_diagnostics;
+pub use prefab::read_prefab;
 pub use saver::{save_scene, save_scene_string, update_scene_file};
+pub use spawn::{instance_entities, spawn_prefab, Placement, Spawned};

@@ -407,6 +407,7 @@ struct Marks {
     new_bodies: WriteMark,
     bodies: WriteMark,
     colliders: WriteMark,
+    gone: WriteMark,
 }
 
 /// The entities written since `mark`, each once and in id order, with
@@ -422,6 +423,41 @@ fn written_since(world: &FlintWorld, mark: &mut WriteMark) -> Option<Vec<EntityI
     });
     *mark = world.write_mark();
     ids
+}
+
+impl PhysicsSync {
+    /// The entities despawned since the last look that physics holds a
+    /// body, collider or joint of, in id order (#2347): a script's
+    /// `despawn_entity` reaches no host, so the step finds them among the
+    /// world's writes (a despawn is one). When the log doesn't reach back,
+    /// every body and joint whose entity is gone; a host's own collider is
+    /// left to its host then, as its id may name no entity.
+    pub(crate) fn despawned(&mut self, world: &FlintWorld) -> Vec<EntityId> {
+        let gone = |id: &EntityId| !world.contains(*id);
+        match written_since(world, &mut self.marks.gone) {
+            Some(ids) => ids
+                .into_iter()
+                .filter(gone)
+                .filter(|id| {
+                    self.body_map.contains_key(id)
+                        || self.collider_map.contains_key(id)
+                        || self.joint_map.contains_key(id)
+                })
+                .collect(),
+            None => {
+                let mut ids: Vec<EntityId> = self
+                    .body_map
+                    .keys()
+                    .chain(self.joint_map.keys())
+                    .copied()
+                    .filter(gone)
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            }
+        }
+    }
 }
 
 /// A body's `rigidbody.mass` as physics set it on the body (#1762)
