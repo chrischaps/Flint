@@ -1819,3 +1819,149 @@ fn terrain_normal_slope_and_surface_are_one_answer_in_every_host() {
         "one ground for the capture and the playtest"
     );
 }
+
+// --- a camera that rides a loop (#2343) -------------------------------------
+
+/// The fixture scene and its script, copied into a project of their own;
+/// `without_up` drops the script's `set_camera_up` line, so the camera keeps
+/// world +Y up as every script did before there was one.
+fn loop_project(name: &str, without_up: bool) -> PathBuf {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scenes");
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("render_scripts_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::copy(
+        fixtures.join("camera_up_loop.scene.toml"),
+        dir.join("loop.scene.toml"),
+    )
+    .unwrap();
+    let script = std::fs::read_to_string(fixtures.join("scripts/loop_chase.rhai")).unwrap();
+    let script = if without_up {
+        let kept: Vec<&str> = script
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("set_camera_up("))
+            .collect();
+        assert!(kept.len() < script.lines().count(), "no set_camera_up line");
+        kept.join("\n")
+    } else {
+        script
+    };
+    std::fs::write(dir.join("scripts/loop_chase.rhai"), script).unwrap();
+    dir
+}
+
+/// The loop at `time` seconds, 96 x 72: `None` without a GPU.
+fn loop_at(dir: &Path, time: &str) -> Option<image::RgbaImage> {
+    let out = dir.join(format!("t{time}.png"));
+    let o = std::process::Command::new(FLINT)
+        .arg("render")
+        .arg(dir.join("loop.scene.toml"))
+        .arg("--schemas")
+        .arg(schemas())
+        .args([
+            "--no-grid",
+            "--scripts",
+            "--strict-scripts",
+            "--time",
+            time,
+            "--width",
+            "96",
+            "--height",
+            "72",
+        ])
+        .arg("-o")
+        .arg(&out)
+        .output()
+        .expect("run flint");
+    if no_gpu(&o) {
+        return None;
+    }
+    ok(&o);
+    Some(image::open(&out).unwrap().to_rgba8())
+}
+
+/// How green the top and the bottom half of the picture are: green less
+/// blue, a mean a pixel. The meadow is well above 0, the sky below it; the
+/// half that holds the meadow reads 45 to 57 over the other's.
+fn meadow_halves(image: &image::RgbaImage) -> (f64, f64) {
+    let half = image.height() / 2;
+    let (mut top, mut bottom) = ((0.0, 0u32), (0.0, 0u32));
+    for (_, y, p) in image.enumerate_pixels() {
+        let green = f64::from(p.0[1]) - f64::from(p.0[2]);
+        let side = if y < half { &mut top } else { &mut bottom };
+        side.0 += green;
+        side.1 += 1;
+    }
+    (top.0 / f64::from(top.1), bottom.0 / f64::from(bottom.1))
+}
+
+/// The mean row of the craft's coral hull, 0 at the top of the picture:
+/// red over green and blue, lit (213, 173, 156) or in shade (71, 36, 29);
+/// sky, meadow, wings and stones are none of them.
+fn craft_row(image: &image::RgbaImage) -> f64 {
+    let rows: Vec<f64> = image
+        .enumerate_pixels()
+        .filter(|(_, _, p)| i32::from(p.0[0]) - i32::from(p.0[1].max(p.0[2])) > 15)
+        .map(|(_, y, _)| f64::from(y))
+        .collect();
+    assert!(
+        !rows.is_empty(),
+        "no coral in the picture: the craft is out of view"
+    );
+    rows.iter().sum::<f64>() / rows.len() as f64
+}
+
+/// The issue's done-when: a script flies a body through a loop with the
+/// camera behind it, and at the top of the loop (2 s, upside down) the
+/// picture is upright relative to the body: the meadow overhead, the craft
+/// below the middle as it was at the start. Without `set_camera_up` the
+/// same script's camera keeps world up and the picture is the other way
+/// round, which is what a script that never names an up still draws.
+#[test]
+fn a_camera_with_the_crafts_up_stays_upright_through_a_loop() {
+    let with_up = loop_project("loop_with_up", false);
+    let Some(start) = loop_at(&with_up, "0.25") else {
+        return;
+    };
+    let (top, bottom) = meadow_halves(&start);
+    assert!(
+        bottom > top + 20.0,
+        "level flight: the meadow below, sky above; top {top:.1}, bottom {bottom:.1}"
+    );
+    let middle = f64::from(start.height()) / 2.0;
+    assert!(craft_row(&start) > middle, "the craft below the middle");
+
+    let top_of_loop = loop_at(&with_up, "2").unwrap();
+    let (top, bottom) = meadow_halves(&top_of_loop);
+    assert!(
+        top > bottom + 20.0,
+        "upside down with the camera's up the craft's: the meadow overhead; \
+         top {top:.1}, bottom {bottom:.1}"
+    );
+    assert!(
+        craft_row(&top_of_loop) > middle,
+        "the craft still the right way up on screen, below the middle"
+    );
+
+    let around = loop_at(&with_up, "4").unwrap();
+    let (top, bottom) = meadow_halves(&around);
+    assert!(
+        bottom > top + 20.0,
+        "a whole loop: level again; top {top:.1}, bottom {bottom:.1}"
+    );
+
+    let without = loop_project("loop_without_up", true);
+    let world_up = loop_at(&without, "2").unwrap();
+    let (top, bottom) = meadow_halves(&world_up);
+    assert!(
+        bottom > top + 20.0,
+        "world up at the top of the loop: the picture turned over; \
+         top {top:.1}, bottom {bottom:.1}"
+    );
+    assert!(
+        craft_row(&world_up) < middle,
+        "and the craft upside down above the middle"
+    );
+}

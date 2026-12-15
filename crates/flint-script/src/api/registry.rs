@@ -154,7 +154,9 @@ mod native {
              it returns, with no get_: this frame's input, the clocks and the screen \
              (mouse_x, touch_x, delta_time, screen_width) and a calculation \
              (distance, raycast, measure_text). A family one module owns keeps its prefix \
-             before the verb (persist_, ui_, spline_, conducted_). One name a function: no \
+             before the verb (persist_, ui_, spline_, conducted_), and so does a family of \
+             calculations on one shape of value (math's vec_ on #{x, y, z}, quat_ on \
+             #{x, y, z, w}: vec_add, quat_mul). One name a function: no \
              aliases and no _ex variants. A renamed function's old name works for one \
              release, listed as deprecated with its new name, and flint script check warns \
              at each call.",
