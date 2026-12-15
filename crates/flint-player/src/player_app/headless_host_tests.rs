@@ -328,6 +328,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         },
         C::ReloadScene,
         C::QuitGame,
+        C::SaveScreenshot {
+            name: s("skein"),
+            ui: true,
+        },
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },

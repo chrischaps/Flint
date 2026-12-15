@@ -372,6 +372,12 @@ impl InputConfig {
             ("weapon_1", "Digit1"),
             ("weapon_2", "Digit2"),
             ("reload", "KeyR"),
+            // Every game can keep a picture of itself (#2349): the player
+            // saves one with the HUD in on this action's press
+            (
+                crate::picture::SCREENSHOT_ACTION,
+                crate::picture::SCREENSHOT_KEY,
+            ),
         ] {
             actions.insert(
                 action.into(),

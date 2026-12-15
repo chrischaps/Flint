@@ -261,6 +261,15 @@ pub enum ScriptCommand {
     /// flushes its saves and exits with code 0; on the web the page lets go
     /// of full screen and the pointer and goes back to its doorway, if any.
     QuitGame,
+    /// `save_screenshot(name[, opts])` (#2349): the next frame presented,
+    /// as a PNG in the player's pictures folder. `name` passed
+    /// `flint_runtime::picture::picture_name` (no `.png`); `ui` false
+    /// leaves the HUD and UI documents out. The host answers with a
+    /// `screenshot_saved` or `screenshot_failed` event.
+    SaveScreenshot {
+        name: String,
+        ui: bool,
+    },
     PushState {
         name: String,
     },

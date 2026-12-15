@@ -300,6 +300,23 @@ impl PlayerApp {
             .subsystems
             .take_times(|took| perf.record_subsystems(super::perf::Phase::Render, took));
 
+        // A picture asked for without the HUD (#2349): the frame as the
+        // scene left it, copied before the HUD pass
+        #[cfg(not(target_arch = "wasm32"))]
+        if grab.is_some() {
+            flint_core::scope!("frame_grab");
+            self.frame_grabs.before_hud(
+                &context.device,
+                &mut encoder,
+                &output.texture,
+                context.surface_copyable,
+                super::frame_grab::GrabClock {
+                    game_time: self.core.clock.total_time,
+                    stepped: self.core.clock.frame_step.is_some(),
+                },
+            );
+        }
+
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
         // RenderContext::hud_view) so egui blends in display space.
@@ -419,6 +436,9 @@ impl PlayerApp {
             }
         }
         self.say_frame_captures();
+        // Pictures written since, as scripts' events (#2349)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hear_pictures();
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.
@@ -806,6 +826,9 @@ impl PlayerApp {
         // The game's frame (ADR 0117 decision 4): the stages, with this
         // window's part in them (`impl FrameHost for PlayerApp` below)
         super::game_core::step(self);
+
+        // The built-in `screenshot` action (#2349): this frame, HUD in
+        self.screenshot_key();
 
         // Script audio/cursor frame overrides, then per-frame input clear
         {

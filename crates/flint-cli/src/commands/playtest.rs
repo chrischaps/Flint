@@ -203,6 +203,12 @@ pub struct DrawnArgs {
     #[arg(long, value_name = "SECONDS")]
     pub screenshot_every: Option<f64>,
 
+    /// Where a script's save_screenshot and the screenshot key keep their
+    /// pictures (needs --render); default flint-playtest-pictures in the
+    /// temp folder
+    #[arg(long, value_name = "DIR")]
+    pub pictures_dir: Option<PathBuf>,
+
     /// Pixels a point (#2100), as flint-player's flag: scripts see
     /// --width / SCALE points across, and the HUD, egui and point-sized
     /// styles draw at this scale. Screenshots, `frame` checks and an input
@@ -397,6 +403,7 @@ pub fn run(args: PlaytestArgs) -> Result<()> {
     options.screenshot = args.drawn.screenshot.clone();
     options.screenshot_at = args.drawn.screenshot_at;
     options.screenshot_every = args.drawn.screenshot_every;
+    options.pictures_dir = args.drawn.pictures_dir.clone();
     options.save_from = args.save_from.clone();
     (options.stage, options.post_sets) = stage(&args.fed.set);
 
