@@ -413,6 +413,9 @@ impl Stage {
 
         // Scripts (#8), as the player starts them once its models are loaded.
         game.set_scene_look(cell_look.as_deref());
+        // The water and ambient they read back, as the renderer was bound
+        // (#2317)
+        game.set_scene_environment(scene_file.environment.as_ref());
         // Their HUD's painter first (#731), so measure_text and the UI
         // documents lay text out as it draws
         let hud = scripted.then(|| {

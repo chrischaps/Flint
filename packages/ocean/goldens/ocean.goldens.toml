@@ -63,3 +63,12 @@ args = ["--no-grid"]
 name = "ocean-contact-foam"
 scene = "packages/ocean/goldens/scenes/contact_foam.scene.toml"
 args = ["--no-grid"]
+
+# The water's surface seen from below (#2319): a `water_underside` under
+# the kernel's under-water floor, looked at from under the lintel. Snell's
+# window round the sun, its rim moved by the caustics' ripples at 0.75 s,
+# the mirror of the dark water past it, the shafts over both
+[[case]]
+name = "ocean-underside"
+scene = "packages/ocean/goldens/scenes/underside.scene.toml"
+args = ["--no-grid", "--time", "0.75", "--target", "0,7,0", "--pitch", "-55", "--distance", "6", "--yaw", "20"]

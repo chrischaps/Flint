@@ -32,6 +32,9 @@ mod draw_world;
 mod entity;
 #[cfg(test)]
 mod entity_tests;
+mod environment;
+#[cfg(test)]
+mod environment_tests;
 mod event;
 mod expression;
 #[cfg(test)]
@@ -98,6 +101,7 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     camera::register(api);
     camera_rig::register(api);
     post_process::register(api);
+    environment::register(api);
     quality::register(api);
     math::register(api);
     vector::register(api);

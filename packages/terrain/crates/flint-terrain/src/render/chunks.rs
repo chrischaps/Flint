@@ -272,6 +272,11 @@ pub(crate) struct TerrainRenderer {
     /// Each layer's own roughness, `None` the terrain's: what a run-time
     /// material change lays the terrain's under (`set_material`).
     pub(crate) layer_roughness: [Option<f32>; 4],
+    /// Its longest triangle's longest edge in plan, metres, at its coarsest
+    /// level (#2274): how far a pixel can lie from each of its triangle's
+    /// vertices, which the tracked vertex stage's test reaches past. Made
+    /// by `begin_chunks`.
+    pub(crate) edge: f32,
     /// Distance LOD (#1822): the metres within which a chunk draws whole,
     /// its half level out to twice that, its quarter past; 0 is off.
     /// `upload_chunks` reads it.
@@ -326,6 +331,12 @@ impl TerrainRenderer {
             })
     }
 
+    /// Whether its chunk `n` draws through the tracked stages: a page lies
+    /// near enough to show on it (#2274).
+    pub(crate) fn tracked(&self, n: usize) -> bool {
+        self.tracks.as_ref().is_some_and(|t| t.near(n))
+    }
+
     /// Whether it draws tracks: ground with chunks, a tile or a stand-in
     /// (#2272), not a far ring. The ring stands round the ground, where
     /// nothing with a collider presses a track, and its footprint is the
@@ -342,6 +353,23 @@ impl TerrainRenderer {
         self.tracks = None;
         self.tracks_seen = false;
     }
+}
+
+/// A chunk's longest triangle edge in plan (x and z), metres.
+fn longest_edge(chunk: &flint_geometry::terrain_chunk::TerrainChunk) -> f32 {
+    let p = &chunk.positions;
+    let plan = |a: u32, b: u32| {
+        let (a, b) = (p[a as usize], p[b as usize]);
+        ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    chunk
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|t| t.iter().all(|&i| (i as usize) < p.len()))
+        .map(|t| plan(t[0], t[1]).max(plan(t[1], t[2])).max(plan(t[2], t[0])))
+        .fold(0.0, f32::max)
 }
 
 /// One triangle list the terrain's chunks are drawn with, and its edges.
@@ -829,6 +857,14 @@ impl TerrainRenderer {
         };
         let grid = (extent(|p| p.0), extent(|p| p.1));
         self.grid = [grid.0 as f32, grid.1 as f32];
+        // Every chunk is one grid: the first's triangles, times the coarsest
+        // step a level takes
+        let step = if lod {
+            crate::chunk::LOD_STEPS[crate::chunk::LOD_STEPS.len() - 1]
+        } else {
+            1
+        };
+        self.edge = chunks.first().map_or(0.0, longest_edge) * step as f32;
         grid
     }
 

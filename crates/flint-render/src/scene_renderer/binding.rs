@@ -203,13 +203,8 @@ impl SceneRenderer {
     fn set_environment(&mut self, env: &flint_scene::EnvironmentDef) {
         self.set_scene_shadows(env.casts_shadows());
         self.set_default_lights(env.uses_default_lights());
-        if env.ambient_sky.is_some() || env.ambient_ground.is_some() {
-            self.set_ambient(
-                env.ambient_sky
-                    .unwrap_or(crate::LightUniforms::DEFAULT_AMBIENT_SKY),
-                env.ambient_ground
-                    .unwrap_or(crate::LightUniforms::DEFAULT_AMBIENT_GROUND),
-            );
+        if let Some((sky, ground)) = env.ambient() {
+            self.set_ambient(sky, ground);
         }
         if let Some(wrap) = env.diffuse_wrap {
             self.set_diffuse_wrap(wrap);
@@ -220,16 +215,9 @@ impl SceneRenderer {
         if let Some(strength) = env.sheen_strength {
             self.set_sheen(env.sheen_color.unwrap_or([1.0; 3]), strength);
         }
-        if env.water_absorption.is_some() || env.water_surface.is_some() {
-            let none = crate::Water::default();
-            self.set_water(crate::Water {
-                absorption: env.water_absorption.unwrap_or(none.absorption),
-                surface: env.water_surface,
-                caustics: env.caustics.unwrap_or(none.caustics),
-                caustics_scale: env.caustics_scale.unwrap_or(none.caustics_scale),
-                caustics_speed: env.caustics_speed.unwrap_or(none.caustics_speed),
-                caustics_depth: env.caustics_depth.unwrap_or(none.caustics_depth),
-            });
+        let water = env.water();
+        if !water.is_none() {
+            self.set_water(water);
         }
     }
 }

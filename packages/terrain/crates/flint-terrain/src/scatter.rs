@@ -667,15 +667,33 @@ pub(crate) fn place_range(
     let tiles = tile.range.tiles;
     let heights = Heightmap::from_raw(maps.png_heights(), maps.resolution, maps.resolution);
     let limit = SCATTER_LIMIT.saturating_mul((tiles * tiles) as usize);
+    let config = range_config(made, tile);
+    let rocks = made.rocks.as_deref();
+    // Each tree on the range's heights as the whole range draws them, its
+    // rock carved in (#2304), read at the samples under it alone: the
+    // whole range's carved would cost a 4097² range 16.7 M carves a bake
+    let surface = match rocks {
+        Some(rocks) => Surface::Carved {
+            heights: &heights,
+            grid: crate::rock::Grid {
+                samples: maps.resolution,
+                width: config.width,
+                depth: config.depth,
+                scale: config.height_scale,
+            },
+            rocks,
+        },
+        None => Surface::Drawn(&heights),
+    };
     place_up_to(
         spec,
         &Tested::bake(maps),
-        &heights,
-        &range_config(made, tile),
+        surface,
+        &config,
         recipe.seed,
         limit,
         None,
-        made.rocks.as_deref(),
+        rocks,
     )
 }
 
@@ -747,7 +765,7 @@ pub fn place(
     place_up_to(
         spec,
         tested,
-        heightmap,
+        Surface::Drawn(heightmap),
         config,
         seed,
         SCATTER_LIMIT,
@@ -771,7 +789,7 @@ pub fn place_beside_rock(
     place_up_to(
         spec,
         tested,
-        heightmap,
+        Surface::Drawn(heightmap),
         config,
         seed,
         SCATTER_LIMIT,
@@ -803,7 +821,7 @@ pub fn far_placed(
     place_up_to(
         spec,
         &Tested::bake(maps),
-        &unused,
+        Surface::Drawn(&unused),
         config,
         seed,
         SCATTER_LIMIT,
@@ -820,7 +838,7 @@ pub fn far_placed(
 fn place_up_to(
     spec: &TerrainSpec,
     tested: &Tested<'_>,
-    heightmap: &Heightmap,
+    surface: Surface<'_>,
     config: &TerrainConfig,
     seed: u64,
     limit: usize,
@@ -845,7 +863,7 @@ fn place_up_to(
             index,
             rule,
             tested,
-            heightmap,
+            &surface,
             config,
             seed,
             cap,
@@ -877,7 +895,7 @@ fn place_rule(
     index: usize,
     rule: &ScatterRule,
     tested: &Tested<'_>,
-    heightmap: &Heightmap,
+    surface: &Surface<'_>,
     config: &TerrainConfig,
     seed: u64,
     cap: usize,
@@ -1029,7 +1047,7 @@ fn place_rule(
                 .unwrap_or(choices.last().expect("not empty"))
                 .0;
             let ground = match far {
-                None => heightmap.sample(u, v) * config.height_scale,
+                None => surface.sample(u, v) * config.height_scale,
                 Some(_) => h * config.height_scale,
             };
             out.push(Placement {
@@ -1047,6 +1065,43 @@ fn place_rule(
         }
     }
     Some(kept)
+}
+
+/// The surface a placement stands on: the heights the terrain is drawn
+/// with, which its rules' tests ([`Tested`]) needn't read.
+#[derive(Clone, Copy)]
+enum Surface<'a> {
+    /// A heightmap as drawn: a terrain's own (its rock carved in, #1988).
+    Drawn(&'a Heightmap),
+    /// A range's heights before its rock, carved where a placement reads
+    /// them (#2304): each of the four samples under it set in as the whole
+    /// range's carve sets it ([`crate::rock::Grid::carve`]), so a tile's
+    /// tree stands where the whole range's does, to the bit, with no
+    /// sample but those carved.
+    Carved {
+        heights: &'a Heightmap,
+        grid: crate::rock::Grid,
+        rocks: &'a crate::rock::Rocks,
+    },
+}
+
+impl Surface<'_> {
+    /// The normalized height at (u, v), bilinear between samples.
+    fn sample(&self, u: f32, v: f32) -> f32 {
+        match self {
+            Surface::Drawn(heightmap) => heightmap.sample(u, v),
+            Surface::Carved {
+                heights,
+                grid,
+                rocks,
+            } => {
+                let n = heights.width as usize;
+                heights.sample_with(u, v, |c, r, h| {
+                    grid.carve(rocks, r as usize * n + c as usize, h)
+                })
+            }
+        }
+    }
 }
 
 /// Layer `layer`'s share (0 to 1) of the splat texel nearest (u, v).

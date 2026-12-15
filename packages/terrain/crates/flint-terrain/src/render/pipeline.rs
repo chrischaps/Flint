@@ -218,6 +218,8 @@ const LINE_ROOM: wgpu::DepthBiasState = wgpu::DepthBiasState {
 /// How one terrain pipeline differs from the lit one.
 struct Variant {
     label: &'static str,
+    /// The vertex stage: `vs_main`, or the tracked twins' `vs_tracked`.
+    vertex: &'static str,
     entry: &'static str,
     topology: wgpu::PrimitiveTopology,
     depth_write: bool,
@@ -230,6 +232,7 @@ impl Variant {
     /// The lit chunk: back faces culled, depth written, no bias.
     const LIT: Self = Self {
         label: "Terrain Render Pipeline",
+        vertex: "vs_main",
         entry: "fs_main",
         topology: wgpu::PrimitiveTopology::TriangleList,
         depth_write: true,
@@ -253,6 +256,7 @@ impl Variant {
     /// The lit chunk with tracks over it (#1987).
     const TRACKED: Self = Self {
         label: "Terrain Tracked Pipeline",
+        vertex: "vs_tracked",
         entry: "fs_tracked",
         ..Self::LIT
     };
@@ -260,6 +264,7 @@ impl Variant {
     /// A layered terrain's lit chunk with tracks over it (#1987).
     const LAYERED_TRACKED: Self = Self {
         label: "Terrain Layered Tracked Pipeline",
+        vertex: "vs_tracked",
         entry: "fs_layered_tracked",
         ..Self::LIT
     };
@@ -413,12 +418,12 @@ impl TerrainPipeline {
             shaded: make(Variant {
                 label: "Terrain Tracked Debug Pipeline",
                 entry: "fs_debug_tracked",
-                ..Variant::LIT
+                ..Variant::TRACKED
             }),
             shaded_layered: make(Variant {
                 label: "Terrain Layered Tracked Debug Pipeline",
                 entry: "fs_debug_layered_tracked",
-                ..Variant::LIT
+                ..Variant::TRACKED
             }),
             lit_under_lines: make(Variant {
                 label: "Terrain Tracked Under Lines Pipeline",
@@ -544,7 +549,7 @@ fn build(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
+            entry_point: Some(variant.vertex),
             buffers: &[Some(Vertex::desc())],
             compilation_options: Default::default(),
         },
