@@ -60,6 +60,7 @@ mod test;
 mod time;
 mod touch;
 mod ui;
+mod vector;
 mod view;
 
 pub use builder::{Call, CallError, CallResult, Func, Module, ScriptApi};
@@ -96,6 +97,7 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     post_process::register(api);
     quality::register(api);
     math::register(api);
+    vector::register(api);
     random.declare(api);
     event::register(api);
     log::register(api);

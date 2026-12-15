@@ -412,6 +412,11 @@ pub struct CameraOverrides {
     /// Roll about the view axis, radians. `None` means "no roll this frame" —
     /// the host resets the camera up vector to world up.
     pub roll: Option<f32>,
+    /// The way the top of the frame points, a world direction
+    /// (`set_camera_up`): a camera that may look straight up or fly upside
+    /// down. It replaces world up as what `roll` is measured from. `None`
+    /// is world up.
+    pub up: Option<[f32; 3]>,
 }
 
 impl CameraOverrides {
@@ -423,6 +428,7 @@ impl CameraOverrides {
         self.orthographic = later.orthographic.or(self.orthographic);
         self.ortho_height = later.ortho_height.or(self.ortho_height);
         self.roll = later.roll.or(self.roll);
+        self.up = later.up.or(self.up);
     }
 }
 

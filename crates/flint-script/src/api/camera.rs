@@ -86,6 +86,22 @@ pub(crate) fn register(api: &mut ScriptApi) {
         call.ctx().requests.camera.roll = Some(radians as f32);
     });
 
+    m.func(
+        "set_camera_up",
+        "Say which world direction is the top of the frame this frame, in place of +Y: a \
+         cockpit's or a chase camera's own up, so the view can look straight up or down and \
+         fly inverted. A roll is then measured from it. A direction of no length is ignored.",
+    )
+    .arg("x", Num)
+    .arg("y", Num)
+    .arg("z", Num)
+    .run(|call, (x, y, z)| {
+        let up = [x as f32, y as f32, z as f32];
+        if up.iter().map(|c| c * c).sum::<f32>() > 1e-12 {
+            call.ctx().requests.camera.up = Some(up);
+        }
+    });
+
     // ── Who the game is played as (#1667) ──
     m.func(
         "set_player",
