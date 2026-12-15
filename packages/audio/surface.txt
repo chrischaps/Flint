@@ -1,7 +1,7 @@
-# The public surface of `audio` at its release 0.1.1 (ADR 0145 section 3, #2118).
+# The public surface of `audio` at its release 0.2.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record audio`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.1.1
+version	0.2.0
 component	audio_source	{"open":false}
 component	audio_trigger	{"open":false}
 component_field	audio_source.autoplay	{"default":true,"required":false,"type":"bool"}
@@ -26,10 +26,10 @@ component_field	audio_trigger.max_distance	{"default":25,"required":false,"type"
 component_field	audio_trigger.max_same	{"required":false,"type":"i32"}
 component_field	audio_trigger.min_distance	{"default":1,"required":false,"type":"f32"}
 component_field	audio_trigger.min_gap	{"default":0,"required":false,"type":"f32"}
-component_field	audio_trigger.on_collision	{"required":false,"type":"string"}
-component_field	audio_trigger.on_enter	{"required":false,"type":"string"}
-component_field	audio_trigger.on_exit	{"required":false,"type":"string"}
-component_field	audio_trigger.on_interact	{"required":false,"type":"string"}
+component_field	audio_trigger.on_collision	{"kinds":["audio"],"required":false,"type":"asset"}
+component_field	audio_trigger.on_enter	{"kinds":["audio"],"required":false,"type":"asset"}
+component_field	audio_trigger.on_exit	{"kinds":["audio"],"required":false,"type":"asset"}
+component_field	audio_trigger.on_interact	{"kinds":["audio"],"required":false,"type":"asset"}
 component_field	audio_trigger.pitch	{"default":1,"required":false,"type":"f32"}
 component_field	audio_trigger.pitch_spread	{"default":0,"required":false,"type":"f32"}
 component_field	audio_trigger.rolloff	{"default":2,"required":false,"type":"f32"}

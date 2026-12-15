@@ -164,8 +164,9 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
 /// `screen_ui` modules, #1665), the audio package's and the music
 /// package's `music` module (#1619), the grass package's (#1864: a game
 /// may grow grass from an extension's update, after the scene's
-/// subsystems are built; it lends the camera only on a frame with grass).
-/// A test of a scene's own leaves them out.
+/// subsystems are built; it lends the camera only on a frame with grass),
+/// the trail package's (#2345: a script may give an entity a `trail` at
+/// any time). A test of a scene's own leaves them out.
 #[cfg(test)]
 pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
     &[
@@ -179,6 +180,7 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "physics",
         "sprite",
         "terrain",
+        "trail",
     ],
     &[
         "animation",
@@ -195,6 +197,7 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "sprite",
         "screen_ui",
         "terrain",
+        "trail",
     ],
 );
 

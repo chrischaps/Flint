@@ -13,7 +13,7 @@
 
 [package]
 name = "audio"
-version = "0.1.1"
+version = "0.2.0"
 tier = "standard"
 summary = "Sound: the mixer and its buses, audio sources and triggers, script sounds, the web's AudioWorklet"
 engine = ">=0.1, <0.3"
