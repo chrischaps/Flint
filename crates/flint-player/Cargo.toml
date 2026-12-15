@@ -265,6 +265,8 @@ web-sys = { version = "0.3", features = [
     "HtmlCanvasElement", "HtmlElement", "Location",
     "MediaQueryList", "Navigator", "Performance", "ReadableStream", "ReadableStreamDefaultReader",
     "Request", "Response", "Storage", "Url", "UrlSearchParams", "Window",
+    # A picture's PNG, encoded by the browser (#2351, player_app/web_pictures.rs)
+    "ImageBitmap", "ImageBitmapRenderingContext", "ImageEncodeOptions", "OffscreenCanvas",
 ] }
 console_error_panic_hook = "0.1"
 tracing-wasm = "0.2"

@@ -18,10 +18,9 @@
 //! 5. Neither (Android): `pictures/` under the saves' root, the app's own
 //!    files folder.
 //!
-//! The web build writes no file; the picture would be a download, not yet
-//! built (#2351), and the script hears `screenshot_failed` saying so.
-//! Android's goes to the app's own folder until the media store takes it
-//! (#2352).
+//! The web build writes no file: the picture is a download of the same
+//! name, `skein.png` (#2351, `web_pictures.rs`). Android's goes to the
+//! app's own folder until the media store takes it (#2352).
 //!
 //! # How
 //!
@@ -63,8 +62,8 @@ pub enum Named {
     Key,
 }
 
-/// One picture asked for, waiting for a frame. The web asks for none yet
-/// (its download is #2351).
+/// One picture asked for, waiting for a frame. The web's is
+/// `web_pictures::WebAsk`: a download has no folder.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PictureAsk {
@@ -195,7 +194,7 @@ impl PlayerApp {
 
     /// Keep the next frame presented as a picture (#2349): a script's
     /// `save_screenshot` or the `screenshot` action. With no frame to keep
-    /// (a run that draws none, the web), scripts hear why at once.
+    /// (a run that draws none), scripts hear why at once.
     pub(super) fn ask_picture(&mut self, named: Named, ui: bool) {
         let (stem, name) = match named {
             Named::Script(name) => (name.clone(), name),
@@ -210,13 +209,8 @@ impl PlayerApp {
             }
         };
         #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (stem, ui);
-            self.picture_failed(
-                name,
-                "the web build doesn't save pictures yet: it would be a download (#2351)".into(),
-            );
-        }
+        self.web_pictures
+            .ask(super::web_pictures::WebAsk { stem, name, ui });
         #[cfg(not(target_arch = "wasm32"))]
         {
             if self.render_context.is_none() && self.offscreen.is_none() {
@@ -236,6 +230,7 @@ impl PlayerApp {
         }
     }
 
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn picture_failed(&mut self, name: String, why: String) {
         let done = PictureDone {
             name,
@@ -244,7 +239,7 @@ impl PlayerApp {
         self.hear_picture(done);
     }
 
-    fn hear_picture(&mut self, done: PictureDone) {
+    pub(super) fn hear_picture(&mut self, done: PictureDone) {
         match &done.result {
             Ok(saved) => tracing::info!(
                 target: "player",

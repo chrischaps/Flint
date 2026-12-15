@@ -280,8 +280,15 @@ impl RenderContext {
         // backends (notably GL/Android) only permit RENDER_ATTACHMENT.
         // An HDR swapchain is no 8-bit image, which is what screenshots and
         // captures read: they're off while the window presents HDR.
-        let surface_copyable =
-            surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC) && output.hdr.is_none();
+        //
+        // A WebGPU canvas takes any usage its format allows (the spec's
+        // GPUCanvasConfiguration.usage), and both of its 8-bit formats allow
+        // COPY_SRC; wgpu 30's web backend lists only RENDER_ATTACHMENT
+        // ("statically, for now") but hands the configured usage to the
+        // canvas as it is. The web's pictures copy the canvas (#2351).
+        let copy_src_allowed = cfg!(target_arch = "wasm32")
+            || surface_caps.usages.contains(wgpu::TextureUsages::COPY_SRC);
+        let surface_copyable = copy_src_allowed && output.hdr.is_none();
         let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         if surface_copyable {
             usage |= wgpu::TextureUsages::COPY_SRC;
