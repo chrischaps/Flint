@@ -6,9 +6,12 @@
 //!
 //! - an entity's component and archetype, in a scene, a chunk or a prefab;
 //! - a field it writes that a package other than the component's gives
-//!   its meaning (`[provides] fields`: `music_session.chart` is rhythm's,
-//!   #1581), a family of keys named once by its entry (a terrain's
-//!   `grass.*` is grass's `terrain.grass.*`, #1896);
+//!   its meaning (`[provides] fields`: a fetched rhythm's
+//!   `music_session.chart`, #1581), a family of keys named once by its
+//!   entry (a terrain's `grass.*` is grass's `terrain.grass.*`, #1896); and
+//!   one no manifest here claims whose schema marks it a package's the
+//!   engine doesn't carry (`package = "rhythm"`, #2223), which is named with
+//!   where it lives (the kernel's `[outside]`) and written as its source line;
 //! - a scene's top-level table (`[living]`, `[wooze]`);
 //! - a script's call of a function in a package's script module (the
 //!   script checker's walk, so a comment or a string is no call);
@@ -41,7 +44,7 @@
 use super::{project_packages, Packages};
 use crate::output::{self, Answer};
 use anyhow::{Context, Result};
-use flint_core::package::{spec_ending, Kind, Package, PackageList, Tier, Wanted};
+use flint_core::package::{spec_ending, Kind, Outside, Package, PackageList, Tier, Wanted};
 use flint_core::project::{shown, Project};
 use flint_script::check::NameKind;
 use serde_json::{json, Value};
@@ -56,7 +59,8 @@ pub struct UsedArgs {
 
     /// Write what is found to `[packages]` in the project's flint.toml:
     /// each package found as `name = "*"` (a version already written is
-    /// kept), every other line kept as it is
+    /// kept), one the engine doesn't carry as the line that brings it from
+    /// its repository, every other line kept as it is
     #[arg(long)]
     pub write: bool,
 }
@@ -141,6 +145,7 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
         })
         .collect();
 
+    let mut outside = OutsideFields::new(packages);
     for file in files {
         let is_scene = file.ends_with(".scene.toml") || file.ends_with(".chunk.toml");
         let is_look = file.ends_with(LOOK_ENDING);
@@ -220,7 +225,23 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
                                     .packages
                                     .iter()
                                     .find_map(|p| p.provides.entry_for(Kind::Field, &item));
+                                let owned =
+                                    entry.is_some() || packages.owner(Kind::Field, &item).is_some();
                                 add(Kind::Field, entry.unwrap_or(&item), file, &mut found);
+                                // One no manifest here claims, whose schema
+                                // marks it a package's the engine doesn't
+                                // carry (#2223): `music_session.chart` is
+                                // rhythm's, which the kernel's `[outside]`
+                                // says where to find
+                                if !owned {
+                                    if let Some(name) = outside.package_of(key, field) {
+                                        found.entry(name).or_default().uses.insert(Use {
+                                            file: file.to_string(),
+                                            kind: Kind::Field.noun(),
+                                            item,
+                                        });
+                                    }
+                                }
                             }
                             // A style the kernel's style mask names by its
                             // name (`style_mask { style = "pencil" }`, #1980):
@@ -362,6 +383,67 @@ pub(crate) fn scan(root: &Path, files: &[String], packages: &Packages) -> BTreeM
     found
 }
 
+/// The fields whose schema names a package the engine doesn't carry
+/// (`package = "rhythm"` on music's `music_session.chart`, #2223), read as
+/// `flint check`'s `flint_scene::outside_fields` reads them: a package the
+/// kernel's `[outside]` names and these manifests don't hold. Each package's
+/// `schemas/` is loaded the first time one of its components is asked
+/// about, and only when the kernel names an outside package at all.
+struct OutsideFields<'a> {
+    packages: &'a Packages,
+    /// The outside packages not here (fetched, or the game's own, they are
+    /// read from their own manifests).
+    names: BTreeSet<&'a str>,
+    /// Each package's schemas, by package name.
+    loaded: BTreeMap<String, flint_schema::SchemaRegistry>,
+}
+
+impl<'a> OutsideFields<'a> {
+    fn new(packages: &'a Packages) -> Self {
+        let names = packages
+            .packages
+            .iter()
+            .filter(|p| p.tier == Tier::Kernel)
+            .flat_map(|k| k.outside.keys())
+            .map(String::as_str)
+            .filter(|name| packages.outside(name).is_some())
+            .collect();
+        Self {
+            packages,
+            names,
+            loaded: BTreeMap::new(),
+        }
+    }
+
+    /// The outside package whose meaning `component.field` has, when the
+    /// schema of the package owning `component` marks the field so.
+    fn package_of(&mut self, component: &str, field: &str) -> Option<String> {
+        if self.names.is_empty() {
+            return None;
+        }
+        let owner = self
+            .packages
+            .owner(Kind::Component, component)
+            .filter(|p| p.tier != Tier::Kernel)?;
+        let schemas = self.loaded.entry(owner.name.clone()).or_insert_with(|| {
+            let mut registry = flint_schema::SchemaRegistry::new();
+            let dir = owner.dir().join("schemas");
+            if flint_core::vfs::is_dir(&dir) {
+                // A folder that won't load names nothing: `flint check`
+                // is where its mistake is said
+                let _ = registry.load_directory(&dir);
+            }
+            registry
+        });
+        let package = schemas
+            .get_component(component)?
+            .get_field(field)?
+            .package
+            .as_deref()?;
+        self.names.contains(package).then(|| package.to_string())
+    }
+}
+
 /// The parts of [`flint_core::package::MODEL_PARTS`] the glTF model at
 /// `path` has, read from its JSON (a `.glb`'s first chunk, or the whole
 /// `.gltf`): `skin` when it has skins. Nothing for any other file, or one
@@ -497,23 +579,57 @@ fn from_root(root: &Path, path: &Path) -> String {
     shown(path.strip_prefix(root).unwrap_or(path))
 }
 
-/// The `[packages]` lines for what was found, in package order.
+/// The found packages the engine doesn't carry, by name, each with where it
+/// lives (the kernel's `[outside]`, #2223): after the carried ones wherever
+/// they are listed.
+fn outside_found<'a>(
+    packages: &'a Packages,
+    found: &'a BTreeMap<String, Found>,
+) -> impl Iterator<Item = (&'a str, &'a Outside)> + 'a {
+    found
+        .keys()
+        .filter_map(|name| Some((name.as_str(), packages.outside(name)?)))
+}
+
+/// The `[packages]` lines for what was found, in package order: `"*"` for
+/// a package the engine carries, and the source line for one it doesn't
+/// (`rhythm = { version = "^0.1", git = "..." }`, #2223), since `"*"`
+/// there is a `bad-manifest`.
 fn lines(packages: &Packages, found: &BTreeMap<String, Found>) -> Vec<String> {
     packages
         .packages
         .iter()
         .filter(|p| found.contains_key(&p.name))
         .map(|p| format!("{} = \"*\"", p.name))
+        .chain(outside_found(packages, found).map(|(name, at)| at.line(name)))
         .collect()
 }
 
+/// What `--write` did.
+struct Written {
+    file: PathBuf,
+    /// The outside packages whose bare line (`rhythm = "*"`) was replaced
+    /// by the source line.
+    replaced: Vec<String>,
+}
+
+/// The source line's value, `{ version = "^0.1", git = "..." }`, as
+/// [`Outside::line`] spells it.
+fn source_value(at: &Outside) -> toml_edit::Item {
+    let mut table = toml_edit::InlineTable::new();
+    table.insert("version", at.version.as_str().into());
+    table.insert("git", at.git.as_str().into());
+    toml_edit::value(table)
+}
+
 /// Write the found packages into `[packages]` of the project's flint.toml,
-/// keeping every line already there. Returns the file.
+/// keeping every line already there but an outside package's bare one,
+/// which is never right (`InUse::resolve` refuses it naming the source line).
 fn write(
     project: &Project,
     found: &BTreeMap<String, Found>,
     packages: &Packages,
-) -> Result<PathBuf> {
+) -> Result<Written> {
     let file = project.manifest_path();
     let text = if file.is_file() {
         std::fs::read_to_string(&file).with_context(|| format!("reading {}", shown(&file)))?
@@ -534,26 +650,51 @@ fn write(
             table.insert(&p.name, toml_edit::value("*"));
         }
     }
+    let mut replaced = Vec::new();
+    for (name, at) in outside_found(packages, found) {
+        match table.get_mut(name) {
+            None => {
+                table.insert(name, source_value(at));
+            }
+            // `rhythm = "*"` (any version alone): the key, and its comment,
+            // kept
+            Some(item) if item.is_str() => {
+                let decor = item.as_value().map(|v| v.decor().clone());
+                let mut line = source_value(at);
+                if let (Some(decor), Some(value)) = (decor, line.as_value_mut()) {
+                    *value.decor_mut() = decor;
+                }
+                *item = line;
+                replaced.push(name.to_string());
+            }
+            // A source line of its own, or `false`: the game's
+            Some(_) => {}
+        }
+    }
     std::fs::write(&file, doc.to_string()).with_context(|| format!("writing {}", shown(&file)))?;
-    Ok(file)
+    Ok(Written { file, replaced })
 }
 
 fn answer(
     project: &Project,
     packages: &Packages,
     found: &BTreeMap<String, Found>,
-    written: Option<&PathBuf>,
+    written: Option<&Written>,
 ) -> Answer {
     let listed = project.packages.as_ref();
     let mut text = String::new();
     let mut json_packages = Vec::new();
     let width = found.keys().map(String::len).max().unwrap_or(0);
-    for p in packages
+    // The carried packages in package order, then the outside ones (#2223),
+    // whose tier no manifest here says
+    let shown_packages = packages
         .packages
         .iter()
         .filter(|p| found.contains_key(&p.name))
-    {
-        let f = &found[&p.name];
+        .map(|p| (p.name.as_str(), Some(p.tier), None))
+        .chain(outside_found(packages, found).map(|(name, at)| (name, None, Some(at))));
+    for (name, tier, outside) in shown_packages {
+        let f = &found[name];
         // One row a kind: its items, then the files they are in
         let mut by_kind: BTreeMap<&str, (BTreeSet<&str>, BTreeSet<&str>)> = BTreeMap::new();
         for u in &f.uses {
@@ -580,25 +721,29 @@ fn answer(
             };
             rows.push(format!("{kinds} {} in {first}{more}", items.join(", ")));
         }
-        let off = listed.is_some_and(|l| l.is_off(&p.name));
+        let off = listed.is_some_and(|l| l.is_off(name));
         if off {
             rows.push("flint.toml sets it to false".into());
+        }
+        if let Some(at) = outside {
+            rows.push(format!("not in this engine: it lives at {}", at.git));
         }
         let indent = " ".repeat(width + 12);
         text.push_str(&format!(
             "{:width$}  {:<8}  {}\n",
-            p.name,
-            p.tier.as_str(),
+            name,
+            tier.map_or("outside", |t| t.as_str()),
             rows.join(&format!("\n{indent}"))
         ));
         json_packages.push(json!({
-            "name": p.name,
-            "tier": p.tier.as_str(),
+            "name": name,
+            "tier": tier.map(|t| t.as_str()),
             "uses": f.uses.iter().map(|u| json!({
                 "file": u.file, "kind": u.kind, "item": u.item,
             })).collect::<Vec<_>>(),
             "required_by": f.required_by,
             "set_to_false": off,
+            "outside": outside.map(|at| json!({ "git": at.git, "version": at.version })),
         }));
     }
     let lines = lines(packages, found);
@@ -630,8 +775,14 @@ fn answer(
     const YOURS: &str = "(a `= false` line is yours to add: `--write` never writes one, since \
                          it changes what `flint build` gives the game)\n";
     match written {
-        Some(file) => {
+        Some(Written { file, replaced }) => {
             text.push_str(&format!("wrote [packages] in {}\n", here(file)));
+            for name in replaced {
+                text.push_str(&format!(
+                    "replaced `{name}`'s line with the one that brings it from its repository: \
+                     this engine doesn't carry it\n"
+                ));
+            }
             if !leave_out.is_empty() {
                 text.push_str("\nnot written, under [packages]:\n");
                 for name in &leave_out {
@@ -656,7 +807,9 @@ fn answer(
             match (lines.is_empty(), leave_out.is_empty()) {
                 (_, true) => text.push_str("(`--write` adds these to flint.toml)\n"),
                 (false, false) => {
-                    text.push_str("(`--write` adds the `\"*\"` lines to flint.toml)\n");
+                    text.push_str(
+                        "(`--write` adds the lines above the `= false` ones to flint.toml)\n",
+                    );
                     text.push_str(YOURS);
                 }
                 (true, false) => text.push_str(YOURS),
@@ -672,7 +825,8 @@ fn answer(
             "line": format!("{name} = false"),
         })).collect::<Vec<_>>(),
         "unused": unused,
-        "written": written.map(|f| here(f)),
+        "written": written.map(|w| here(&w.file)),
+        "replaced": written.map(|w| w.replaced.clone()).unwrap_or_default(),
     });
     Answer::new(text, json)
 }
@@ -821,6 +975,50 @@ mod tests {
         for p in ["ascii", "pencil", "watercolor"] {
             assert!(!left_out.iter().any(|l| l == p), "{left_out:?}");
         }
+    }
+
+    /// #2223: a field music's schema marks `package = "rhythm"` is a use of
+    /// rhythm, which the engine doesn't carry, and its line is the kernel's
+    /// source line; a field of music's own names music alone.
+    #[test]
+    fn a_field_an_outside_package_reads_names_it_with_its_source_line() {
+        let packages = engine_packages();
+        let at = packages
+            .outside("rhythm")
+            .expect("the kernel says where rhythm lives");
+        let root = std::env::temp_dir().join(format!("flint-used-2223-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("charted.scene.toml"),
+            "[entities.band.music_session]\nmanifest = \"m.suite.toml\"\n\
+             chart = \"m.chart.toml\"\nbars = 4\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("plain.scene.toml"),
+            "[entities.band.music_session]\nmanifest = \"m.suite.toml\"\n",
+        )
+        .unwrap();
+        let charted = scan(&root, &["charted.scene.toml".to_string()], &packages);
+        let plain = scan(&root, &["plain.scene.toml".to_string()], &packages);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            charted["rhythm"]
+                .uses
+                .iter()
+                .map(|u| (u.kind, u.item.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("field", "music_session.bars"),
+                ("field", "music_session.chart")
+            ]
+        );
+        assert_eq!(
+            lines(&packages, &charted).last().unwrap(),
+            &at.line("rhythm")
+        );
+        assert!(!plain.contains_key("rhythm"), "{plain:?}");
+        assert!(plain.contains_key("music"), "{plain:?}");
     }
 
     /// #1536: a scene that names no procgen spec gives `procgen = false`

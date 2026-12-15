@@ -219,7 +219,7 @@ pub(super) struct Ground<'a> {
 
 impl Ground<'_> {
     /// The ground's height at world (x, z), metres; `None` off the map.
-    fn at(&self, x: f32, z: f32) -> Option<f32> {
+    pub(super) fn at(&self, x: f32, z: f32) -> Option<f32> {
         let res = self.resolution as usize;
         if res < 2 || self.heights.len() < res * res {
             return None;
@@ -239,12 +239,12 @@ impl Ground<'_> {
     }
 
     /// The highest the ground reaches, metres.
-    fn top(&self) -> f32 {
+    pub(super) fn top(&self) -> f32 {
         self.heights.iter().copied().fold(0.0, f32::max) * self.height_scale
     }
 
     /// The ground's cell, metres.
-    fn cell(&self) -> f32 {
+    pub(super) fn cell(&self) -> f32 {
         let cells = self.resolution.saturating_sub(1).max(1) as f32;
         (self.width / cells)
             .min(self.depth / cells)
@@ -255,7 +255,7 @@ impl Ground<'_> {
     /// walked a cell and a half at a time from the point (at most
     /// [`MOST_STEPS`]), until it rises over the ground's top or leaves the
     /// map, and never under the ground.
-    fn sees(&self, eye: [f32; 3], point: [f32; 3], top: f32) -> bool {
+    pub(super) fn sees(&self, eye: [f32; 3], point: [f32; 3], top: f32) -> bool {
         let d = [eye[0] - point[0], eye[1] - point[1], eye[2] - point[2]];
         let across = (d[0] * d[0] + d[2] * d[2]).sqrt();
         let step = self.cell() * 1.5;

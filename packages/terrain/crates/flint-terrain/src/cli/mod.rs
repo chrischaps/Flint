@@ -10,6 +10,7 @@
 
 pub mod check;
 mod editor;
+mod line_edit;
 mod save;
 mod scatter_view;
 

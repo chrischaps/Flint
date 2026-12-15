@@ -28,8 +28,8 @@ mod tracks;
 
 pub use chunks::TerrainSplat;
 pub use pipeline::{
-    source, tracked_source, TerrainFrameFlags, TerrainLayerUniforms, TerrainUniforms, LAYER_NORMAL,
-    LAYER_TRIPLANAR,
+    source, tracked_debug_source, tracked_source, TerrainFrameFlags, TerrainLayerUniforms,
+    TerrainUniforms, LAYER_NORMAL, LAYER_TRIPLANAR,
 };
 pub use tracks::{TrackSync, TrackUniforms, COLS as TRACK_ATLAS_COLS};
 
@@ -43,7 +43,10 @@ use flint_geometry::terrain_chunk::TerrainChunk;
 use flint_render::feature::*;
 use flint_render::gpu_counts::CountedQueue;
 use flint_render::{DebugMode, TextureCache};
-use pipeline::{TerrainDebugPipelines, TerrainDrawCall, TerrainPipeline, TrackedPipelines};
+use pipeline::{
+    TerrainDebugPipelines, TerrainDrawCall, TerrainPipeline, TrackedDebugPipelines,
+    TrackedPipelines,
+};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -126,6 +129,10 @@ pub struct TerrainFeature {
     /// The tracked lit pipelines (#1987): built the first frame a terrain
     /// with tracks over it draws, and again at each MSAA change after.
     tracked: Option<Arc<TrackedPipelines>>,
+    /// The tracked debug views' pipelines (#2273): built the first frame a
+    /// debug view meets a terrain with tracks over it, and again at each
+    /// MSAA change after.
+    tracked_debug: Option<Arc<TrackedDebugPipelines>>,
 }
 
 impl TerrainFeature {
@@ -427,6 +434,7 @@ impl TerrainFeature {
         let mut terrain = TerrainRenderer {
             names: TextureNames::of(self.named),
             entity: Some(entity),
+            stand_in: true,
             ..Default::default()
         };
         self.named += 1;
@@ -822,17 +830,29 @@ impl TerrainFeature {
     /// after every stamp of the frame. Pages over a drawn terrain go into
     /// the atlas (what changed of each, a rectangle a level), each terrain a
     /// page lies over gets its page table, and a page over no drawn terrain
-    /// gives its slot back.
+    /// gives its slot back. The stand-ins drawn are drawn terrains (#2272):
+    /// a tile streamed out leaves its tracks on its stand-in. One whose tile
+    /// is in lets its table go, and takes the pages afresh when it shows
+    /// again.
     pub fn sync_tracks(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         field: &mut flint_geometry::tracks::TrackField,
     ) -> TrackSync {
+        let tiles_in: Vec<_> = self.terrains.iter().map(|t| t.entity).collect();
+        let mut drawn: Vec<&mut TerrainRenderer> = self.terrains.iter_mut().collect();
+        for s in &mut self.stand_ins {
+            if tiles_in.contains(&s.entity) {
+                s.forget_tracks();
+            } else {
+                drawn.push(s);
+            }
+        }
         let gpu = self
             .tracks
             .get_or_insert_with(|| tracks::TrackGpu::new(device));
-        let synced = gpu.sync(device, queue, &mut self.terrains, field);
+        let synced = gpu.sync(device, queue, &mut drawn, field);
         // Their pipelines now, not at the next prepare (#2288): the player
         // prepares its renderer before the stage that calls this, so the
         // first stamps would wait a frame to be drawn
@@ -842,19 +862,29 @@ impl TerrainFeature {
 
     /// The tracked lit pipelines (#1987), the first time a terrain has
     /// tracks over it: at the sync that put them there, or the prepare
-    /// after the lit pipeline is built.
+    /// after the lit pipeline is built. Their debug views' twins (#2273)
+    /// too, once a debug view has asked for the debug pipelines.
     fn build_tracked(&mut self, device: &wgpu::Device) {
-        if self.tracked.is_some() || self.tracked_count() == 0 {
+        if self.tracked_count() == 0 {
             return;
         }
-        if let (Some(lit), Some(tracks)) = (&self.pipeline, &self.tracks) {
+        let (Some(lit), Some(tracks)) = (&self.pipeline, &self.tracks) else {
+            return;
+        };
+        if self.tracked.is_none() {
             self.tracked = Some(Arc::new(lit.tracked_pipelines(device, tracks.layout())));
+        }
+        if self.tracked_debug.is_none() && self.debug.is_some() {
+            self.tracked_debug = Some(Arc::new(
+                lit.tracked_debug_pipelines(device, tracks.layout()),
+            ));
         }
     }
 
-    /// How many drawn terrains have tracks over them (#1987).
+    /// How many drawn terrains have tracks over them (#1987), the stand-ins
+    /// drawn among them (#2272).
     pub fn tracked_count(&self) -> usize {
-        self.terrains.iter().filter(|t| t.tracks.is_some()).count()
+        self.drawn().filter(|t| t.tracks.is_some()).count()
     }
 
     /// The track pages in the atlas and its bytes (#1987).
@@ -911,7 +941,7 @@ impl TerrainFeature {
     /// The name of the pipeline `draw_items` binds for a chunk in the
     /// scene pass under `view` (#1817), the choice it makes: a debug view's
     /// `fs_debug`, the overlay's lit under its lines, else lit, each plain
-    /// or layered (#1823).
+    /// or layered (#1823), each with its tracked twin (#1987, #2273).
     fn pipeline_name(&self, layered: bool, tracked: bool, view: DebugMode) -> &'static str {
         let lit =
             !(self.debug.is_some() && (view.as_u32() != 0 || view == DebugMode::WireframeOverlay));
@@ -919,6 +949,14 @@ impl TerrainFeature {
             return match layered {
                 true => "terrain layered tracked",
                 false => "terrain tracked",
+            };
+        }
+        if tracked && !lit && self.tracked_debug.is_some() {
+            return match (view.as_u32() != 0, layered) {
+                (true, false) => "terrain debug tracked",
+                (true, true) => "terrain debug layered tracked",
+                (false, false) => "terrain under lines tracked",
+                (false, true) => "terrain layered under lines tracked",
             };
         }
         match (self.debug.is_some(), layered) {
@@ -936,14 +974,25 @@ impl TerrainFeature {
     /// debug view draws through `fs_debug` and the wireframe overlay lit
     /// under its lines (#1692), once their pipelines are made; a layered
     /// terrain (#1823) through each one's layered twin; a terrain with
-    /// tracks over it through the tracked twins (the debug views draw it as
-    /// any other).
+    /// tracks over it through the tracked twins, the debug views' too
+    /// (#2273), once they are made.
     fn scene_pipeline<'a>(
         &'a self,
         lit: &'a TerrainPipeline,
         terrain: &'a TerrainRenderer,
     ) -> (&'a wgpu::RenderPipeline, Option<&'a wgpu::BindGroup>) {
         let layered = terrain.layered;
+        let debug_view = self.debug.is_some()
+            && (self.view.as_u32() != 0 || self.view == DebugMode::WireframeOverlay);
+        if let (true, Some(t), Some(d)) = (debug_view, &terrain.tracks, &self.tracked_debug) {
+            let p = match (self.view.as_u32() != 0, layered) {
+                (true, false) => &d.shaded,
+                (true, true) => &d.shaded_layered,
+                (false, false) => &d.lit_under_lines,
+                (false, true) => &d.layered_under_lines,
+            };
+            return (p, Some(&t.bind_group));
+        }
         let pipeline = match (&self.debug, &self.layered) {
             (Some(d), _) if self.view.as_u32() != 0 => match layered {
                 true => &d.shaded_layered,
@@ -1123,6 +1172,12 @@ impl RenderFeature for TerrainFeature {
                 .as_ref()
                 .map(|t| Arc::new(lit.tracked_pipelines(device, t.layout())));
         }
+        if self.tracked_debug.is_some() {
+            self.tracked_debug = self
+                .tracks
+                .as_ref()
+                .map(|t| Arc::new(lit.tracked_debug_pipelines(device, t.layout())));
+        }
         self.pipeline = Some(lit);
         self.transform_layout = Some(layouts.transform.clone());
     }
@@ -1150,8 +1205,6 @@ impl RenderFeature for TerrainFeature {
                 self.layered = Some(Self::layered_pipeline(cx.device, lit, key));
             }
         }
-        // Tracks over a terrain (#1987): their pipelines, if no sync built them
-        self.build_tracked(cx.device);
         // A debug view of a terrain (#1692): its pipelines and, for the two
         // wireframes, each chunk shape's edges, made the first frame one draws
         let lines = wireframe(cx.debug);
@@ -1168,6 +1221,9 @@ impl RenderFeature for TerrainFeature {
                 }
             }
         }
+        // Tracks over a terrain (#1987): their pipelines, if no sync built
+        // them, and their debug views' (#2273) now the debug ones are made
+        self.build_tracked(cx.device);
         let stride = self.stride();
         // The pipeline `draw_items` binds, by name, for the description
         // (#1817): plain and layered
@@ -1250,7 +1306,7 @@ impl RenderFeature for TerrainFeature {
                         }),
                         bounds: Some((d.aabb_min, d.aabb_max)),
                         triangles: 0,
-                        pipeline: names[usize::from(s.layered)][0],
+                        pipeline: names[usize::from(s.layered)][usize::from(s.tracks.is_some())],
                         instances: 1,
                         soft_edge: false,
                         lod: None,
@@ -1688,6 +1744,38 @@ mod tests {
         assert!(
             !self::source().contains("track"),
             "the plain module names no track"
+        );
+    }
+
+    /// The tracked debug views' module (#2273) parses and validates with
+    /// both debug stages and the lit twins the wireframe overlay draws, and
+    /// the tracked lit module is its first part to the byte: a frame with
+    /// tracks and no debug view compiles what it did.
+    #[test]
+    fn the_tracked_debug_module_validates_and_leaves_the_tracked_one_as_it_was() {
+        let source = tracked_debug_source();
+        assert!(source.starts_with(&tracked_source()));
+        let module = naga::front::wgsl::parse_str(&source).expect("the tracked debug WGSL parses");
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .expect("the tracked debug module validates");
+        for entry in [
+            "fs_debug_tracked",
+            "fs_debug_layered_tracked",
+            "fs_tracked",
+            "fs_layered_tracked",
+        ] {
+            assert!(
+                module.entry_points.iter().any(|e| e.name == entry),
+                "{entry}"
+            );
+        }
+        assert!(
+            !tracked_source().contains("fs_debug_tracked"),
+            "the tracked lit module has no debug stage"
         );
     }
 

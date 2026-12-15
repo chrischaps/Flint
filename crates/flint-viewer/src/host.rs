@@ -504,6 +504,10 @@ pub struct SpecEdit {
     /// `--show-scatter`: the terrain editor draws where each scatter rule
     /// grows over the ground (#2277)
     pub show_scatter: bool,
+    /// `--line`: the terrain editor draws this line falloff's points over
+    /// the ground, ready to edit (#2267): a height layer's index (`5`) or a
+    /// scatter rule's falloff (`scatter.0.1`)
+    pub line: Option<String>,
 }
 
 /// The editors a package opens a procgen spec in (#1557): a registration

@@ -317,6 +317,61 @@ fn a_held_points_ground_meets_a_ray_in_the_frame_it_is_ready_between_steps() {
     );
 }
 
+/// #2268: a held point's trees are entities a kilometre from the camera.
+/// Hold Forest (`tests/fixtures/scenes/terrain/hold_forest.scene.toml`):
+/// Hold's range with a stand of pines round the far point, which hand over
+/// to cards at 250 m, so with the camera 1,100 m off a pine there is an
+/// entity only if a hold wants it. The script holds the far point and the
+/// checkpoint (where nothing grows), 20 m round each, and throws a
+/// weightless ball at the trunk nearest the far point.
+/// Measured (2026-12-15): no trunk before the holds; once the far point is
+/// ready (0.033 s) its stand's 99 trunks stand, 8 within the radius, the
+/// farthest 83 m off (the stand's whole), none within 454 m of the
+/// checkpoint; the ball stops 0.599 m short of the trunk's axis (its 0.2 m
+/// and the trunk's 0.4). On main the same run has the ground and no
+/// trunk. With no hold the ground isn't in, so there is no control to run.
+#[test]
+fn a_ball_thrown_at_a_tree_round_a_held_point_far_from_the_camera_stops_at_its_trunk() {
+    let scene = Path::new("tests/fixtures/scenes/terrain/hold_forest.scene.toml");
+    let first = playtest_report(scene);
+    assert!(first == playtest_report(scene), "two runs differ");
+    let report: Value = serde_json::from_slice(&first).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let num = |key: &str| {
+        log[key]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{key}: {report:#}"))
+    };
+
+    // The camera's tile has no forest, and the stand is a kilometre off
+    assert_eq!(num("trunks_before"), 0.0, "{report:#}");
+    // Held: the trunks round the far point stand
+    assert!(num("trunks_round_far") > 0.0, "{report:#}");
+    // ...and none past the patches a hold wants: a tree within the radius
+    // and 64 m more (`PATCH_LEAD`), and a 64 m patch's diagonal past that
+    let farthest = 20.0 + 64.0 + 64.0 * std::f64::consts::SQRT_2;
+    assert!(num("farthest_from_far") <= farthest, "{report:#}");
+    // The checkpoint's hold has no forest round it, and spawns none
+    assert!(num("nearest_checkpoint") > 200.0, "{report:#}");
+
+    // The ball stops at the trunk: short of its axis by the two radii
+    let tree = log["tree"].as_array().expect("a tree to throw at");
+    let ball = log["ball"].as_array().expect("where the ball is");
+    let tree_x = tree[0].as_f64().unwrap();
+    assert!(tree_x - 200.0 > 1000.0, "the tree is {tree_x}");
+    let stopped = ball[0].as_f64().unwrap();
+    let reach = 0.4 + 0.2;
+    assert!(
+        stopped < tree_x - reach + 0.05,
+        "the ball passed the trunk: {report:#}"
+    );
+    assert!(
+        stopped > tree_x - reach - 0.3,
+        "the ball stopped before the trunk: {report:#}"
+    );
+}
+
 /// #2287: a point on a streamed tile that is out reads its stand-in's
 /// ground, not the nearest tile in's edge. Stand-in Ground
 /// (`tests/fixtures/scenes/terrain/stand_in_ground.scene.toml`): a 2 x 2
@@ -792,6 +847,131 @@ fn a_rendered_playtest_draws_the_tracks_flint_render_draws() {
         apart, 0,
         "pixels apart from flint render's frame ({marked} mark the tracks)"
     );
+}
+
+const STAND_IN_TRACKS: &str = "tests/fixtures/scenes/terrain/stand_in_tracks.scene.toml";
+
+/// Stand-In Tracks drawn at 2 s of its scripts' time (the camera on the
+/// east ridge, the west tile out), with `extra` flags, as RGB; `None`
+/// without a GPU.
+fn stand_in_moment(name: &str, extra: &[&str]) -> Option<image::RgbImage> {
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to draw Stand-In Tracks on");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stand_in_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args(["render", STAND_IN_TRACKS, "--output"])
+        .arg(&out_png)
+        .args(["--width", "640", "--height", "360", "--no-grid"])
+        .args(["--scripts", "--time", "0,2"])
+        .args(extra)
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    Some(
+        image::open(dir.join(format!("{name}_0001.png")))
+            .unwrap()
+            .to_rgb8(),
+    )
+}
+
+/// The pixels where `a` and `b` are more than 8 levels apart.
+fn marks(a: &image::RgbImage, b: &image::RgbImage) -> Vec<bool> {
+    a.pixels()
+        .zip(b.pixels())
+        .map(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 8))
+        .collect()
+}
+
+/// #2272: a tile streamed out leaves its tracks on its stand-in. Stand-In
+/// Tracks presses Stream Tracks' zig-zag into the west tile at the start,
+/// then puts the camera on the east ridge, from where the west tile is
+/// out, looking back at the grooves. The stand-in draws them: the frame
+/// differs from the same view with no tracks, in the place the frame with
+/// the tile kept in (its load radius 2 km) differs from its own. Before,
+/// the stand-in drew through the plain stages and the two frames were one.
+#[test]
+fn a_tile_streamed_out_leaves_its_tracks_on_its_stand_in() {
+    let Some(out) = stand_in_moment("out", &[]) else {
+        return;
+    };
+    let off = ["--set", "skier.script.enabled=false"];
+    let kept = ["--set", "stream_0_1.terrain.load_radius=2000"];
+    let bare = stand_in_moment("out_bare", &off).unwrap();
+    let tile = stand_in_moment("kept", &kept).unwrap();
+    let tile_bare = stand_in_moment("kept_bare", &[kept, off].concat()).unwrap();
+    // The west tile was out: what drew the valley is the stand-in, coarser
+    // than the tile
+    let shape = marks(&bare, &tile_bare).iter().filter(|m| **m).count();
+    assert!(shape > 0, "the west tile was in: the frames are one");
+    let on_stand_in = marks(&out, &bare);
+    let on_tile = marks(&tile, &tile_bare);
+    let marked = on_stand_in.iter().filter(|m| **m).count();
+    let tile_marked = on_tile.iter().filter(|m| **m).count();
+    assert!(
+        marked > 300,
+        "only {marked} pixels show the tracks on the stand-in ({tile_marked} on the tile)"
+    );
+    // Where the tile drew them. Not pixel for pixel: the stand-in is the
+    // tile's grid at a quarter (32 m cells on this ridged recipe), so a
+    // groove lands a few pixels off, and the tile's ridges hide legs of
+    // the zig-zag the smoother stand-in shows. Measured (2026-12-15, RTX):
+    // the stand-in's marks x 221..413, y 144..285, centre (319, 216); the
+    // tile's x 218..413, y 141..291, centre (305, 204).
+    let (a, b) = (
+        spread(&on_stand_in, out.width()),
+        spread(&on_tile, out.width()),
+    );
+    for (axis, (lo, hi)) in [(0, (a.lo[0], a.hi[0])), (1, (a.lo[1], a.hi[1]))] {
+        assert!(
+            lo + 16.0 >= b.lo[axis] && hi <= b.hi[axis] + 16.0,
+            "the stand-in's tracks run {lo}..{hi} on axis {axis}, the tile's {}..{}",
+            b.lo[axis],
+            b.hi[axis]
+        );
+    }
+    let off = ((a.mid[0] - b.mid[0]).powi(2) + (a.mid[1] - b.mid[1]).powi(2)).sqrt();
+    assert!(
+        off < 32.0,
+        "the stand-in's tracks centre at {:?}, the tile's at {:?}",
+        a.mid,
+        b.mid
+    );
+}
+
+/// Where marked pixels lie: their extent and centre.
+struct Spread {
+    lo: [f32; 2],
+    hi: [f32; 2],
+    mid: [f32; 2],
+}
+
+fn spread(marks: &[bool], width: u32) -> Spread {
+    let at: Vec<[f32; 2]> = marks
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m)
+        .map(|(n, _)| [(n as u32 % width) as f32, (n as u32 / width) as f32])
+        .collect();
+    let n = at.len().max(1) as f32;
+    let fold =
+        |f: fn(f32, f32) -> f32, from: f32| [0, 1].map(|i| at.iter().map(|p| p[i]).fold(from, f));
+    Spread {
+        lo: fold(f32::min, f32::INFINITY),
+        hi: fold(f32::max, f32::NEG_INFINITY),
+        mid: [0, 1].map(|i| at.iter().map(|p| p[i]).sum::<f32>() / n),
+    }
 }
 
 /// #1987: a playtest reads a track where it was pressed whether its tile

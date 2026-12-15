@@ -9,12 +9,14 @@
 //! above it up to the root, then the mounted engine). Where the kind *is*
 //! known (a scene's `model.asset`, `script.source`...), the scene pass asks
 //! the project's one resolver instead (`scene::ASSET_FIELDS`), and this pass
-//! leaves those fields of a scene alone.
+//! leaves those fields of a scene alone. A music suite's strings are not a
+//! search at all: the player joins them to the project root, so each is
+//! looked for at that one path (#2222).
 
 use super::scene::{self, Asked};
 use super::Subject;
 use flint_core::diagnostic::{codes, Diagnostic};
-use flint_core::project::{AssetKind, AssetScope, Project};
+use flint_core::project::{clean_path, same_path, shown, AssetKind, AssetScope, Project};
 use flint_core::vfs::{self, normalize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -473,6 +475,60 @@ fn missing_prefab(name: &str, scopes: &[AssetScope]) -> Option<Diagnostic> {
     )
 }
 
+/// Where a music suite's paths start (#2222): the project root, which the
+/// player joins a suite's stems to (`music_session`'s base directory,
+/// `Project::root_for`), not a search. One root for each scene's project
+/// in `scenes` (keys under the subject's root), each once.
+fn scene_roots(subject: &Subject, scenes: &BTreeSet<&String>) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut dirs = BTreeSet::new();
+    for scene in scenes.iter().filter(|s| dirs.insert(parent_of(s))) {
+        let root = root_of(&subject.path(scene));
+        if !roots.iter().any(|r| same_path(r, &root)) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// The project root for a scene at `scene` (a file's path), as the player
+/// takes it: the project's root, or for a project with no marker the root
+/// the engine has always guessed from the scene's folder.
+fn root_of(scene: &Path) -> PathBuf {
+    let dir = scene
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Project::for_scene(scene).root_for(dir)
+}
+
+/// A file a music suite names that is under none of `roots` (#2222): the
+/// player reads a suite's stems from the project root and nowhere else, and
+/// a session with one missing plays nothing. `None` when one root has it.
+fn missing_from_root(name: &str, roots: &[PathBuf]) -> Option<Diagnostic> {
+    let tried: Vec<PathBuf> = roots.iter().map(|r| clean_path(&r.join(name))).collect();
+    if tried.iter().any(vfs::is_file) {
+        return None;
+    }
+    let root = roots
+        .first()
+        .map(|r| shown(&clean_path(r)))
+        .filter(|r| !r.is_empty() && r != ".")
+        .map_or_else(|| "the project root".to_string(), |r| format!("`{r}`"));
+    Some(
+        Diagnostic::error(
+            codes::MISSING_FILE,
+            format!("names `{name}`, which is not under the project root"),
+        )
+        .tried(tried)
+        .hint(format!(
+            "a suite's paths are from the project root ({root}), not from the suite's \
+             folder: the player reads this file there and nowhere else, and a session \
+             missing a stem plays nothing. Write the path from the root, or move the file"
+        )),
+    )
+}
+
 pub(super) fn parent_of(path: &str) -> String {
     path.rsplit_once('/')
         .map(|(dir, _)| dir.to_string())
@@ -531,6 +587,10 @@ pub(super) fn check(
                 .any(|kind| project.explain(*kind, stem, dir).found.is_some())
         }
     };
+
+    // A suite's stems are from the project root of the scenes that may
+    // play it (#2222), asked once, when there is a suite
+    let mut roots_of_scenes: Option<Vec<PathBuf>> = None;
 
     let mut found = Vec::new();
     let nothing = Asked::new();
@@ -621,12 +681,26 @@ pub(super) fn check(
         if path.ends_with(".rhai") {
             from_dirs.extend(scene_dirs.iter().cloned());
         }
+        let suite_roots: Option<Vec<PathBuf>> = path.ends_with(".suite.toml").then(|| {
+            let roots = roots_of_scenes.get_or_insert_with(|| scene_roots(subject, &scenes));
+            match roots.as_slice() {
+                // No scene in hand: as if one stood beside the suite
+                [] => vec![root_of(&shown)],
+                roots => roots.to_vec(),
+            }
+        });
         let mut seen = BTreeSet::new();
         for reference in refs {
             if !seen.insert(reference.name.clone()) {
                 continue;
             }
             let name = &reference.name;
+            if let Some(roots) = &suite_roots {
+                if let Some(d) = missing_from_root(name, roots) {
+                    found.push(reference.place(d).file(&shown));
+                }
+                continue;
+            }
             if path.ends_with(".rhai") && (is_sound_file(name) || played.contains(name)) {
                 let scopes = match sound_scopes.as_slice() {
                     // No scene in hand: as if one stood beside the script
@@ -948,6 +1022,7 @@ mod tests {
     #[test]
     fn a_music_suite_must_have_its_stems() {
         let found = missing(&[
+            ("flint.toml", "[project]\nid = \"clock\"\n"),
             (
                 "levels/music/clock.suite.toml",
                 "[suite]\nid = \"c\"\n[buses.pad]\nfile = \"levels/music/stems/pad.flac\"\n\
@@ -962,6 +1037,96 @@ mod tests {
                 "levels/music/stems/bell.flac"
             )]
         );
+    }
+
+    /// #2222: `flint check` and the player agree on where a suite's stems
+    /// are. Each case is asked of both: the check over the game's files, and
+    /// the music session the player makes for the scene, from the root the
+    /// player joins its paths to. A stem beside the suite (the suite's
+    /// folder) used to pass the check and leave the session silent.
+    #[test]
+    fn a_suites_stem_passes_the_check_exactly_when_the_session_plays_it() {
+        // (the path the suite writes, where the file is, whether it plays)
+        let cases = [
+            (
+                "stems/foundation.wav",
+                Some("music/stems/foundation.wav"),
+                false,
+            ),
+            ("stems/foundation.wav", Some("stems/foundation.wav"), true),
+            (
+                "music/stems/foundation.wav",
+                Some("music/stems/foundation.wav"),
+                true,
+            ),
+            (
+                "../stems/foundation.wav",
+                Some("stems/foundation.wav"),
+                false,
+            ),
+            (
+                "stems/foundation.wav",
+                Some("levels/stems/foundation.wav"),
+                false,
+            ),
+            ("stems/foundation.wav", None, false),
+        ];
+        let scene = "levels/a.scene.toml";
+        let session = "[entities.music.music_session]\nmanifest = \"music/tempo.suite.toml\"\n";
+        for (written, file, plays) in cases {
+            let suite = format!(
+                "schema_version = 0\n[suite]\nid = \"tempo\"\ntitle = \"Tempo\"\n\
+                 [audio]\nsample_rate = 44100\n\
+                 [[tempo]]\nsample = 0\nbpm = 120.0\ntime_signature = [4, 4]\n\
+                 [[sections]]\nname = \"a\"\nstart_sample = 0\n\
+                 [buses.foundation]\nfile = \"{written}\"\n"
+            );
+            let mut source = MemorySource::new();
+            source.insert("flint.toml", "[project]\nid = \"tempo\"\n");
+            source.insert(scene, session);
+            source.insert("music/tempo.suite.toml", suite);
+            let mut keys: BTreeSet<String> = [scene, "music/tempo.suite.toml"]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            if let Some(file) = file {
+                source.insert(file, wav());
+                keys.insert(file.to_string());
+            }
+            let subject =
+                Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
+            let case = format!("`{written}` with the file at {file:?}");
+
+            vfs::scoped(Arc::new(source), || {
+                let refused: Vec<Diagnostic> = check(&subject, &keys, &BTreeMap::new());
+                // The player's session: the suite and its stems from the
+                // scene's project root (`music_session`'s base directory)
+                let base = Project::for_scene(Path::new(scene)).root_for(Path::new("levels"));
+                let comp: toml::Value = session.parse::<toml::Value>().unwrap()["entities"]
+                    ["music"]["music_session"]
+                    .clone();
+                let played = flint_music::player::MusicSubsystem::new(&base, &comp);
+                assert_eq!(
+                    played.is_ok(),
+                    plays,
+                    "the session on {case}: {:?}",
+                    played.err()
+                );
+                assert_eq!(
+                    refused.is_empty(),
+                    plays,
+                    "the check on {case}: {refused:?}"
+                );
+                if let [d] = refused.as_slice() {
+                    // The one path the player tries, named
+                    let tried: Vec<String> = d.tried.iter().map(|p| shown(p)).collect();
+                    let want = shown(&clean_path(Path::new(written)));
+                    assert_eq!(tried, [want], "{case}");
+                    assert_eq!(d.field.as_deref(), Some("buses.foundation.file"), "{case}");
+                    assert!(d.hint.as_deref().unwrap_or("").contains("project root"));
+                }
+            });
+        }
     }
 
     #[test]

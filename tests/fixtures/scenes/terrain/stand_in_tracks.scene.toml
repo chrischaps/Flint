@@ -1,0 +1,66 @@
+# Tracks on a stand-in (#2272): Stream Tracks' three tiles and its skier,
+# whose zig-zag is pressed into the west tile at the start, seen again
+# once that tile has streamed out. `scripts/stand_in_tracks.rhai` holds the
+# camera at home for a second, then puts it on the east tile's ridge
+# looking back down the valley at the grooves. The west tile is out by
+# then (its unload radius is 125 m), so its stand-in draws them.
+#
+#   flint render tests/fixtures/scenes/terrain/stand_in_tracks.scene.toml --scripts --time 0,2 -o out.png --no-grid
+#
+# With `--set stream_0_1.terrain.load_radius=2000` the tile stays in: the
+# same grooves on the tile itself.
+
+[scene]
+name = "Stand-In Tracks"
+version = "1.0"
+description = "A tile streamed out leaves its tracks on its stand-in (#2272)"
+
+[camera]
+position = [60.0, 140.0, 364.0]
+target = [120.0, 100.0, 384.0]
+fov = 20.0
+far = 2000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.stream_0_1]
+archetype = "terrain"
+[entities.stream_0_1.transform]
+position = [0, 0, 0]
+[entities.stream_0_1.terrain]
+spec = "stream.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.stream_1_1]
+archetype = "terrain"
+[entities.stream_1_1.transform]
+position = [0, 0, 0]
+[entities.stream_1_1.terrain]
+spec = "stream.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+[entities.stream_2_1]
+archetype = "terrain"
+[entities.stream_2_1.transform]
+position = [0, 0, 0]
+[entities.stream_2_1.terrain]
+spec = "stream.terrain.toml"
+tile = [2, 1]
+load_radius = 100.0
+
+[entities.flyer]
+[entities.flyer.script]
+source = "stand_in_tracks.rhai"
+
+# What a test turns off (`--set skier.script.enabled=false`) for the same
+# view over snow with no tracks
+[entities.skier]
+[entities.skier.script]
+source = "stream_skier.rhai"
