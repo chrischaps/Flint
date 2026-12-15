@@ -3,7 +3,7 @@
 //! [`PlayOptions::apply`] that sets a `PlayerApp` from it.
 //!
 //! The desktop reads its flags (`PlayerArgs::options`, clap), the web page
-//! its query string ([`PlayOptions::from_query`], `bin/flint_web.rs`) and
+//! its query string ([`PlayOptions::from_query`], `web_host.rs`) and
 //! Android its dev profile (`flint-android`). Each source spells a value its
 //! own way but reads it with the same reader here, so `--render-scale 0.5`,
 //! `?scale=0.5` and a profile's `render_scale = 0.5` are one setting. A value
@@ -219,7 +219,7 @@ impl PlayOptions {
     }
 
     /// The options a web page's query string asks for (#94's keys, listed
-    /// in `bin/flint_web.rs`), and a line for each value that didn't read
+    /// in `web_host.rs`), and a line for each value that didn't read
     /// (`scale=huge: a number or auto`), which the page warns of and plays
     /// on without. Keys the page reads itself (`bundle`, `scene`, `width`,
     /// `loop`, ...) are not options and are passed over here.

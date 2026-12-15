@@ -1,0 +1,105 @@
+# The Pillar Sea's bindings (#2346): the flight package's six actions by
+# their own names (`flight_controller.actions` renames them), on the
+# keyboard and a pad. The pointer steers too, as the package's virtual
+# stick (`flight_controller.mouse`): it needs no binding. Pitch up is +1
+# here; `flight_controller.invert_pitch = true` turns every pitch over.
+
+version = 1
+game_id = "flight-pillar-sea"
+
+[actions.pitch]
+kind = "axis1d"
+[[actions.pitch.bindings]]
+type = "key"
+code = "KeyW"
+scale = 1.0
+[[actions.pitch.bindings]]
+type = "key"
+code = "KeyS"
+scale = -1.0
+[[actions.pitch.bindings]]
+type = "key"
+code = "ArrowUp"
+scale = 1.0
+[[actions.pitch.bindings]]
+type = "key"
+code = "ArrowDown"
+scale = -1.0
+[[actions.pitch.bindings]]
+type = "gamepad_axis"
+axis = "LeftStickY"
+deadzone = 0.08
+
+[actions.yaw]
+kind = "axis1d"
+[[actions.yaw.bindings]]
+type = "key"
+code = "KeyD"
+scale = 1.0
+[[actions.yaw.bindings]]
+type = "key"
+code = "KeyA"
+scale = -1.0
+[[actions.yaw.bindings]]
+type = "key"
+code = "ArrowRight"
+scale = 1.0
+[[actions.yaw.bindings]]
+type = "key"
+code = "ArrowLeft"
+scale = -1.0
+[[actions.yaw.bindings]]
+type = "gamepad_axis"
+axis = "LeftStickX"
+deadzone = 0.08
+
+[actions.roll]
+kind = "axis1d"
+[[actions.roll.bindings]]
+type = "key"
+code = "KeyE"
+scale = 1.0
+[[actions.roll.bindings]]
+type = "key"
+code = "KeyQ"
+scale = -1.0
+[[actions.roll.bindings]]
+type = "gamepad_axis"
+axis = "RightStickX"
+deadzone = 0.08
+
+# Full forward is max_speed, let go is cruise_speed, full back min_speed
+[actions.thrust]
+kind = "axis1d"
+[[actions.thrust.bindings]]
+type = "key"
+code = "KeyR"
+scale = 1.0
+[[actions.thrust.bindings]]
+type = "key"
+code = "KeyF"
+scale = -1.0
+[[actions.thrust.bindings]]
+type = "gamepad_axis"
+axis = "RightStickY"
+deadzone = 0.08
+
+[actions.strafe]
+kind = "axis1d"
+[[actions.strafe.bindings]]
+type = "key"
+code = "KeyC"
+scale = 1.0
+[[actions.strafe.bindings]]
+type = "key"
+code = "KeyZ"
+scale = -1.0
+
+[actions.boost]
+kind = "button"
+[[actions.boost.bindings]]
+type = "key"
+code = "Space"
+[[actions.boost.bindings]]
+type = "gamepad_button"
+button = "South"

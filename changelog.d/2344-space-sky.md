@@ -1,4 +1,0 @@
-### The `sky` component can draw space: stars all round, a nebula, a galaxy band and a ringed planet (#2344)
-**Package.** engine
-**What changed.** `sky` has 22 new fields: `stars_everywhere` (stars below the horizon too, and no ground colour), `star_density`, `star_size`, `star_twinkle`, `star_color`, `nebula_color`, `nebula_color_b`, `nebula_scale`, `nebula_offset`, `galaxy_color`, `galaxy_axis`, `galaxy_width`, and a planet: `planet_size`, `planet_direction`, `planet_axis`, `planet_bands`, `planet_color`, `planet_band_color`, `planet_atmosphere`, `planet_ring_color`, `planet_ring_inner`, `planet_ring_outer`. The planet is lit from the scene's sun. Each part is off until its fields are set, so a scene that sets none draws the sky it drew.
-**What to do.** Nothing. `flint schema sky` lists the fields with their defaults.

@@ -1936,6 +1936,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "flint-flight"
+version = "0.2.0"
+dependencies = [
+ "flint-core",
+ "flint-ecs",
+ "flint-package",
+ "flint-physics",
+ "flint-runtime",
+ "flint-script",
+ "rhai",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "flint-flipbook"
 version = "0.2.0"
 dependencies = [
@@ -2274,6 +2289,7 @@ dependencies = [
  "flint-display-bloom",
  "flint-ecs",
  "flint-first-person",
+ "flint-flight",
  "flint-flipbook",
  "flint-geometry",
  "flint-grass",

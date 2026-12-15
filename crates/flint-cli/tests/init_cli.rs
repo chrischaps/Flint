@@ -1019,12 +1019,13 @@ fn a_game_package_is_planned_into_a_launcher_and_named_when_unlisted() {
 }
 
 /// #1608's done-when: `flint package list` and `used` name a game's own
-/// package by tier `game`, `used --write` adds its line back for the scene
-/// that uses its component, and `flint export web` says the web player
-/// can't run a game package with a player part, even with a `--player` it
-/// would otherwise copy, before anything is written.
+/// package by tier `game`, and `used --write` adds its line back for the
+/// scene that uses its component. Since #2197 the web takes a game package
+/// with a player part in a web launcher of the game's: `flint export web`
+/// refuses a `--player` that doesn't say it holds the package, before
+/// anything is written, and takes one whose `player.json` does.
 #[test]
-fn a_game_package_is_listed_used_and_refused_by_the_web() {
+fn a_game_package_is_listed_used_and_held_to_the_web_player() {
     let dir = scratch("package_toy_seen");
     let game = game_with_toy(&dir);
 
@@ -1089,10 +1090,42 @@ fn a_game_package_is_listed_used_and_refused_by_the_web() {
     );
     assert!(!o.status.success(), "{}", stdout(&o));
     let said = stderr(&o);
-    assert!(said.contains("the web player can't run `toy`"), "{said}");
-    assert!(said.contains("[rust] player = \""), "{said}");
-    assert!(said.contains("take its line out of [packages]"), "{said}");
+    assert!(
+        said.contains("takes toy 0.1.0 (the game's own), and it holds none"),
+        "{said}"
+    );
     assert!(!out.join("games.json").exists() && !out.join("index.html").exists());
+
+    // A player built with it says so, and the export takes it
+    std::fs::write(
+        player.join("player.json"),
+        r#"{"format": "flint-web-player", "packages": ["engine", "toy"], "every_package": true,
+            "lacks": [], "features": [],
+            "built_in": [{"name": "toy", "version": "0.1.0", "source": null}]}"#,
+    )
+    .unwrap();
+    let o = flint(
+        &game,
+        &[
+            "--json",
+            "export",
+            "web",
+            ".",
+            "--player",
+            player.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", stderr(&o));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["built_in"][0]["name"], "toy", "{doc:#}");
+    let listing: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("games.json")).unwrap()).unwrap();
+    assert_eq!(
+        listing["games"][0]["built_in"],
+        serde_json::json!([{"name": "toy", "version": "0.1.0", "source": null}])
+    );
 }
 
 /// #1641's done-when: the stock flint, built without the game's own `toy`,
@@ -1435,8 +1468,10 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
         "the parked launcher comes back compiled:
 {again}"
     );
+    // The game's own flint, beside no other game's (#2216)
     let exe = format!("flint{}", std::env::consts::EXE_SUFFIX);
-    let built = target.join("debug").join(exe);
+    let kept = target.join("debug/flint-games/game");
+    let built = kept.join(exe);
     let run = |args: &[&str]| {
         let o = Command::new(&built)
             .args(args)
@@ -1461,5 +1496,9 @@ fn a_game_package_builds_into_the_games_flint_and_player() {
     assert!(
         !target.join("flint-launch/game").exists(),
         "and its parked copy"
+    );
+    assert!(
+        !kept.exists(),
+        "and the game's own pair: the stock one is its"
     );
 }

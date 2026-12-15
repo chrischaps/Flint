@@ -1,0 +1,19 @@
+# What a craft is doing (#2346), written by the flight package at each
+# frame's `PreScripts` from the last fixed step, for scripts to read: a HUD,
+# a crash, an AI. Writing it changes nothing.
+
+[component.flight_state]
+description = "What a craft is doing as of the last fixed step, for scripts (the flight package writes it)"
+
+[component.flight_state.fields]
+speed = { type = "f32", default = 0.0, description = "m/s" }
+velocity = { type = "vec3", default = [0.0, 0.0, 0.0], description = "m/s in the world" }
+forward = { type = "vec3", default = [0.0, 0.0, -1.0], description = "The nose, in the world" }
+up = { type = "vec3", default = [0.0, 1.0, 0.0], description = "The craft's up, in the world" }
+rates = { type = "vec3", default = [0.0, 0.0, 0.0], description = "Degrees a second it is turning about its own axes, signed as the stick: pitch up, yaw right, roll right" }
+target_speed = { type = "f32", default = 0.0, description = "The speed the throttle asks for, m/s (with assist off, the cap)" }
+boosting = { type = "bool", default = false, description = "Whether it is boosting" }
+contact = { type = "bool", default = false, description = "Whether it touches something" }
+contact_normal = { type = "vec3", default = [0.0, 0.0, 0.0], description = "The hardest touch's normal, pointing at the craft" }
+contact_entity = { type = "i64", default = -1, description = "What the hardest touch is against, or -1" }
+impact = { type = "f32", default = 0.0, description = "The speed the hardest touch took away in its step, m/s: a crash's size" }

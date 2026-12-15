@@ -1,0 +1,39 @@
+# A chase camera for a craft (#2346): on a `flight_controller`, the camera
+# follows it from behind and above along the craft's own axes, and the game
+# is played as it. The flight package places the kernel's eye at the
+# frame's `View` stage, so the camera, the listener and the scripts' player
+# follow it with no camera script.
+#
+# Its orientation is a quaternion eased toward the craft's, so it follows
+# through a loop's top and a roll with no flip: the way it looks follows
+# the nose at `lag`, and its up follows the craft's roll at `roll_lag`. It
+# moves once a fixed step and is drawn between steps as the craft is, so
+# at 144 Hz the craft holds still in the shot.
+#
+# The modifiers are for a frame: the package puts them back to neutral
+# after each frame's eye, so a game writes them every frame it wants them.
+
+[component.flight_camera]
+description = "The camera follows this craft from behind along its own axes, and the game is played as it (the flight package)"
+
+[component.flight_camera.fields]
+# Where it sits
+distance = { type = "f32", default = 11.0, min = 0.0, description = "Metres behind the craft, along the camera's look" }
+height = { type = "f32", default = 2.6, description = "Metres above the craft, along the camera's up" }
+look_ahead = { type = "f32", default = 30.0, min = 0.1, description = "Metres along the craft's nose it looks at" }
+aim_height = { type = "f32", default = 1.2, description = "Metres above the craft, along the camera's up, that the look starts from" }
+speed_pullback = { type = "f32", default = 3.0, description = "Extra metres behind at boost speed" }
+# How it moves
+lag = { type = "f32", default = 7.0, min = 0.0, description = "How fast its look follows the craft's nose, a second (0: never)" }
+roll_lag = { type = "f32", default = 3.0, min = 0.0, description = "How fast its up follows the craft's roll, a second: below lag, a roll reads as the world turning" }
+turn_lead = { type = "f32", default = 0.3, min = 0.0, description = "Seconds into the turn it looks: at where the nose will point then" }
+cut_distance = { type = "f32", default = 25.0, min = 0.0, description = "A move further than this in one step, past what the speed explains, is a respawn: the camera cuts" }
+# Field of view
+fov = { type = "f32", default = 65.0, min = 1.0, max = 179.0, description = "The field of view at rest, degrees" }
+fov_speed = { type = "f32", default = 22.0, description = "Degrees wider at boost speed" }
+fov_rate = { type = "f32", default = 3.0, min = 0.0, description = "How fast the field of view follows the speed, a second" }
+# Modifiers, neutral again after each frame's eye
+shake = { type = "vec3", default = [0.0, 0.0, 0.0], description = "This frame's shake: metres to the side and up, and radians of roll" }
+fov_kick = { type = "f32", default = 0.0, description = "Degrees added this frame (a boost's punch)" }
+cut = { type = "bool", default = false, description = "Cut to where it wants to be this frame rather than ease there" }
+release = { type = "bool", default = false, description = "Hand this frame to the scripts' own camera; it keeps following, ready to take over again" }

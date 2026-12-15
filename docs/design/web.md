@@ -38,8 +38,13 @@ moved the 32 sites that predated the check to `web-time` and removed
 their allows, so a std time call in a runtime crate now fails the check.
 
 The page is `crates/flint-player/index.html` and builds the `flint-web` bin
-(`src/bin/flint_web.rs`), the web twin of `main.rs`. Its arguments come from
-the query string instead of clap:
+(`src/bin/flint_web.rs`), the web twin of `main.rs`. Since #2197 the page's
+body is the library's `web_host` module (`src/web_host.rs`; the names
+`flint_web.rs` below are its), and the bin only registers the stock packages
+and calls `web_host::run()`, so `flint build --web` can write a launcher of a
+game's (`launch/<id>.web/`) that registers a sourced or game package after
+them and runs the same page. Its arguments come from the query string
+instead of clap:
 
 | Query | Desktop flag | Meaning |
 |---|---|---|

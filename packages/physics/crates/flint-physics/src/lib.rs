@@ -31,7 +31,7 @@ pub mod nav;
 #[cfg(feature = "player")]
 pub mod player;
 mod push;
-mod shape_query;
+mod query;
 pub mod sync;
 pub mod world;
 
@@ -71,6 +71,8 @@ mod place_tests;
 #[cfg(test)]
 mod push_tests;
 #[cfg(test)]
+mod query_tests;
+#[cfg(test)]
 mod still_tests;
 #[cfg(test)]
 mod touch_tests;
@@ -82,7 +84,7 @@ use flint_runtime::{EventBus, GameEvent};
 pub use layers::{CollisionLayers, LayerError, LayerMask};
 pub use nav::{NavGrid, NavSettings, NavStats};
 pub use push::Push;
-pub use shape_query::ShapeQuery;
+pub use query::QueryOptions;
 use rapier3d::control::{CharacterLength, KinematicCharacterController};
 use rapier3d::prelude::*;
 use std::sync::Arc;

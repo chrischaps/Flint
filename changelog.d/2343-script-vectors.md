@@ -1,4 +1,0 @@
-### Scripts have vectors and quaternions (`vec_*`, `quat_*`), and `set_camera_up` (#2343)
-**Package.** engine
-**What changed.** New script functions in the math module, on maps `#{x, y, z}` and `#{x, y, z, w}`: `vec3`, `vec_add`, `vec_sub`, `vec_scale`, `vec_add_scaled`, `vec_dot`, `vec_cross`, `vec_length`, `vec_distance`, `vec_normalize`, `vec_lerp`, `quat_from_euler` (as `set_rotation` reads its angles), `quat_from_axis_angle`, `quat_look`, `quat_mul` (the second argument is applied first), `quat_inverse`, `quat_slerp`, `quat_angle`, `quat_rotate`, `quat_unrotate`, `quat_forward`, `quat_right`, `quat_up`. `set_camera_up(x, y, z)` names the camera's up for the frame, beside `set_camera_position` and `set_camera_target`, so a camera can follow something that rolls or loops. A script that calls none of them runs and draws as before.
-**What to do.** Nothing. A script that defines its own function with one of these names keeps its own.

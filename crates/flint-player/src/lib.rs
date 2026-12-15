@@ -32,6 +32,10 @@ pub mod record_args;
 // The scope recorder's flags (#1097)
 pub mod trace_args;
 pub mod user_files;
+/// The web page (#2197): what every web launcher runs after registering
+/// its packages.
+#[cfg(target_arch = "wasm32")]
+pub mod web_host;
 pub mod window_args;
 
 pub use capture_args::FrameCaptureArgs;

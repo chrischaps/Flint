@@ -15,10 +15,13 @@ done-when` job runs it, after scripts/package-toy.py.
   2. Game A lists toy from the first tag and game B from the second; each
      is the toy's game (tests/fixtures/packages/toy-game) in a folder
      outside the engine, and each `flint build` builds a flint and a player
-     from this checkout, one after the other, in one target folder. A's
-     `flint script api --json` must not know `toy_version` and B's must;
-     A's playtest swings the spring, B's calls `toy_version()` and reads
-     the fetched release's Cargo version.
+     from this checkout, one after the other, in one target folder. Each
+     game's pair is its own (#2216): the build's `binaries` name
+     `debug/flint-games/<id>/`. A's `flint script api --json` must not
+     know `toy_version` and B's must; A's playtest swings the spring, B's
+     calls `toy_version()` and reads the fetched release's Cargo version.
+     After B's build A's flint is asked again, unbuilt, and is still A's;
+     then a build of A again must write neither game's binaries.
   3. The two `flint.lock` files differ only in toy's lines.
   4. With A's launcher moved back into `launch/` beside B's, B builds
      again (two toy versions in one `Cargo.lock`), and `cargo metadata`
@@ -248,6 +251,7 @@ def make_game(scratch, key, packages_line, extra=None):
 class Builds:
     def __init__(self, flint, cache, target):
         self.flint, self.cache, self.target, self.times = flint, cache, target, {}
+        self.binaries = {}
 
     def env(self):
         env = dict(os.environ)
@@ -265,10 +269,34 @@ class Builds:
             sys.stderr.write(out.stderr[-8000:])
             raise Failed(f"`flint build` of {game.name} ({label}) failed: {error_of(out)}")
         say(f"flint build {game.name} ({label}): {took:.1f} s, exit {out.returncode}")
+        if out.returncode == 0:
+            self.binaries[game] = binaries_of(out, game)
         return out
 
-    def built(self, name):
-        return self.target / "debug" / f"{name}{EXE}"
+    def built(self, game, name="flint"):
+        """game's own binary, where its last build said it is (#2216: each
+        game's pair in `<profile>/flint-games/<id>/`)."""
+        return self.binaries[game][name]
+
+
+def binaries_of(out, game):
+    """`flint build --json`'s `binaries`, each a path, read from the game's
+    folder when relative; each must be the game's own, not the checkout's
+    shared `target/debug/flint` (#2216)."""
+    doc = json.loads(out.stdout)
+    binaries = {b: Path(p) if Path(p).is_absolute() else game / p for b, p in doc["binaries"].items()}
+    for name, path in binaries.items():
+        if path.parent.name != IDS[game.name.removeprefix("game-")] or path.parent.parent.name != "flint-games":
+            raise Failed(f"{game.name}'s build put its {name} at {path}: wanted its own folder, "
+                         f"debug/flint-games/<id>/ (#2216)")
+        if not path.is_file():
+            raise Failed(f"{game.name}'s build names {path} as its {name}, and there is no such file")
+    return binaries
+
+
+def stamp(path):
+    s = path.stat()
+    return s.st_size, s.st_mtime_ns
 
 
 def error_of(out):
@@ -301,7 +329,7 @@ def toy_functions(flint, game):
 def check_game(builds, game, version, knows):
     """What game's own flint, just built, says: its toy's version and
     functions, then a playtest."""
-    flint = builds.built("flint")
+    flint = builds.built(game)
     functions = toy_functions(flint, game)
     if knows and NEW_FUNCTION not in functions:
         raise Failed(f"{game.name}'s flint (toy {version}) doesn't know {NEW_FUNCTION}: {functions}")
@@ -455,9 +483,23 @@ def gate(args, state):
     a_functions = check_game(builds, a, first, knows=False)
     builds.build(b, "B warm")
     b_functions = check_game(builds, b, second, knows=True)
+    # A's own flint is still A's after B's build, with no build of A (#2216)
+    if builds.built(a) == builds.built(b):
+        raise Failed(f"games A and B were given one flint: {builds.built(a)}")
+    a_again = check_game(builds, a, first, knows=False)
+    if a_again != a_functions:
+        raise Failed(f"{a.name}'s flint, asked again after B's build, has {a_again}, not {a_functions}")
+    say(f"{a.name}'s flint, asked again after B's build with no build of A: still toy {first}")
+    # And a build of A again links and copies nothing: neither game's pair moves
+    before = {g: {n: stamp(p) for n, p in builds.binaries[g].items()} for g in (a, b)}
     builds.build(a, "A again, nothing new")
-    if NEW_FUNCTION in toy_functions(builds.built("flint"), a):
+    after = {g: {n: stamp(p) for n, p in builds.binaries[g].items()} for g in (a, b)}
+    if after != before:
+        moved = [f"{g.name}'s {n}" for g in (a, b) for n in before[g] if before[g][n] != after[g][n]]
+        raise Failed(f"building A again, with nothing new, wrote {', '.join(moved)}")
+    if NEW_FUNCTION in toy_functions(builds.built(a), a):
         raise Failed(f"{a.name}'s flint, built again after B's, knows {NEW_FUNCTION}")
+    say("building A again linked nothing: both games' binaries are as they were")
     check_locks(a, b, first, second)
 
     toys = both_at_once(builds, a, b, first, second, state["lock"])
@@ -483,9 +525,11 @@ def gate(args, state):
 
 def clean_up(state):
     """Every launcher the gate made out of launch/ and the target folder,
-    and Cargo.lock as it was."""
+    each game's copied binaries, and Cargo.lock as it was."""
     for key in IDS.values():
-        for where in (LAUNCH / key, state["target"] / "flint-launch" / key):
+        # The launchers, and each game's own pair (#2216)
+        kept = state["target"] / "debug" / "flint-games" / key
+        for where in (LAUNCH / key, state["target"] / "flint-launch" / key, kept):
             if where.exists():
                 shutil.rmtree(where, ignore_errors=True)
     if (REPO / "Cargo.lock").read_bytes() != state["lock"]:

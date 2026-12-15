@@ -133,7 +133,9 @@ impl TextHalos {
 
     /// The shape that paints `spec` under `galley` drawn at `pos`, or
     /// `None` when there's nothing to draw. `key` names the layout
-    /// (text, font, spacing) without its colour.
+    /// (text, font, spacing) without its colour. Tests' shorthand: the HUD
+    /// and world text both draw through [`Self::shape_scaled`] (#2209).
+    #[cfg(test)]
     pub fn shape(
         &mut self,
         ctx: &egui::Context,

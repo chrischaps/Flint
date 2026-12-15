@@ -2159,3 +2159,89 @@ fn a_set_the_scene_cannot_take_fails_the_start_naming_what_is_there() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// #2348: a blast among crates that fell onto a floor, asked twice a run
+/// through `overlap_sphere` (a trigger zone only with `sensors: true`) and
+/// a bolt's `sphere_cast`. The scene lists the crates out of name order;
+/// the answers come in name order, the same on every run.
+const BLAST: &str = r#"
+fn names(ids) { ids.map(|id| entity_name(id)) }
+
+fn on_update() {
+    if persist_get("asked") != true && total_time() >= 1.0 {
+        test_log("blast", names(overlap_sphere(0.0, 0.5, 0.0, 2.5)));
+        test_log("blast_sensors", names(overlap_sphere(0.0, 0.5, 0.0, 2.5, #{sensors: true})));
+        test_log("room", names(overlap_box(8.0, 0.5, 0.0, 0.4, 0.4, 0.4)));
+        let bolt = sphere_cast(-6.0, 0.5, 0.0, 1.0, 0.0, 0.0, 20.0, 0.3);
+        test_log("bolt", entity_name(bolt.entity));
+        test_log("bolt_distance", bolt.distance);
+        persist_set("asked", true);
+    }
+}
+"#;
+
+fn blast_run(name: &str) -> Value {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let mut scene = String::from(
+        "[scene]\nname = \"Blast\"\n\n\
+         [entities.floor]\n[entities.floor.transform]\nposition = [0.0, -0.5, 0.0]\n\
+         [entities.floor.rigidbody]\nbody_type = \"static\"\n\
+         [entities.floor.collider]\nshape = \"box\"\nsize = [40.0, 1.0, 40.0]\n\n\
+         [entities.zone]\n[entities.zone.transform]\nposition = [0.0, 2.0, 0.0]\n\
+         [entities.zone.rigidbody]\nbody_type = \"static\"\n\
+         [entities.zone.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\nis_sensor = true\n\n\
+         [entities.blaster]\n[entities.blaster.script]\nsource = \"game.rhai\"\n\n",
+    );
+    for (crate_, x, z) in [
+        ("zulu", 1.5, 0.0),
+        ("mike", 0.0, 1.5),
+        ("kilo", 8.0, 0.0),
+        ("alpha", -1.5, 0.0),
+    ] {
+        scene += &format!(
+            "[entities.{crate_}]\n[entities.{crate_}.transform]\nposition = [{x}, 1.5, {z}]\n\
+             [entities.{crate_}.rigidbody]\nbody_type = \"dynamic\"\n\
+             [entities.{crate_}.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\n"
+        );
+    }
+    std::fs::write(dir.join("game.scene.toml"), scene).unwrap();
+    std::fs::write(dir.join("scripts/game.rhai"), BLAST).unwrap();
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "1.4 expect persist asked == true\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "1.5"]);
+    assert!(out.status.success(), "{d:#}");
+    assert_eq!(d["script_errors"].as_array().unwrap().len(), 0, "{d:#}");
+    d["log"].clone()
+}
+
+#[test]
+fn a_blasts_overlaps_come_in_name_order_on_every_run() {
+    let first = blast_run("blast_1");
+    let names = |key: &str| -> Vec<String> {
+        first[key]
+            .as_array()
+            .unwrap_or_else(|| panic!("{key}: {first:#}"))
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(names("blast"), ["alpha", "floor", "mike", "zulu"]);
+    assert_eq!(
+        names("blast_sensors"),
+        ["alpha", "floor", "mike", "zone", "zulu"]
+    );
+    assert_eq!(names("room"), ["kilo"]);
+    assert_eq!(first["bolt"].as_str(), Some("alpha"), "{first:#}");
+    let d = first["bolt_distance"].as_f64().unwrap();
+    assert!((d - 3.7).abs() < 0.05, "the crate's face is 3.7 m on: {d}");
+    for run in ["blast_2", "blast_3"] {
+        assert_eq!(blast_run(run), first, "{run}");
+    }
+}

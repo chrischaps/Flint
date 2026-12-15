@@ -169,11 +169,22 @@ struct Run {
     bins: Vec<Bin>,
 }
 
-/// A binary a run writes, by its target name, and where it lands.
+/// A binary a run writes, by the name a user runs it by, and where it
+/// lands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Bin {
     name: String,
     path: PathBuf,
+    /// Where the game's own copy goes, named `name` (#2216): a launcher's
+    /// bins are linked under its crate's name and copied here after.
+    kept: Option<PathBuf>,
+}
+
+impl Bin {
+    /// Where the binary the game runs is.
+    fn shown(&self) -> &Path {
+        self.kept.as_deref().unwrap_or(&self.path)
+    }
 }
 
 /// A game's own binary crate at the project root (#1532).
@@ -244,6 +255,9 @@ struct Plan {
     /// Where it waits between builds (#1608): in the engine's target
     /// folder, outside the workspace, so the engine is left as it was found.
     parked: PathBuf,
+    /// Where the game's own pair is copied after a launcher's build
+    /// (#2216): a build with no launcher takes away one left there.
+    kept: PathBuf,
     /// The packages taken from a source (#2171), written out under the
     /// game's `.flint/packages/`, and a line each saying which and why.
     sources: sources::Sourced,
@@ -538,54 +552,12 @@ fn plan_with(
     args: &BuildArgs,
     retake: &[String],
 ) -> Result<Plan> {
-    // The engine's packages, then the game's own (#1562)
-    let game_packages = project::game_packages_beside(&project.root.join("schemas"));
-    let packages_dir = engine.join(flint_core::package::PACKAGES_DIR);
-    let carried = Packages::read_with_game(&packages_dir, game_packages.as_deref());
-    if carried.failed() {
-        let lines: Vec<String> = carried.problems.iter().map(|d| d.one_line()).collect();
-        bail!(
-            "the engine's package manifests don't read:\n  {}",
-            lines.join("\n  ")
-        );
-    }
-    // Then what the list takes from a source, fetched and written out for
-    // this engine (#2171): a game that names none reads as before
-    let old_lock = match project.packages {
-        Some(_) => lock::read(project, args.locked)?,
-        None => None,
-    };
-    let steer = old_lock.clone().map(|mut l| {
-        l.packages.retain(|name, _| !retake.contains(name));
-        l
-    });
-    let sources = sources::resolve(
-        project,
-        &engine,
-        &carried,
-        args.offline,
-        steer.as_ref(),
-        args.locked,
-    )?;
-    let packages = if sources.any() {
-        Packages::read_for(&packages_dir, game_packages.as_deref(), Some(&project.root))
-    } else {
-        carried
-    };
-    if packages.failed() {
-        let lines: Vec<String> = packages.problems.iter().map(|d| d.one_line()).collect();
-        bail!(
-            "the engine's package manifests don't read:\n  {}",
-            lines.join("\n  ")
-        );
-    }
-    let in_use = match &project.packages {
-        Some(list) => Some(InUse::resolve(list, &packages).map_err(|problems| {
-            let lines: Vec<String> = problems.iter().map(|d| d.one_line()).collect();
-            anyhow::anyhow!("[packages] doesn't resolve:\n  {}", lines.join("\n  "))
-        })?),
-        None => None,
-    };
+    let Resolved {
+        packages,
+        in_use,
+        sources,
+        old_lock,
+    } = resolve_packages(project, &engine, args, retake)?;
     let (included, left_out) = included(in_use.as_ref(), project.packages.as_ref(), &packages);
 
     let player_toml = cargo_toml(&engine.join("crates").join(PLAYER))?;
@@ -724,6 +696,7 @@ fn plan_with(
             .map(|name| Bin {
                 name: name.to_string(),
                 path: dir.join(exe_name(name, args.target.as_deref())),
+                kept: None,
             })
             .collect()
     };
@@ -733,16 +706,27 @@ fn plan_with(
         if let Some(why) = &split {
             bail!("a game's launcher builds the player and flint in one run, and {why}");
         }
+        // Each game's bins under its launcher's name, kept as the game's
+        // own `flint-player` and `flint` (#2216)
+        let kept = launch::kept_in(&engine_out, project);
+        let args_target = args.target.as_deref();
         let mut args = vec!["build".to_string(), "-p".into(), launch.krate.clone()];
-        for bin in [PLAYER, CLI_BIN] {
+        let mut bins = Vec::new();
+        for (linked, name) in launch::bins_of(&launch.krate) {
             args.push("--bin".into());
-            args.push(bin.into());
+            args.push(linked.clone());
+            let exe = |n: &str| exe_name(n, args_target);
+            bins.push(Bin {
+                name: name.into(),
+                path: engine_out.join(exe(&linked)),
+                kept: Some(kept.join(exe(name))),
+            });
         }
         tail(&mut args);
         runs.push(Run {
             args,
             dir: engine.clone(),
-            bins: bins_in(&engine_out, &[PLAYER, CLI_BIN]),
+            bins,
         });
     } else if split.is_some() {
         runs.push(Run {
@@ -782,7 +766,7 @@ fn plan_with(
             .filter(has_rust)
             .filter(|p| !included.iter().any(|i| i.name == p.name))
             .collect(),
-        engine_packages: packages_dir.clone(),
+        engine_packages: engine.join(flint_core::package::PACKAGES_DIR),
     };
     let (games, game_target) = games(
         &project.root,
@@ -845,27 +829,22 @@ fn plan_with(
 
     // What resolved, beside flint.toml (#2172): written when it moved, or
     // held by --locked
-    let package_lock = match &project.packages {
-        Some(list) => {
-            let api = packages
-                .packages
-                .iter()
-                .find(|p| p.tier == Tier::Kernel)
-                .and_then(|p| p.api.clone())
-                .unwrap_or_default();
-            let entry = lock::engine_entry(project, &engine, &api, old_lock.as_ref());
-            let on = |name: &str| included.iter().any(|i| i.name == name);
-            let now = lock::lock_of(list, &packages, on, &sources.fetched, entry);
-            Some(lock::settle(project, &now, old_lock.as_ref(), args.locked)?)
-        }
-        None => None,
-    };
+    let package_lock = settle_lock(
+        project,
+        &engine,
+        &packages,
+        &included,
+        &sources,
+        old_lock.as_ref(),
+        args.locked,
+    )?;
 
     Ok(Plan {
         project: project.root.clone(),
         package_lock,
         launch_dir: launch::dir_for(project, &engine),
         parked: launch::parked_in(&engine_target, project),
+        kept: launch::kept_in(&engine_out, project),
         lock: engine_target.join(LOCK_FILE),
         sources,
         engine,
@@ -882,6 +861,107 @@ fn plan_with(
         split,
         launch,
     })
+}
+
+/// What a project's `[packages]` resolve to against the engine at
+/// `engine`: the packages (the engine's, the game's own, then those a
+/// source brought, fetched and written out for this engine, #2171), the
+/// list's answer, what the sources did, and the lock that was there. The
+/// desktop plan and the web's (#2197) both start here.
+struct Resolved {
+    packages: Packages,
+    in_use: Option<InUse>,
+    sources: sources::Sourced,
+    old_lock: Option<flint_core::package::lock::Lock>,
+}
+
+fn resolve_packages(
+    project: &Project,
+    engine: &Path,
+    args: &BuildArgs,
+    retake: &[String],
+) -> Result<Resolved> {
+    // The engine's packages, then the game's own (#1562)
+    let game_packages = project::game_packages_beside(&project.root.join("schemas"));
+    let packages_dir = engine.join(flint_core::package::PACKAGES_DIR);
+    let carried = Packages::read_with_game(&packages_dir, game_packages.as_deref());
+    if carried.failed() {
+        let lines: Vec<String> = carried.problems.iter().map(|d| d.one_line()).collect();
+        bail!(
+            "the engine's package manifests don't read:\n  {}",
+            lines.join("\n  ")
+        );
+    }
+    // Then what the list takes from a source, fetched and written out for
+    // this engine (#2171): a game that names none reads as before
+    let old_lock = match project.packages {
+        Some(_) => lock::read(project, args.locked)?,
+        None => None,
+    };
+    let steer = old_lock.clone().map(|mut l| {
+        l.packages.retain(|name, _| !retake.contains(name));
+        l
+    });
+    let sources = sources::resolve(
+        project,
+        engine,
+        &carried,
+        args.offline,
+        steer.as_ref(),
+        args.locked,
+    )?;
+    let packages = if sources.any() {
+        Packages::read_for(&packages_dir, game_packages.as_deref(), Some(&project.root))
+    } else {
+        carried
+    };
+    if packages.failed() {
+        let lines: Vec<String> = packages.problems.iter().map(|d| d.one_line()).collect();
+        bail!(
+            "the engine's package manifests don't read:\n  {}",
+            lines.join("\n  ")
+        );
+    }
+    let in_use = match &project.packages {
+        Some(list) => Some(InUse::resolve(list, &packages).map_err(|problems| {
+            let lines: Vec<String> = problems.iter().map(|d| d.one_line()).collect();
+            anyhow::anyhow!("[packages] doesn't resolve:\n  {}", lines.join("\n  "))
+        })?),
+        None => None,
+    };
+    Ok(Resolved {
+        packages,
+        in_use,
+        sources,
+        old_lock,
+    })
+}
+
+/// Write `flint.lock` for what resolved (#2172), or hold it under
+/// `--locked`: none for a game with no `[packages]` table.
+#[allow(clippy::too_many_arguments)]
+fn settle_lock(
+    project: &Project,
+    engine: &Path,
+    packages: &Packages,
+    included: &[Included],
+    sources: &sources::Sourced,
+    old_lock: Option<&flint_core::package::lock::Lock>,
+    locked: bool,
+) -> Result<Option<lock::Settled>> {
+    let Some(list) = &project.packages else {
+        return Ok(None);
+    };
+    let api = packages
+        .packages
+        .iter()
+        .find(|p| p.tier == Tier::Kernel)
+        .and_then(|p| p.api.clone())
+        .unwrap_or_default();
+    let entry = lock::engine_entry(project, engine, &api, old_lock);
+    let on = |name: &str| included.iter().any(|i| i.name == name);
+    let now = lock::lock_of(list, packages, on, &sources.fetched, entry);
+    Ok(Some(lock::settle(project, &now, old_lock, locked)?))
 }
 
 /// `target` with `--target`'s triple and the profile's folder.
@@ -1470,7 +1550,7 @@ impl Plan {
         self.bins()
             .into_iter()
             .find(|b| b.name == bin)
-            .map(|b| b.path.clone())
+            .map(|b| b.shown().to_path_buf())
             .expect("a binary the plan writes")
     }
 
@@ -1490,6 +1570,7 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let Some(launch) = &plan.launch else {
         launch::remove_stale(&plan.launch_dir)?;
         launch::remove_stale(&plan.parked)?;
+        launch::forget_kept(&plan.kept);
         return build_runs(plan);
     };
     // Another game's launcher left in the workspace with one of this
@@ -1501,10 +1582,6 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     // launcher as it compiled it and relinks nothing when nothing changed
     launch::unpark(&plan.parked, &launch.dir)?;
     launch::write(launch)?;
-    // The binaries in the target folder may be another launcher's, which
-    // a fresh launcher wouldn't replace (#2174)
-    let bins: Vec<PathBuf> = plan.bins().iter().map(|b| b.path.clone()).collect();
-    launch::relink_unless_ours(launch, &bins)?;
     // The launcher joins the engine's lock while cargo runs; the lock goes
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
     let lock = plan.engine.join("Cargo.lock");
@@ -1522,7 +1599,13 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     let parked = launch::park(&launch.dir, &plan.parked);
     let built = built?;
     parked?;
-    launch::record_linked(launch, &bins)?;
+    // The game's own pair, beside no other game's (#2216)
+    let kept: Vec<(PathBuf, PathBuf)> = plan
+        .bins()
+        .iter()
+        .filter_map(|b| Some((b.path.clone(), b.kept.clone()?)))
+        .collect();
+    launch::keep(&kept)?;
     Ok(built)
 }
 
@@ -1761,7 +1844,7 @@ fn binaries_text(plan: &Plan) -> String {
     let width = plan.bins().iter().map(|b| b.name.len()).max().unwrap_or(0);
     plan.bins()
         .iter()
-        .map(|b| format!("  {:width$}  {}\n", b.name, project::shown(&b.path)))
+        .map(|b| format!("  {:width$}  {}\n", b.name, project::shown(b.shown())))
         .collect()
 }
 
@@ -1790,7 +1873,7 @@ fn answer(plan: &Plan, outcome: &Outcome) -> Answer {
     let binaries: serde_json::Map<String, Value> = plan
         .bins()
         .iter()
-        .map(|b| (b.name.clone(), json!(project::shown(&b.path))))
+        .map(|b| (b.name.clone(), json!(project::shown(b.shown()))))
         .collect();
     let argv = |r: &Run| {
         let mut words = vec!["cargo".to_string()];
@@ -1970,7 +2053,7 @@ mod tests {
         assert_eq!(plan.cli.options, ["sound", "gamepad", "dialogs"]);
         assert_eq!(
             plan.left_out,
-            ["ai", "cave", "living", "music", "rig-2d", "vehicle"]
+            ["ai", "cave", "flight", "living", "music", "rig-2d", "vehicle"]
         );
     }
 
@@ -2181,6 +2264,90 @@ mod tests {
     }
 
     const SPIN_DEP: &str = "spin-package = { path = \"packages/spin/crates/spin-package\" }\n";
+
+    /// #2197: a game's own package with a player part goes on the web in a
+    /// launcher of the game's, `launch/<id>.web/`: the stock page's
+    /// `index.html` and `Trunk.toml` with its files named from there, a bin
+    /// of its own, the package's player part alone on its line, and trunk
+    /// run there with flint-player's features in the launcher's manifest.
+    /// Planning writes nothing into the engine.
+    #[test]
+    fn the_web_player_of_a_game_with_its_own_package_is_a_launcher_of_its_own() {
+        let game = project_with("web_spin", Some("spin = \"*\""));
+        with_spin_package(&game);
+        let stock = web::plan(&engine(), None, None).unwrap();
+        let plan = web::plan(&engine(), None, Some(&game)).unwrap();
+        let launch = plan.launch.as_ref().expect("a launcher");
+        assert_eq!(launch.dir, engine().join("launch").join("t.web"));
+        assert!(!launch.dir.exists(), "a plan writes nothing");
+        assert_eq!(plan.dir, launch.dir, "trunk runs in the launcher");
+        assert_eq!(
+            plan.built_in,
+            [web::BuiltIn {
+                name: "spin".into(),
+                version: "0.1.0".into(),
+                source: None,
+            }]
+        );
+        assert_eq!(plan.packages.last().map(String::as_str), Some("spin"));
+        assert!(
+            !plan.args.iter().any(|a| a == "--no-default-features"),
+            "{:?}",
+            plan.args
+        );
+        assert_ne!(plan.dist, stock.dist, "a folder of its own");
+        let file =
+            |name: &str| -> &str { &launch.files.iter().find(|(n, _)| *n == name).unwrap().1 };
+        let manifest = file("Cargo.toml");
+        assert!(manifest.starts_with(launch::MARK_FOR_TESTS), "{manifest}");
+        assert!(
+            manifest.contains("name = \"flint-web-launch-t\""),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains("name = \"flint-web-t\"\npath = \"web.rs\""),
+            "{manifest}"
+        );
+        assert!(
+            manifest.contains(
+                "flint-player = { path = \"../../crates/flint-player\", default-features = false"
+            ),
+            "{manifest}"
+        );
+        let spin = manifest
+            .lines()
+            .find(|l| l.starts_with("spin-package"))
+            .unwrap();
+        assert!(
+            spin.ends_with("features = [\"player\"] }"),
+            "the page has no CLI: {spin}"
+        );
+        assert!(
+            file("web.rs").contains("launch_with(&[&::spin_package::player::PACKAGE]);\n    flint_player::web_host::run();"),
+            "{}",
+            file("web.rs")
+        );
+        let page = file("index.html");
+        assert!(page.contains("data-bin=\"flint-web-t\""), "{page}");
+        assert!(!page.contains("data-bin=\"flint-web\""), "{page}");
+        assert!(
+            page.contains("href=\"../../crates/flint-player/web/scenes\""),
+            "{page}"
+        );
+        assert!(page.contains("href=\"../../target/worklet/"), "{page}");
+        assert!(!page.contains("href=\"web/"), "{page}");
+        assert!(file("Trunk.toml").contains("[[hooks]]"));
+
+        // Left out of the list, the game's page is the stock one
+        let off = web::plan(
+            &engine(),
+            Some(&BTreeSet::from(["engine".to_string()])),
+            Some(&game),
+        )
+        .unwrap();
+        assert!(off.launch.is_none() && off.built_in.is_empty());
+        assert!(off.args.iter().any(|a| a == "--no-default-features"));
+    }
 
     /// #1607: a game's own binary builds in the game's own packages: its
     /// crate's dependency on a listed one gets its player part turned on in
@@ -2474,6 +2641,7 @@ mod tests {
                 "debug-hud",
                 "display-bloom",
                 "first-person",
+                "flight",
                 "flipbook",
                 "grass",
                 "invert",
@@ -2511,6 +2679,7 @@ mod tests {
                 "debug-hud",
                 "display-bloom",
                 "first-person",
+                "flight",
                 "flipbook",
                 "grass",
                 "invert",
@@ -2847,6 +3016,50 @@ mod tests {
                 ("flint-toy-pad", &["rumble"]),
             ])
         );
+    }
+
+    /// #2216: a launcher links bins named for its crate, which no other
+    /// game's launcher or stock build writes, and the build's binaries are
+    /// the game's own copies in `<profile>/flint-games/<id>/`, named
+    /// `flint-player` and `flint`. A game with no launcher keeps the stock
+    /// pair in the profile folder.
+    #[test]
+    fn a_launchers_binaries_are_the_games_own_pair_in_a_folder_of_its_own() {
+        let project = game_with_toy("toy_kept", None);
+        let p = plan(&project, engine(), "test", &args()).unwrap();
+        let krate = p.launch.as_ref().unwrap().krate.clone();
+        let id = krate.trim_start_matches("flint-launch-").to_string();
+        let manifest = &p.launch.as_ref().unwrap().files[0].1;
+        for bin in [format!("{krate}-player"), format!("{krate}-flint")] {
+            assert!(
+                manifest.contains(&format!("[[bin]]\nname = \"{bin}\"")),
+                "{manifest}"
+            );
+        }
+        let command = command_line(&p.runs[0].args);
+        assert!(
+            command.contains(&format!("--bin {krate}-player --bin {krate}-flint")),
+            "{command}"
+        );
+        let debug = target_dir(&engine()).join("debug");
+        let exe = |n: &str| exe_name(n, None);
+        assert_eq!(p.kept, debug.join("flint-games").join(&id));
+        for (name, linked) in [(PLAYER, "player"), (CLI_BIN, "flint")] {
+            let bin = p.bins().into_iter().find(|b| b.name == name).unwrap();
+            assert_eq!(bin.path, debug.join(exe(&format!("{krate}-{linked}"))));
+            assert_eq!(bin.kept.as_deref(), Some(p.kept.join(exe(name)).as_path()));
+            assert_eq!(p.binary(name), p.kept.join(exe(name)));
+        }
+        let doc = answer(&p, &Outcome::DryRun).json;
+        let shown = doc["binaries"][CLI_BIN].as_str().unwrap();
+        assert!(
+            shown.ends_with(&format!("debug/flint-games/{id}/{}", exe(CLI_BIN))),
+            "{shown}"
+        );
+        assert_eq!(doc["runs"][0]["binaries"], json!([PLAYER, CLI_BIN]));
+
+        let stock = plan(&project_with("stock_kept", None), engine(), "test", &args()).unwrap();
+        assert_eq!(stock.binary(CLI_BIN), debug.join(exe(CLI_BIN)));
     }
 
     /// A device name no launcher has as an option, or a line that isn't

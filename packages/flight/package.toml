@@ -1,0 +1,46 @@
+# Flight (#2346): a craft that flies with six degrees of freedom (a
+# spacecraft, an aircraft, a drone, a submarine) and its chase camera. The
+# walker's (`first-person`) and the car's (`vehicle`) counterpart for a body
+# that turns freely about all three of its axes. A feature: off unless a
+# game lists `flight = "*"`.
+#
+# The craft is a dynamic Rapier body whose velocity and spin the package
+# sets once a fixed step, before Rapier's step integrates them: Rapier's
+# solver then keeps it out of the walls (with CCD, so a boost doesn't
+# tunnel), it pushes other dynamic bodies, and physics draws it between
+# steps as it draws every dynamic body. Why not a kinematic body swept as
+# the walker is: the docs' page says.
+#
+# Its crate is in this folder: crates/flint-flight, whose `player` feature
+# is the subsystem (`flint_flight::player::PACKAGE`, named by `[rust]`
+# below) and the `flight` script module.
+
+[package]
+name = "flight"
+version = "0.1.0"
+tier = "feature"
+summary = "A six-degree-of-freedom craft on a Rapier body, flown at the fixed step, and its chase camera"
+engine = ">=0.1, <0.3"
+
+# Its craft is a Rapier body, and it reads that body's velocity and contacts
+[requires]
+physics = "*"
+
+[build]
+features = ["flight"]
+
+[rust]
+player = "flint-flight"
+
+[provides]
+crates = ["flint-flight"]
+components = ["flight_controller", "flight_input", "flight_state", "flight_camera"]
+script_modules = ["flight"]
+# Every function those modules declare (#1641)
+script_functions = ["flight_steer_toward", "flight_velocity"]
+
+# What a player built without it still knows (ADR 0137 decision 8): a
+# scene with the components above hears once that its craft sit unflown
+# (the body is still physics', so it drifts or falls as its rigidbody says).
+[without]
+does = "sit unflown"
