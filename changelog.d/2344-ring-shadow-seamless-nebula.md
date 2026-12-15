@@ -1,0 +1,4 @@
+### A space sky's ring shadows its planet, and the nebula has no seams (#2344)
+**Package.** engine
+**What changed.** A `sky` planet with a ring (`planet_ring_color` alpha over 0) now shows the ring's shadow across its day side, read from the same ringlets the ring draws, beside the planet's shadow on the ring it already had. The nebula and galaxy band no longer break into hairline seams along straight lines, most easily seen looking straight down: their noise hashes its lattice corners as integers now, so a nebula with the same fields draws a different (seamless) arrangement of clouds than it did. A sky that sets none of the space fields draws exactly what it drew. Space's ambient belongs on the sky: its `ambient_sky` / `ambient_ground` defaults are a day's and win over `[environment]`'s, so set both near black.
+**What to do.** If you tuned `nebula_offset` to frame a particular cloud, look at the scene again and pick a new offset.
