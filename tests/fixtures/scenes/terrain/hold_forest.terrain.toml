@@ -1,0 +1,54 @@
+# Hold's range with a stand of pines (#2268): `hold.terrain.toml`'s 1536 m
+# of gentle hills cut 3 x 3 into 512 m tiles, and one `[[scatter]]` rule
+# grown only within about 60 m of (1300, 768), the far point
+# `hold_forest.scene.toml` holds, a kilometre from its camera. The pines
+# hand over to cards at 250 m (the default), so past 354 m of the camera
+# a pine is an entity only if something else wants it.
+
+[meta]
+name = "hold_forest"
+version = "1.0.0"
+
+[seed]
+mode = "fixed"
+value = 2268
+
+[geometry]
+width = 1536.0
+depth = 1536.0
+height_scale = 40.0
+resolution = 97
+chunk_resolution = 16
+tiles = 3
+
+[[height_layers]]
+op = "noise"
+noise_type = "perlin"
+octaves = 3
+frequency = 2.0
+amplitude = 1.0
+blend = "add"
+
+[[splat_rules]]
+layer = 0
+height_max = 0.7
+
+[[splat_rules]]
+layer = 2
+height_min = 0.6
+
+# The stand round the far point; nowhere else
+[[scatter]]
+name = "pines"
+model = "pine"
+density = 0.01
+spacing = 8.0
+scale = [1.0, 1.0]
+collider = { radius = 0.4, height = 6.0 }
+impostor = { distance = 250.0, fade = 40.0 }
+
+[[scatter.falloff]]
+shape = "radial"
+center = [0.846354, 0.5]  # (1300, 768) on 1536 m
+radius = 0.039            # 60 m
+width = 0.0195            # thinning to nothing 30 m further
