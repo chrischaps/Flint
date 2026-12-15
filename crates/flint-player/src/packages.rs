@@ -92,7 +92,10 @@ pub const WITHOUT: &[Without] = generated::WITHOUT;
 /// may name them in any build, #727), and the line a scene that uses a
 /// package the run lacks hears, written from that package's manifest
 /// (`missing_features::unbuilt`, ADR 0137 decision 8, #1585), so the
-/// kernel names no package. It is always first.
+/// kernel names no package. That line is said by the walk of the builders
+/// (`subsystem::build_for_scene`), not registered as one: it builds no
+/// subsystem, so it has no name to give `flint describe` (#2204). It is
+/// always first.
 pub static ENGINE: Part = Part {
     name: "engine",
     register: |registry| {
@@ -103,7 +106,6 @@ pub static ENGINE: Part = Part {
                 registry.policy(policy);
             }
         }
-        registry.scene_subsystem(crate::player_app::missing_features::unbuilt);
         // The point for a package's scene panels (the Living Props panel,
         // #1558), which the packages after the kernel fill. A kernel type
         // since #1559: the player makes them only where a debug HUD is

@@ -426,3 +426,80 @@ fn one_file_in_full_has_the_loaded_values() {
         said(&o)
     );
 }
+
+/// #2214's done-when in small: `--files=map` lists every file `--files`
+/// lists, with the same kind and counts, and no entities, calls or tables;
+/// its `reaches[]` names each file once, with how many times, so two
+/// instances of one prefab are one edge. `--file` still gives one in full.
+#[test]
+fn the_map_is_every_file_with_its_counts_and_the_files_it_reaches() {
+    let game = game("map");
+    // A second kart from the same template: one edge, two times
+    let scene = format!("{SCENE}\n[prefabs.rival]\ntemplate = \"kart\"\nprefix = \"rival\"\n");
+    write(&game, "scenes/track.scene.toml", &scene);
+
+    let o = flint(&game, &["--json", "describe", "--files=map"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let map = json(&o);
+    let o = flint(&game, &["--json", "describe", "--files"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let detail = json(&o);
+    assert_eq!(map["project"]["form"], "map");
+    assert_eq!(detail["project"]["form"], "detail");
+
+    let files = |doc: &Value| doc["project"]["files"].as_array().unwrap().clone();
+    assert_eq!(files(&map).len(), files(&detail).len());
+    for (m, d) in files(&map).iter().zip(files(&detail).iter()) {
+        assert_eq!(m["path"], d["path"]);
+        assert_eq!(m["kind"], d["kind"]);
+        assert_eq!(m["counts"], d["counts"], "{}", m["path"]);
+        for key in ["entities", "tables", "calls", "declares", "flags"] {
+            assert!(m.get(key).is_none(), "{} has {key}", m["path"]);
+        }
+        let keys: BTreeSet<&str> = m.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(
+            keys.is_subset(&BTreeSet::from(["path", "kind", "counts", "reaches"])),
+            "{keys:?}"
+        );
+    }
+
+    let track = file(&map, "scenes/track.scene.toml");
+    assert_eq!(track["counts"]["entities"], 6, "{track:#}");
+    let reaches = track["reaches"].as_array().unwrap();
+    let karts: Vec<&Value> = reaches.iter().filter(|r| r["kind"] == "prefab").collect();
+    assert_eq!(karts.len(), 1, "{reaches:#?}");
+    assert_eq!(karts[0]["name"], "kart");
+    assert_eq!(karts[0]["path"], "prefabs/kart.prefab.toml");
+    assert_eq!(karts[0]["times"], 2);
+    assert!(
+        reaches
+            .iter()
+            .any(|r| r["kind"] == "script" && r["path"] == "scripts/race.rhai" && r["times"] == 1),
+        "{reaches:#?}"
+    );
+    let hud = file(&map, "scripts/race.rhai");
+    assert!(
+        hud["reaches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["kind"] == "ui" && r["path"] == "ui/race.ui.toml"),
+        "{hud:#}"
+    );
+
+    // Lighter than the detail, and `--file` still gives one file in full
+    let size = |v: &Value| serde_json::to_string(v).unwrap().len();
+    assert!(size(&map) < size(&detail));
+    let o = flint(
+        &game,
+        &["--json", "describe", "--file", "scenes/track.scene.toml"],
+    );
+    let one = json(&o);
+    assert_eq!(one["project"]["form"], "one");
+    let body = entity(file(&one, "scenes/track.scene.toml"), "rival_body");
+    assert_eq!(component(body, "collider")["values"]["shape"], "box");
+
+    // `map` only with `=`: a bare word after `--files` is not its value
+    let o = flint(&game, &["describe", "--files", "map"]);
+    assert!(!o.status.success(), "{}", said(&o));
+}

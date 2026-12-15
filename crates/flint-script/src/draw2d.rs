@@ -160,6 +160,45 @@ pub fn circle_path(cx: f32, cy: f32, radius: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
+/// An arc's middle line as a path, from `start_deg` to `end_deg` (degrees
+/// from 12 o'clock, clockwise, as [`ring_points`]), about one segment per
+/// 3 pt and never coarser than the ring it strokes. A whole turn is a
+/// closed path (its first point not repeated, `true`), any less an open
+/// one; a sweep of nothing is no path.
+pub fn arc_path(
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    start_deg: f32,
+    end_deg: f32,
+) -> (Vec<[f32; 2]>, bool) {
+    let r = radius.max(0.0);
+    let sweep = ring_sweep(start_deg, end_deg);
+    if sweep.is_nan() || sweep <= 0.0 {
+        return (Vec::new(), false);
+    }
+    let length = sweep.to_radians() * r;
+    let steps = ((length / 3.0).ceil() as usize)
+        .max(ring_steps(start_deg, end_deg))
+        .min(360);
+    let closed = sweep >= 360.0;
+    let last = if closed { steps - 1 } else { steps };
+    let path = (0..=last)
+        .map(|i| {
+            let a = (start_deg + sweep * i as f32 / steps as f32).to_radians();
+            [cx + r * a.sin(), cy - r * a.cos()]
+        })
+        .collect();
+    (path, closed)
+}
+
+/// Whether `[on, off]` is a dash pattern: two finite numbers, a dash
+/// longer than nothing and a gap of nothing or more (#2192). The draws'
+/// `dash` key and a UI style's `border_dash` both hold a value to it.
+pub fn is_dash([on, off]: [f32; 2]) -> bool {
+    on.is_finite() && off.is_finite() && on > 0.0 && off >= 0.0
+}
+
 fn dist(a: [f32; 2], b: [f32; 2]) -> f32 {
     ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt()
 }
@@ -317,6 +356,50 @@ mod tests {
         let whole = dash_path(&[[0.0, 0.0], [10.0, 0.0]], false, 3.0, 0.0);
         let total: f32 = whole.iter().map(|d| polyline_len(d)).sum();
         assert!(close(total, 10.0), "{whole:?}");
+    }
+
+    #[test]
+    fn an_arc_path_runs_its_sweep_on_its_radius() {
+        // A quarter from 12 to 3 o'clock, radius 40 round (100, 100)
+        let (path, closed) = arc_path(100.0, 100.0, 40.0, 0.0, 90.0);
+        assert!(!closed);
+        assert_eq!(path[0], [100.0, 60.0]);
+        let end = path.last().unwrap();
+        assert!(close(end[0], 140.0) && close(end[1], 100.0), "{end:?}");
+        for p in &path {
+            assert!(close(dist(*p, [100.0, 100.0]), 40.0), "{p:?}");
+        }
+        // Its length is the arc's, within the chords' shortfall
+        let want = std::f32::consts::FRAC_PI_2 * 40.0;
+        assert!(
+            (polyline_len(&path) - want).abs() < 0.05,
+            "{}",
+            polyline_len(&path)
+        );
+        // No finer than the ring it strokes: at least one step per 3 degrees
+        assert!(path.len() > ring_steps(0.0, 90.0));
+    }
+
+    #[test]
+    fn a_whole_turn_is_a_closed_path_and_no_sweep_none() {
+        let (path, closed) = arc_path(0.0, 0.0, 50.0, 30.0, 400.0);
+        assert!(closed);
+        assert_ne!(path.first(), path.last(), "the first point is not repeated");
+        assert!(arc_path(0.0, 0.0, 50.0, 90.0, 90.0).0.is_empty());
+        assert!(arc_path(0.0, 0.0, 50.0, 90.0, 10.0).0.is_empty());
+    }
+
+    #[test]
+    fn a_dash_is_on_above_nothing_and_off_nothing_or_more() {
+        assert!(is_dash([6.0, 4.0]) && is_dash([6.0, 0.0]));
+        for bad in [
+            [0.0, 4.0],
+            [6.0, -1.0],
+            [f32::NAN, 4.0],
+            [6.0, f32::INFINITY],
+        ] {
+            assert!(!is_dash(bad), "{bad:?}");
+        }
     }
 
     #[test]

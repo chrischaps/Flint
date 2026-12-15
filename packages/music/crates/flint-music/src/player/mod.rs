@@ -58,7 +58,7 @@ impl Package for Music {
     /// as a loop does: no game state pauses it.
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(for_scene)
+            .named_subsystem(MusicSubsystem::NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&conducted::CONDUCTED])
             .every_scene_modules(&[&music_module::MUSIC_MODULE])

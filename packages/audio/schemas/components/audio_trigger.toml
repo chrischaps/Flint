@@ -4,10 +4,10 @@
 description = "Sounds played on collision, interaction or entering a trigger, each with the trigger's volume, pitch, bus and distances"
 
 [component.audio_trigger.fields]
-on_collision = { type = "string", description = "Sound on collision start" }
-on_interact = { type = "string", description = "Sound when the player presses `interact` within the entity's `interactable` reach (its `range`, 3 m without one, while `enabled`): the rule a script's `on_interact` is called by" }
-on_enter = { type = "string", description = "Sound when entering trigger" }
-on_exit = { type = "string", description = "Sound when exiting trigger" }
+on_collision = { type = "asset", kind = "audio", description = "Sound on collision start: found as `audio_source.file` is, a path from the scene or a name in an `audio/` folder the scene can see (#2182)" }
+on_interact = { type = "asset", kind = "audio", description = "Sound when the player presses `interact` within the entity's `interactable` reach (its `range`, 3 m without one, while `enabled`): the rule a script's `on_interact` is called by" }
+on_enter = { type = "asset", kind = "audio", description = "Sound when entering trigger" }
+on_exit = { type = "asset", kind = "audio", description = "Sound when exiting trigger" }
 volume = { type = "f32", default = 1.0, min = 0.0, max = 2.0, description = "Volume multiplier for each of the trigger's sounds" }
 pitch = { type = "f32", default = 1.0, min = 0.1, max = 4.0, description = "Playback rate multiplier for each of its sounds" }
 bus = { type = "string", default = "sfx", description = "Mixer bus: sfx, music, or one the game declares in flint.toml under [audio.buses]; an unknown name is reported once and plays on sfx" }

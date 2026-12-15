@@ -749,10 +749,7 @@ impl TextScale {
     /// The rung and scale of text asked for at `size` points. A whole size,
     /// and one that isn't [`Self::drawable`], is laid out as asked.
     pub fn of(size: f32) -> Self {
-        let exact = Self {
-            rung: size,
-            scale: 1.0,
-        };
+        let exact = Self::exact(size);
         if !Self::drawable(size) || size.fract() == 0.0 {
             return exact;
         }
@@ -769,6 +766,15 @@ impl TextScale {
         Self {
             rung,
             scale: size / rung,
+        }
+    }
+
+    /// Text laid out and drawn at `size` points, off the ladder: text on a
+    /// plane, whose em is held to whole pixels instead (`world_text`).
+    pub fn exact(size: f32) -> Self {
+        Self {
+            rung: size,
+            scale: 1.0,
         }
     }
 

@@ -30,7 +30,7 @@ impl Package for CavePackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .render_feature(crate::render::CaveFeature::make)
-            .scene_subsystem(for_scene)
+            .named_subsystem(crate::PACKAGE_NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&CAVE_MODULE]);
     }

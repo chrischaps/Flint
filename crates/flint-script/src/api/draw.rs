@@ -24,6 +24,7 @@ use super::opts::{
     measure_text_with, read_opts, warn_opts, Opts, Problem, Rounding, TextOpts, TEXT_KEYS, WHITE,
 };
 use crate::context::DrawCommand;
+use crate::draw2d::arc_path;
 use rhai::{Dynamic, Map};
 
 #[inline]
@@ -47,8 +48,7 @@ const RECT: &[&str] = &["color", "rounding", "layer"];
 const RECT_OUTLINE: &[&str] = &["color", "thickness", "rounding", "dash", "layer"];
 const GRADIENT: &[&str] = &["from", "to", "vertical", "layer"];
 const FILL: &[&str] = &["color", "layer"];
-const STROKE: &[&str] = &["color", "thickness", "layer"];
-/// A line's and a circle's outline: a stroke that can be dashed.
+/// A line's, a circle's outline and an arc: a stroke that can be dashed.
 const DASHED: &[&str] = &["color", "thickness", "dash", "layer"];
 const POLYGON_OUTLINE: &[&str] = &["color", "thickness", "closed", "dash", "layer"];
 const SPRITE: &[&str] = &["uv", "color", "layer"];
@@ -269,7 +269,9 @@ fn ring(
     );
 }
 
-/// An arc: a ring centred on `radius`, `thickness` wide.
+/// An arc: a ring centred on `radius`, `thickness` wide. A dashed one
+/// (#2208) is its middle line as a path, stroked `thickness` wide and cut
+/// as `draw_polygon_outline` cuts it: the same band, in pieces.
 #[allow(clippy::too_many_arguments)]
 fn arc(
     call: &mut Call<'_>,
@@ -280,8 +282,25 @@ fn arc(
     end_deg: f64,
     color: [f32; 4],
     thickness: f32,
+    dash: Option<[f32; 2]>,
     layer: i32,
 ) {
+    if let Some(dash) = dash {
+        let (cx, cy, r) = (cx as f32, cy as f32, radius as f32);
+        let (points, closed) = arc_path(cx, cy, r, start_deg as f32, end_deg as f32);
+        if points.len() >= 2 {
+            let cmd = DrawCommand::PolygonOutline {
+                points,
+                color,
+                thickness,
+                closed,
+                dash: Some(dash),
+                layer,
+            };
+            push(call, cmd);
+        }
+        return;
+    }
     let half = thickness * 0.5;
     let r_inner = (radius as f32 - half).max(0.0);
     let r_outer = radius as f32 + half;
@@ -970,13 +989,13 @@ pub(crate) fn register(api: &mut ScriptApi) {
         |call, (cx, cy, radius, start_deg, end_deg, r, g, b, a, thickness, layer)| {
             let color = rgba(r, g, b, a);
             let (t, l) = (thickness as f32, layer as i32);
-            arc(call, cx, cy, radius, start_deg, end_deg, color, t, l);
+            arc(call, cx, cy, radius, start_deg, end_deg, color, t, None, l);
         },
     );
 
     m.func(
         "draw_arc",
-        "Stroke an arc of a circle; opts: color, thickness (points, 1), layer.",
+        "Stroke an arc of a circle; opts: color, thickness (points, 1), dash ([on, off] in points; solid when left out), layer.",
     )
     .arg("cx", Num)
     .arg("cy", Num)
@@ -985,9 +1004,9 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("end_deg", Num)
     .arg("opts", MapKind)
     .run(|call, (cx, cy, radius, start_deg, end_deg, map)| {
-        let o = opts(call, "draw_arc", &map, STROKE);
-        let (color, t, l) = (o.color(), o.thickness(), o.layer());
-        arc(call, cx, cy, radius, start_deg, end_deg, color, t, l);
+        let o = opts(call, "draw_arc", &map, DASHED);
+        let (color, t, dash, l) = (o.color(), o.thickness(), o.dashes(), o.layer());
+        arc(call, cx, cy, radius, start_deg, end_deg, color, t, dash, l);
     });
 
     m.func(

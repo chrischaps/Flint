@@ -32,7 +32,7 @@ impl Package for PanelsPackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .view_composer(PanelComposer::make)
-            .scene_subsystem(for_scene)
+            .named_subsystem(crate::PACKAGE_NAME, for_scene)
             .script_modules(&[&PANELS_MODULE]);
     }
 }

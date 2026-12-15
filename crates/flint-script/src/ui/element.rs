@@ -230,15 +230,18 @@ pub enum StyleValue {
     Bool(bool),
     /// Drop shadow `[dx, dy, r, g, b, a]`: offset plus colour
     Shadow(f32, f32, [f32; 4]),
+    /// Two numbers: a border's dashes, `[on, off]` in points (#2208)
+    Pair([f32; 2]),
 }
 
 impl StyleValue {
     /// Interpret a numeric array the way `.style.toml` and
-    /// `ui_set_style_array` do: 3 values → opaque `Color`, 4 values →
-    /// `Color` (also used for `padding` and `uv`), 6 values → `Shadow`
-    /// `[dx, dy, r, g, b, a]`.
+    /// `ui_set_style_array` do: 2 values → `Pair` (`border_dash`),
+    /// 3 values → opaque `Color`, 4 values → `Color` (also used for
+    /// `padding` and `uv`), 6 values → `Shadow` `[dx, dy, r, g, b, a]`.
     pub fn from_numbers(values: &[f32]) -> Option<Self> {
         match values {
+            [a, b] => Some(StyleValue::Pair([*a, *b])),
             [r, g, b] => Some(StyleValue::Color([*r, *g, *b, 1.0])),
             [r, g, b, a] => Some(StyleValue::Color([*r, *g, *b, *a])),
             [dx, dy, r, g, b, a] => Some(StyleValue::Shadow(*dx, *dy, [*r, *g, *b, *a])),

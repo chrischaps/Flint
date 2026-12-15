@@ -1057,6 +1057,257 @@ fn a_requirement_edit_warns_in_check_and_build_clears_it() {
     assert!(stale_of(&game).is_empty(), "flint build clears it");
 }
 
+/// The toy fixture as a game's own package in `game`'s `packages/toy/`:
+/// `tier = "game"`, no `[build]`, its `[requires]` physics `requires`, and
+/// its crate written as `flint init --package` writes one (nothing
+/// inherited, the engine's crates by path), so `flint-physics` is a path
+/// into this engine: Measured real case 2a of ADR 0145.
+fn game_toy(game: &Path, requires: &str) -> PathBuf {
+    let pkg = game.join("packages/toy");
+    let _ = std::fs::remove_dir_all(&pkg);
+    copy_dir(&repo().join("tests/fixtures/packages/toy"), &pkg);
+    let file = pkg.join("package.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let text: String = text
+        .lines()
+        .filter(|l| l.trim() != "[build]" && !l.starts_with("features = "))
+        .map(|l| {
+            if l.starts_with("engine = ") {
+                format!("engine = \"{}\"\n", engine_range())
+            } else if l.starts_with("tier = ") {
+                "tier = \"game\"\n".to_string()
+            } else if l.starts_with("physics = ") {
+                format!("physics = \"{requires}\"\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect();
+    std::fs::write(&file, text).unwrap();
+    let engine = repo().to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        pkg.join("crates/flint-toy/Cargo.toml"),
+        format!(
+            "[package]\nname = \"flint-toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+             publish = false\n\n[features]\nplayer = [\"dep:flint-script\", \"dep:flint-physics\"]\n\
+             cli = [\"dep:clap\", \"dep:anyhow\", \"dep:serde_json\"]\n\n[dependencies]\n\
+             flint-package = {{ path = \"{engine}/crates/flint-package\" }}\n\
+             flint-core = {{ path = \"{engine}/crates/flint-core\" }}\n\
+             flint-script = {{ path = \"{engine}/crates/flint-script\", optional = true }}\n\
+             flint-physics = {{ path = \"{engine}/packages/physics/crates/flint-physics\", \
+             optional = true }}\n\
+             toml = \"0.8\"\nclap = {{ version = \"4.5\", features = [\"derive\"], optional = true }}\n\
+             anyhow = {{ version = \"1.0\", optional = true }}\n\
+             serde_json = {{ version = \"1.0\", optional = true }}\n"
+        ),
+    )
+    .unwrap();
+    pkg
+}
+
+/// #2199's done-when, the dry run: a game's own package whose crate
+/// depends on `flint-physics`, with `physics` from a `path` source a patch
+/// past the carried one. Its crate is written out pointed at the sourced
+/// copy and the launcher's line names that copy, so one player links one
+/// `flint-physics`; every other reader keeps the package where it lies
+/// (`flint package list`, the lock); a `[requires]` range the new version
+/// misses is refused naming both.
+#[test]
+fn a_game_package_on_a_replaced_crate_is_pointed_at_the_copy() {
+    let dir = scratch("game_dependent");
+    let bumped = physics_bumped(&dir.join("physics-local"));
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        "physics = { version = \"*\", path = \"../physics-local\" }\ntoy = \"*\"",
+    );
+    game_toy(&game, "*");
+
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(o.status.success(), "{}", said(&o));
+    let said_lines = lines(&doc);
+    assert!(
+        said_lines.contains("toy 0.1.0 (the game's own) written out to")
+            && said_lines.contains("depend on physics's"),
+        "{said_lines}"
+    );
+    // The copy: its manifest and crates only, its physics line the source's
+    let copy = game.join(".flint/packages/toy-0.1.0");
+    assert!(copy.join("package.toml").is_file());
+    assert!(!copy.join("schemas").exists(), "schemas are read in place");
+    let written = std::fs::read_to_string(copy.join("crates/flint-toy/Cargo.toml")).unwrap();
+    let t: toml::Table = written.parse().unwrap();
+    let physics_path = t["dependencies"]["flint-physics"]["path"].as_str().unwrap();
+    assert!(
+        physics_path.ends_with(&format!(
+            ".flint/packages/physics-{bumped}/crates/flint-physics"
+        )),
+        "{physics_path}"
+    );
+    assert!(written.contains("version = \"0.1.0+p"), "{written}");
+    // The launcher's line names the copy, not the game's folder
+    let toy_line = doc["launcher"]["crates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "flint-toy")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    assert!(
+        toy_line["path"]
+            .as_str()
+            .unwrap()
+            .ends_with(".flint/packages/toy-0.1.0/crates/flint-toy"),
+        "{toy_line}"
+    );
+    // The record says what it is; nothing else reads the copy
+    let record = std::fs::read_to_string(game.join(".flint/packages/sources.toml")).unwrap();
+    assert!(record.contains("source = \"game\""), "{record}");
+    let o = flint(&game, &cache, &["--json", "package", "list"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let listed: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let toy = listed["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "toy")
+        .unwrap_or_else(|| panic!("{listed:#}"));
+    assert!(toy["source"].is_null(), "{toy}");
+    let file = toy["file"].as_str().unwrap().replace('\\', "/");
+    assert!(
+        file.ends_with("packages/toy/package.toml") && !file.contains(".flint"),
+        "{file}"
+    );
+    let lock = lock_toml(&game);
+    assert_eq!(
+        lock["packages"]["toy"]["source"].as_str(),
+        Some("game"),
+        "{lock:#?}"
+    );
+    // `flint check` reads the record and the game's folder without a
+    // complaint: its one error is that this test's flint lacks the toy
+    let o = flint(&game, &cache, &["--json", "check"]);
+    let checked: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let codes: Vec<&str> = checked["diagnostics"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{checked:#}"))
+        .iter()
+        .filter_map(|d| d["code"].as_str())
+        .collect();
+    assert!(codes.iter().all(|c| *c == "unbuilt-package"), "{checked:#}");
+
+    // A range the new physics misses: refused, both named
+    let carried = {
+        let mut v = semver::Version::parse(&bumped).unwrap();
+        v.patch -= 1;
+        v.to_string()
+    };
+    game_toy(&game, &format!("={carried}"));
+    let (o, doc) = plan(&game, &cache, &[]);
+    assert!(!o.status.success());
+    let text = refusal(&o, &doc);
+    assert!(
+        text.contains(&format!("requires physics \"={carried}\""))
+            && text.contains(&format!("physics {bumped}")),
+        "{text}"
+    );
+}
+
+/// #2199's done-when, the real build: a 2d game (most standard packages
+/// left out) with `physics` from a bumped `path` source and its own toy
+/// package on `flint-physics` builds, and the player it links holds one
+/// `flint-physics`, the source's: its dep-info names the copy's sources and
+/// never the engine's. Its own `CARGO_TARGET_DIR`: a cold debug build.
+#[test]
+#[ignore]
+fn a_game_package_on_a_replaced_crate_builds_linking_one_physics() {
+    let dir = scratch("game_dependent_build");
+    let bumped = physics_bumped(&dir.join("physics-local"));
+    let cache = dir.join("cache");
+    let target = std::env::temp_dir().join("flint-sources-game-dependent-target");
+    let o = Command::new(FLINT)
+        .args(["init", "game", "--template", "2d"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("game");
+    let text = std::fs::read_to_string(game.join("flint.toml")).unwrap();
+    let at = text.find("[packages]").unwrap();
+    let kept: String = text[at..]
+        .lines()
+        .skip(1)
+        .filter(|l| !l.starts_with("physics ") && !l.starts_with("first-person "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    set_packages(
+        &game,
+        &format!("{kept}physics = {{ version = \"*\", path = \"../physics-local\" }}\ntoy = \"*\""),
+    );
+    game_toy(&game, "*");
+
+    let o = Command::new(FLINT)
+        .args(["build"])
+        .current_dir(&game)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("FLINT_PACKAGE_CACHE", &cache)
+        .env_remove("FLINT_PACKAGE_SOURCE")
+        .output()
+        .unwrap();
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    assert!(
+        text.contains(&format!("Compiling flint-physics v{bumped}+p")),
+        "{text}"
+    );
+    assert!(text.contains("Compiling flint-toy v0.1.0+p"), "{text}");
+
+    // What the player links, by its dep-info: one flint-physics, the copy.
+    // The launcher's player, named for its crate (#2216)
+    let deps = std::fs::read_to_string(target.join("debug/flint-launch-game-player.d"))
+        .unwrap()
+        .replace('\\', "/");
+    let copy = format!("physics-{bumped}/crates/flint-physics/src/");
+    let engine = format!(
+        "{}/packages/physics/crates/flint-physics/src/",
+        repo().to_string_lossy().replace('\\', "/")
+    );
+    assert!(deps.contains(&copy), "no {copy} in the player's dep-info");
+    assert!(
+        !deps.contains(&engine),
+        "the player links the engine's flint-physics too: {engine}"
+    );
+    assert!(
+        deps.contains("toy-0.1.0/crates/flint-toy/src/"),
+        "the toy from its written copy"
+    );
+
+    // The built flint knows both: physics from the folder, the toy as the
+    // game's. The game's own, in its folder of the profile's (#2216)
+    let built = target
+        .join("debug/flint-games/game")
+        .join(format!("flint{}", std::env::consts::EXE_SUFFIX));
+    let o = Command::new(&built)
+        .args(["--json", "package", "list", "--built"])
+        .current_dir(&game)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let listed: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let find = |name: &str| {
+        listed["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{name}: {listed:#}"))
+    };
+    assert_eq!(find("physics")["version"], bumped.as_str());
+    assert!(find("toy")["source"].is_null());
+    assert_eq!(listed["built"], true, "{listed:#}");
+    let _ = std::fs::remove_dir_all(&target);
+}
+
 // ── #2198: a game's own binary and a package from a source ───────────
 
 /// The toy game's own `flint` (#1532): the generated launcher's `flint.rs`,

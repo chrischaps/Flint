@@ -5,6 +5,7 @@
 //! flint describe            # a line a section: how many of each, and what's left out
 //! flint describe --json     # the document
 //! flint describe --files    # and the project's files: what each holds (#2185)
+//! flint describe --files=map   # only their kinds, counts and the files each reaches (#2214)
 //! flint describe --file scenes/track.scene.toml   # one of them in full, with values
 //! flint describe --book      # the book's frame page: stages against perf phases (#2260)
 //! ```
@@ -15,7 +16,9 @@
 //! owners and the file and line each is written at, a script's calls and
 //! loads, and what each file reaches for, all joined to the sections
 //! below by name. (Not `--project`: that is the global flag naming the
-//! project's folder.)
+//! project's folder.) `--files=map` is the same `project` with each file
+//! as its kind, counts and the files it reaches: the map a viewer draws
+//! first, from which it asks `--file` for the one it zooms into.
 //!
 //! Someone learning the engine, or a tool drawing it, would otherwise run
 //! six commands and join their output by guesswork. Here each part names
@@ -85,9 +88,11 @@
 //! **`version`** is the document's shape: a section or field taken away
 //! or changed in meaning moves it; one added doesn't.
 //!
-//! What it can't say yet: a scene subsystem is named only once it is built
-//! for a scene, so `subsystems[]` is each registered builder by package
-//! and order; which stages a subsystem hears is the stages ticket's
+//! **`subsystems[]`** is each registered builder by package and order,
+//! with `name`, the name its subsystem gives once built (#2204: a builder
+//! registers it, `Registry::named_subsystem`, and the player holds the two
+//! to each other), so a debug key's `owner` joins it (`player` for the
+//! player's own). What it can't say yet: which stages a subsystem hears
 //! (#2183).
 
 use crate::output::{self, Answer};
@@ -107,9 +112,12 @@ mod glossary;
 pub struct DescribeArgs {
     /// The project's files too, under `project.files[]`: what each holds,
     /// where each part is written and what it reaches for (#2185). Every
-    /// scene's entities and components, without their values
-    #[arg(long)]
-    pub files: bool,
+    /// scene's entities and components, without their values.
+    /// `--files=map`: each file's kind, counts and the files it reaches,
+    /// no entities (#2214)
+    #[arg(long, value_enum, value_name = "FORM", num_args = 0..=1,
+          require_equals = true, default_missing_value = "detail")]
+    pub files: Option<FilesForm>,
 
     /// One of the project's files in full, its path from the project root:
     /// `--files` with each component's values as the loaded scene holds
@@ -130,6 +138,16 @@ pub struct DescribeArgs {
     pub check_book: Option<std::path::PathBuf>,
 }
 
+/// How much of each file `--files` gives.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
+pub enum FilesForm {
+    /// Every file in detail: entities, components, calls, reaches
+    Detail,
+    /// Each file's kind, counts and the files it reaches: the project's
+    /// map, a fraction of the size
+    Map,
+}
+
 pub fn run(args: DescribeArgs) -> Result<()> {
     if let Some(dir) = args.check_book.as_deref() {
         return book::run(dir, true);
@@ -144,7 +162,10 @@ pub fn run(args: DescribeArgs) -> Result<()> {
     let mut doc = document(&read, in_use.as_ref(), &schemas, &crate::command_tree());
     let wanted = match args.file.as_deref() {
         Some(one) => Some(files::Wanted::One(one.trim_start_matches("./"))),
-        None => args.files.then_some(files::Wanted::All),
+        None => args.files.map(|form| match form {
+            FilesForm::Detail => files::Wanted::All,
+            FilesForm::Map => files::Wanted::Map,
+        }),
     };
     if let Some(wanted) = wanted {
         let described = files::describe(&project, &read, in_use.as_ref(), wanted)?;
@@ -363,12 +384,15 @@ fn render_passes() -> Vec<Value> {
 }
 
 /// Each scene subsystem builder the run's packages registered, by package
-/// and the order the player asks them at a scene's entry.
+/// and the order the player asks them at a scene's entry, with the name of
+/// the subsystem it builds (#2204): what `Subsystem::name` gives once a
+/// scene builds it, so a profiler scope's or a debug-key group's `owner`
+/// joins it. `null` for a builder registered without one.
 fn subsystems() -> Vec<Value> {
     flint_player::packages::registry()
-        .builders()
+        .subsystem_builders()
         .enumerate()
-        .map(|(order, (package, _))| json!({ "package": package, "order": order }))
+        .map(|(order, b)| json!({ "name": b.name, "package": b.package, "order": order }))
         .collect()
 }
 
@@ -669,6 +693,10 @@ fn files_text(project: &Value, files: &[Value]) -> String {
     out
 }
 
+/// The `owner` of the player's own debug keys: no subsystem's.
+#[cfg(test)]
+const DEBUG_KEYS_OF_THE_PLAYER: &str = "player";
+
 /// Each reference in `doc` whose target has no entry: `crates[3].package:
 /// no package `x``. What the join test holds to empty (#2184), and holds
 /// to catch a planted break.
@@ -688,6 +716,9 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     let crates = names("crates", "name");
     let stages = names("stages", "label");
     let phases = names("phases", "label");
+    // A debug key's owner is a subsystem, or the player's own (#2204)
+    let mut owners = names("subsystems", "name");
+    owners.insert(DEBUG_KEYS_OF_THE_PLAYER.to_string());
     let mut out = Vec::new();
     let mut each =
         |section: &str, key: &str, targets: &std::collections::BTreeSet<String>, what| {
@@ -710,6 +741,7 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("callbacks", "package", &packages, "package");
     each("env", "package", &packages, "package");
     each("debug_keys", "package", &packages, "package");
+    each("debug_keys", "owner", &owners, "subsystem");
     each("script_api", "module", &modules, "script module");
     each("step_stages", "within", &stages, "stage");
     each("stages", "phase", &phases, "phase");
@@ -717,6 +749,17 @@ pub(crate) fn unresolved(doc: &Value) -> Vec<String> {
     each("scene_tables", "package", &packages, "package");
     each("archetypes", "package", &packages, "package");
     each("commands", "package", &packages, "package");
+    // Every subsystem is named (#2204)
+    for (i, e) in doc["subsystems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if !e["name"].is_string() {
+            out.push(format!("subsystems[{i}].name: none"));
+        }
+    }
     // Every phase a stage's calls are counted in (#2260)
     for (i, s) in doc["stages"].as_array().into_iter().flatten().enumerate() {
         let listed = s["phases"].as_array();
@@ -1017,6 +1060,14 @@ mod tests {
         planted(
             &|d| d["crates"][0]["package"] = json!("nowhere"),
             "no package `nowhere`",
+        );
+        planted(
+            &|d| d["debug_keys"][0]["owner"] = json!("noone"),
+            "no subsystem `noone`",
+        );
+        planted(
+            &|d| d["subsystems"][0]["name"] = Value::Null,
+            "subsystems[0].name: none",
         );
         planted(
             &|d| d["script_api"][0]["module"] = json!("nomodule"),

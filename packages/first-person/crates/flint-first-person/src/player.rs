@@ -35,7 +35,9 @@ impl Package for FirstPersonPackage {
     /// Its builder and the line for a project that leaves it out. It has
     /// no policy of its own: the walk pauses with physics.
     fn register(&self, registry: &mut Registry) {
-        registry.scene_subsystem(for_scene).when_left_out(left_out);
+        registry
+            .named_subsystem(PACKAGE_NAME, for_scene)
+            .when_left_out(left_out);
     }
 }
 

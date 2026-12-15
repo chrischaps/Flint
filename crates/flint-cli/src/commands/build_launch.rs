@@ -55,6 +55,9 @@ pub(super) struct Crate {
     /// build has, then those of each `[with.<other>]` whose other package
     /// the build lists.
     pub features: Vec<String>,
+    /// The folder its line names: its package's `crates/<name>/`, or the
+    /// copy a source build wrote out of a game's own package (#2199).
+    pub path: PathBuf,
 }
 
 /// The id a launcher is named by: the project's `[project] id`, else its
@@ -83,7 +86,9 @@ fn slashed(path: &Path) -> String {
 
 /// The launcher for `own`, the game packages with Rust the build lists;
 /// `listed` says whether a package is in the build (a `[with]` part's
-/// other package).
+/// other package); `written` is each game package crate a source build
+/// wrote out (#2199, [`super::sources::Sourced::crates`]), named in place
+/// of its folder in the game's `packages/`.
 pub(super) fn plan(
     project: &Project,
     engine: &Path,
@@ -91,6 +96,7 @@ pub(super) fn plan(
     player: &Features,
     cli: &Features,
     listed: &dyn Fn(&str) -> bool,
+    written: &BTreeMap<String, PathBuf>,
 ) -> Result<Launch> {
     let id = id_of(project);
     let krate = format!("flint-launch-{id}");
@@ -124,6 +130,11 @@ pub(super) fn plan(
                     project::shown(&dir)
                 );
             }
+            // Its copy, pointed at a replaced package's (#2199)
+            let dir = match written.get(&name) {
+                Some(copy) if p.source.is_none() => normal(copy),
+                _ => dir,
+            };
             deps.push_str(&format!(
                 "{name} = {{ path = \"{}\", features = {features:?} }}\n",
                 slashed(&dir)
@@ -132,6 +143,7 @@ pub(super) fn plan(
                 package: p.name.clone(),
                 name,
                 features,
+                path: dir,
             });
         }
         let lib = |c: &String| c.replace('-', "_");

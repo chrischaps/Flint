@@ -290,6 +290,101 @@ pub(crate) fn rhai_refs(source: &str) -> Vec<String> {
     out
 }
 
+/// The functions that play a sound a script names, and which argument
+/// names it: `play_sound("bell")`, `play_sound_at("bell", x, y, z, ..)`,
+/// `play_sound_on(id, "whistle", ..)`.
+const PLAYS_A_SOUND: &[(&str, usize)] = &[
+    ("play_sound", 0),
+    ("play_sound_at", 0),
+    ("play_sound_on", 1),
+];
+
+/// The sounds a script plays by a string literal, extension or not (#2182):
+/// the player finds `play_sound("bell")` as `audio/bell.ogg`, so `bell` is a
+/// sound here though it doesn't look like a file. Only a plain literal in
+/// the sound's place counts (`"bell"`, not `"bell_" + n`); a call in a
+/// comment counts too, as [`rhai_refs`] counts a comment's literal.
+pub(crate) fn rhai_sounds(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = source[from..].find("play_sound").map(|i| from + i) {
+        from = at + "play_sound".len();
+        // A whole name, called as a function (not `obj.play_sound(..)`)
+        let before = at.checked_sub(1).map(|i| bytes[i]);
+        if before.is_some_and(|b| is_ident(b) || b == b'.') {
+            continue;
+        }
+        let name_end = (from..bytes.len())
+            .find(|&i| !is_ident(bytes[i]))
+            .unwrap_or(bytes.len());
+        let Some(&(_, wanted)) = PLAYS_A_SOUND
+            .iter()
+            .find(|(f, _)| *f == &source[at..name_end])
+        else {
+            continue;
+        };
+        let rest = source[name_end..].trim_start();
+        let Some(args) = rest.strip_prefix('(') else {
+            continue;
+        };
+        if let Some(name) = nth_argument(args, wanted).and_then(plain_literal) {
+            if !name.is_empty() && !name.contains("://") && !name.contains(char::is_whitespace) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The text of the `n`th argument of a call whose arguments start at
+/// `args` (just past its `(`), trimmed; `None` when the call ends first.
+/// Brackets nest and a string's commas and brackets are its own.
+fn nth_argument(args: &str, n: usize) -> Option<&str> {
+    let mut depth = 0usize;
+    let mut index = 0;
+    let mut start = 0;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (i, c) in args.char_indices() {
+        if in_string {
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                '\n' => return None,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ',' | ')' if depth == 0 => {
+                if index == n {
+                    return Some(args[start..i].trim());
+                }
+                if c == ')' {
+                    return None;
+                }
+                index += 1;
+                start = i + 1;
+            }
+            ';' => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The text of `arg` when it is one string literal and nothing more.
+fn plain_literal(arg: &str) -> Option<&str> {
+    let inner = arg.strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.contains(['"', '\\'])).then_some(inner)
+}
+
 /// Whether a string a script holds names a sound file: what `play_sound`
 /// and `play_sound_at` take.
 fn is_sound_file(name: &str) -> bool {
@@ -396,6 +491,8 @@ pub(super) fn check(
     let nothing = Asked::new();
     for path in files {
         let shown = subject.path(path);
+        // The sounds a script plays by a bare name (#2182)
+        let mut played = BTreeSet::new();
         // A scene this run checks has its typed fields asked of the resolver
         let is_scene = subject.scenes.contains(path);
         let refs: Vec<Reference> = if is_scanned_toml(path) {
@@ -422,8 +519,11 @@ pub(super) fn check(
             let Ok(bytes) = vfs::read(&shown) else {
                 continue;
             };
-            rhai_refs(&String::from_utf8_lossy(&bytes))
+            let source = String::from_utf8_lossy(&bytes);
+            played.extend(rhai_sounds(&source));
+            rhai_refs(&source)
                 .into_iter()
+                .chain(played.iter().cloned())
                 .map(|name| Reference {
                     name,
                     at: Vec::new(),
@@ -470,7 +570,7 @@ pub(super) fn check(
                 continue;
             }
             let name = &reference.name;
-            if path.ends_with(".rhai") && is_sound_file(name) {
+            if path.ends_with(".rhai") && (is_sound_file(name) || played.contains(name)) {
                 let scopes = match sound_scopes.as_slice() {
                     // No scene in hand: as if one stood beside the script
                     [] => vec![AssetScope::for_scene(&shown.with_extension("scene.toml"))],
@@ -553,6 +653,58 @@ mod tests {
             rhai_refs(src),
             ["textures/rain_drop.png", "c.png", "title_setdrift.png"]
         );
+    }
+
+    /// #2182: the sound a play function is given as a plain literal, in
+    /// its place, extension or not; nothing else a script says.
+    #[test]
+    fn a_play_functions_sound_is_its_literal_in_the_sounds_place() {
+        let src = r#"
+            play_sound("bell");
+            play_sound ( "chime", #{ volume: 0.5, bus: "sfx" } );
+            play_sound_at("plink", pos.x, f(1, 2), 0.0, 0.8);
+            play_sound_on(get_entity("rotor, main"), "rotor", #{ looping: true });
+            play_sound_on(self_entity(), "whistle");
+            play_sound("audio/claps.ogg", 1.0, 1.2);
+            play_sound("step_" + n);
+            play_sound(name);
+            play_sound_at(x, 0.0, 0.0, 0.0, 1.0);
+            my_play_sound("not_this");
+            obj.play_sound("nor_this");
+            stop_sound("music");
+            play_sound_on("sfx");
+            // play_sound("calls")
+        "#;
+        assert_eq!(
+            rhai_sounds(src),
+            [
+                "bell",
+                "chime",
+                "plink",
+                "rotor",
+                "whistle",
+                "audio/claps.ogg",
+                "calls"
+            ]
+        );
+    }
+
+    /// #2182: a bare name a script plays is held to the sound search, so a
+    /// scene's pack follows it to its file, and a name no file answers is
+    /// told, as one with an extension is. A string that isn't played, a
+    /// bus or a group, is nobody's sound.
+    #[test]
+    fn a_bare_sound_a_script_plays_is_looked_for() {
+        let found = missing(&[
+            (
+                "scripts/bells.rhai",
+                r#"play_sound("bell", #{ bus: "sfx" });
+                   play_sound_on(self_entity(), "gone", #{ group: "music" });
+                   let bus = "ambience";"#,
+            ),
+            ("audio/bell.ogg", ""),
+        ]);
+        assert_eq!(found, [pair("scripts/bells.rhai", "gone")]);
     }
 
     /// What the pass finds in `files`, as a bundle holds them: `(file,
@@ -866,6 +1018,10 @@ path = \"rock_color.png\"
             ("click.wav", Some("scripts/click.wav"), false),
             ("thud.wav", Some("models/thud.wav"), false),
             ("gone.wav", None, false),
+            // #2182: a bare name, as the player finishes it
+            ("knock", Some("audio/knock.wav"), true),
+            ("rain", Some("levels/audio/rain.wav"), true),
+            ("hush", None, false),
         ];
         let script: String = cases
             .iter()

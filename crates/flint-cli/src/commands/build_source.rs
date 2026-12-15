@@ -31,9 +31,12 @@
 //! `<version>+g<commit, 12 hex>` (`+p<files hash>` for a folder), which
 //! never equals a carried crate's. A carried package that depends on a
 //! replaced one is written out too (`+e<files hash>`), its dependency
-//! pointed at the new copy, so one player never links both. The record of
-//! what was written is `.flint/packages/sources.toml`, which every reader
-//! of a game's packages takes ([`flint_core::package::Packages::read_for`]).
+//! pointed at the new copy, so one player never links both; so is a game's
+//! own package whose crate does (#2199: `+p<files hash>`, its manifest and
+//! crates only), which only the launcher's line names: every other reader
+//! takes it where it lies. The record of what was written is
+//! `.flint/packages/sources.toml`, which every reader of a game's packages
+//! takes ([`flint_core::package::Packages::read_for`]).
 //!
 //! Git is run with an argument list, never a shell, and with `--` before a
 //! URL. Nothing here runs unless a line names a source, so a game without
@@ -52,6 +55,10 @@ pub(super) struct Sourced {
     /// `toy 0.2.0 from <url> (toy-v0.2.0): ...`, a line each.
     pub lines: Vec<String>,
     pub fetched: Fetched,
+    /// Each crate of a game's own package written out for cargo (#2199),
+    /// by crate name: the folder the launcher's line names in place of the
+    /// one in the game's `packages/`.
+    pub crates: BTreeMap<String, PathBuf>,
 }
 
 impl Sourced {
@@ -411,10 +418,12 @@ pub(super) fn resolve(
         });
     }
 
-    // A carried package that depends on a replaced one comes too (case 8)
+    // A carried package that depends on a replaced one comes too (case 8),
+    // and so does a game's own (#2199)
     let replaced: BTreeSet<String> = rows.iter().map(|r| r.record.name.clone()).collect();
     let on = on_set(list, carried, &rows);
     for dependent in dependents(carried, &replaced, &on, &crates) {
+        let game = dependent.tier == Tier::Game;
         for row in &rows {
             let Some(range) = dependent.requires.get(&row.record.name) else {
                 continue;
@@ -436,24 +445,58 @@ pub(super) fn resolve(
                 );
             }
         }
-        let files = folder_files(dependent.dir())?;
+        // A game package with no crate has nothing for cargo to build
+        if game && dependent.provides.crates.is_empty() {
+            continue;
+        }
+        let mut files = folder_files(dependent.dir())?;
         let folder = format!("{}-{}", dependent.name, dependent.version);
         let into = dir.join(&folder);
-        let cargo_version = format!("{}+e{}", dependent.version, short(&files_hash(&files)));
         let names: Vec<&str> = replaced.iter().map(String::as_str).collect();
-        lines.push(format!(
-            "{} {} written out again from the engine: it depends on {}",
-            dependent.name,
-            dependent.version,
-            names.join(", ")
-        ));
+        let (source, cargo_version) = if game {
+            // Its crates as the launcher will build them: refused here as
+            // `launch::plan` would refuse the original, since writing it
+            // out would hide what cargo can't read in place
+            for krate in &dependent.provides.crates {
+                refuse_inheriting(
+                    &dependent.dir().join("crates").join(krate),
+                    engine,
+                    &dependent.file,
+                )?;
+            }
+            files.retain(|path, _| path == MANIFEST_FILE || path.starts_with("crates/"));
+            lines.push(format!(
+                "{} {} (the game's own) written out to {} for the launcher: its crates \
+                 depend on {}'s; everything else reads {}",
+                dependent.name,
+                dependent.version,
+                project::shown(&into),
+                names.join(", "),
+                project::shown(dependent.dir())
+            ));
+            (
+                lockfile::GAME.to_string(),
+                format!("{}+p{}", dependent.version, short(&files_hash(&files))),
+            )
+        } else {
+            lines.push(format!(
+                "{} {} written out again from the engine: it depends on {}",
+                dependent.name,
+                dependent.version,
+                names.join(", ")
+            ));
+            (
+                lockfile::ENGINE.to_string(),
+                format!("{}+e{}", dependent.version, short(&files_hash(&files))),
+            )
+        };
         let manifest = manifest_of(&files, &into)?;
         rows.push(Row {
             record: FetchedPackage {
                 name: dependent.name.clone(),
                 version: dependent.version.clone(),
                 folder,
-                source: "engine".into(),
+                source,
                 tag: None,
                 commit: None,
                 cargo_version,
@@ -472,6 +515,15 @@ pub(super) fn resolve(
     // Their crates written out, pointed at the copies this build chose;
     // then each folder made to hold exactly that, unchanged files untouched
     let mut chosen = crates.paths.clone();
+    // A game package's crate a written one names stays where it lies
+    // unless it is written out too
+    for p in carried.packages.iter().filter(|p| p.tier == Tier::Game) {
+        for krate in &p.provides.crates {
+            chosen
+                .entry(krate.clone())
+                .or_insert_with(|| plain(&p.dir().join("crates").join(krate)));
+        }
+    }
     for row in &rows {
         for krate in &row.manifest.provides.crates {
             chosen.insert(krate.clone(), plain(&row.into.join("crates").join(krate)));
@@ -509,13 +561,28 @@ pub(super) fn resolve(
         sync_folder(&row.files, &row.into)?;
     }
 
+    let crates: BTreeMap<String, PathBuf> = rows
+        .iter()
+        .filter(|r| r.record.for_cargo_only())
+        .flat_map(|r| {
+            r.manifest
+                .provides
+                .crates
+                .iter()
+                .map(|k| (k.clone(), r.into.join("crates").join(k)))
+        })
+        .collect();
     let fetched = Fetched {
         packages: rows.into_iter().map(|r| r.record).collect(),
     };
     let record = dir.join(source::FETCHED_FILE);
     write_if_changed(&record, fetched.to_text().as_bytes())?;
     remove_unrecorded(&dir, &fetched)?;
-    Ok(Sourced { lines, fetched })
+    Ok(Sourced {
+        lines,
+        fetched,
+        crates,
+    })
 }
 
 /// A package being written out: its record, its folder, its files as they
@@ -735,6 +802,31 @@ fn pick(
         }
         why.push(format!("{}: {}", slot.name, ranges.join(" and ")));
     }
+    // What no pick can mend: a range a folder or the engine holds against a
+    // version a folder or the engine settles (#2199: a game package's range
+    // a path source's version misses)
+    let settled = BTreeMap::new();
+    let mut held: Vec<String> = ranges_in(fixed, carried, list, &settled)
+        .into_iter()
+        .filter_map(|(by, name, range)| {
+            let v = version_of(fixed, carried, list, &settled, name)?;
+            (!admits(range, &v)).then(|| {
+                let from = match fixed.get(name.as_str()) {
+                    Some(f) => project::shown(&f.file),
+                    None => "the engine's".into(),
+                };
+                format!(
+                    "{} requires {name} {range:?}, and the build takes {name} {v} ({from}): \
+                     ask for a {name} the range admits, or change the range",
+                    by.words()
+                )
+            })
+        })
+        .collect();
+    if why.is_empty() || !held.is_empty() {
+        held.extend(why);
+        bail!("the packages' ranges don't meet:\n  {}", held.join("\n  "))
+    }
     bail!(
         "no releases meet every range between the packages:\n  {}",
         why.join("\n  ")
@@ -773,25 +865,81 @@ fn consistent(
     list: &PackageList,
     taken: &BTreeMap<String, Release>,
 ) -> bool {
-    let version_of = |name: &str| -> Option<String> {
-        taken
-            .get(name)
-            .map(|r| r.version.to_string())
-            .or_else(|| fixed.get(name).map(|f| f.version.clone()))
-            .or_else(|| {
-                let off = matches!(list.get(name).map(|l| &l.wanted), Some(Wanted::Off));
-                carried
-                    .get(name)
-                    .filter(|_| !off)
-                    .map(|p| p.version.clone())
-            })
-    };
-    let mut ranges: Vec<(&String, &String)> = Vec::new();
-    for r in taken.values() {
-        ranges.extend(r.requires.iter());
+    ranges_in(fixed, carried, list, taken)
+        .iter()
+        .all(
+            |(_, name, range)| match version_of(fixed, carried, list, taken, name) {
+                Some(v) => admits(range, &v),
+                // Not settled yet, or not in the build: nothing to hold
+                None => true,
+            },
+        )
+}
+
+/// The version `name` is at so far: taken, fixed, or the engine's (unless
+/// the list sets it `false`).
+fn version_of(
+    fixed: &BTreeMap<String, Fixed>,
+    carried: &Packages,
+    list: &PackageList,
+    taken: &BTreeMap<String, Release>,
+    name: &str,
+) -> Option<String> {
+    taken
+        .get(name)
+        .map(|r| r.version.to_string())
+        .or_else(|| fixed.get(name).map(|f| f.version.clone()))
+        .or_else(|| {
+            let off = matches!(list.get(name).map(|l| &l.wanted), Some(Wanted::Off));
+            carried
+                .get(name)
+                .filter(|_| !off)
+                .map(|p| p.version.clone())
+        })
+}
+
+/// Who holds a range: a release taken, a package fixed, or one the engine
+/// (or the game) carries. Put in words only for a refusal.
+#[derive(Clone, Copy)]
+enum Holder<'a> {
+    Taken(&'a Release),
+    Fixed(&'a str, &'a Fixed),
+    Carried(&'a Package),
+}
+
+impl Holder<'_> {
+    fn words(self) -> String {
+        match self {
+            Holder::Taken(r) => format!("{} {} ({})", r.name, r.version, r.tag),
+            Holder::Fixed(name, f) => {
+                format!("{name} {} ({})", f.version, project::shown(&f.file))
+            }
+            Holder::Carried(p) => {
+                format!("{} {} ({})", p.name, p.version, project::shown(&p.file))
+            }
+        }
     }
-    for f in fixed.values() {
-        ranges.extend(f.requires.iter());
+}
+
+/// Every range that pulls, as (who holds it, the package it names, the
+/// range): what is taken, what is fixed, and what the engine carries in the
+/// build.
+fn ranges_in<'a>(
+    fixed: &'a BTreeMap<String, Fixed>,
+    carried: &'a Packages,
+    list: &PackageList,
+    taken: &'a BTreeMap<String, Release>,
+) -> Vec<(Holder<'a>, &'a String, &'a String)> {
+    let mut ranges: Vec<(Holder<'a>, &String, &String)> = Vec::new();
+    for r in taken.values() {
+        ranges.extend(r.requires.iter().map(|(n, v)| (Holder::Taken(r), n, v)));
+    }
+    for (name, f) in fixed {
+        ranges.extend(
+            f.requires
+                .iter()
+                .map(|(n, v)| (Holder::Fixed(name.as_str(), f), n, v)),
+        );
     }
     for p in &carried.packages {
         if taken.contains_key(&p.name) || fixed.contains_key(&p.name) {
@@ -805,14 +953,10 @@ fn consistent(
         let in_build =
             p.tier == Tier::Kernel || p.tier == Tier::Standard || list.get(&p.name).is_some();
         if in_build {
-            ranges.extend(p.requires.iter());
+            ranges.extend(p.requires.iter().map(|(n, v)| (Holder::Carried(p), n, v)));
         }
     }
-    ranges.iter().all(|(name, range)| match version_of(name) {
-        Some(v) => admits(range, &v),
-        // Not settled yet, or not in the build: nothing to hold
-        None => true,
-    })
+    ranges
 }
 
 /// The names in the build once `rows` replace their carried packages:
@@ -852,9 +996,10 @@ fn on_set(list: &PackageList, carried: &Packages, rows: &[Row]) -> BTreeSet<Stri
     on
 }
 
-/// The carried packages in the build that build against one `replaced`:
-/// a `[requires]` naming it, or a crate depending on one of its crates,
-/// closed over (a dependent of a dependent comes too).
+/// The packages in the build that build against one `replaced`, the
+/// engine's and the game's own (#2199): a `[requires]` naming it, or a
+/// crate depending on one of its crates, closed over (a dependent of a
+/// dependent comes too).
 fn dependents<'a>(
     carried: &'a Packages,
     replaced: &BTreeSet<String>,
@@ -873,10 +1018,7 @@ fn dependents<'a>(
         let gone_crates: BTreeSet<String> = gone.iter().flat_map(|n| crates_of(n)).collect();
         let mut more = false;
         for p in &carried.packages {
-            if gone.contains(&p.name)
-                || !on.contains(&p.name)
-                || matches!(p.tier, Tier::Kernel | Tier::Game)
-            {
+            if gone.contains(&p.name) || !on.contains(&p.name) || p.tier == Tier::Kernel {
                 continue;
             }
             let by_requires = p.requires.keys().any(|r| gone.contains(r));
