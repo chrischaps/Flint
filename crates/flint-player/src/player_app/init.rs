@@ -187,6 +187,8 @@ impl PlayerApp {
             frame_captures: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             frame_grabs: Default::default(),
+            #[cfg(target_arch = "wasm32")]
+            web_pictures: Default::default(),
             outcome: Default::default(),
             #[cfg(test)]
             test_gpu: None,

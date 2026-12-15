@@ -160,6 +160,9 @@ impl PlayerApp {
         #[cfg(not(target_arch = "wasm32"))]
         let grab = (!self.frame_grabs.idle())
             .then(|| self.frame_grabs.has_asks().then(|| self.capture_line_dir()));
+        // The web's pictures (#2351): the same copies, offered as downloads
+        #[cfg(target_arch = "wasm32")]
+        let pictures = !self.web_pictures.idle();
         let Some(context) = &self.render_context else {
             return;
         };
@@ -316,6 +319,16 @@ impl PlayerApp {
                 },
             );
         }
+        #[cfg(target_arch = "wasm32")]
+        if pictures {
+            flint_core::scope!("frame_grab");
+            self.web_pictures.before_hud(
+                &context.device,
+                &mut encoder,
+                &output.texture,
+                context.surface_copyable,
+            );
+        }
 
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
@@ -366,6 +379,16 @@ impl PlayerApp {
                     &place,
                 );
             }
+            #[cfg(target_arch = "wasm32")]
+            if pictures {
+                flint_core::scope!("frame_grab");
+                self.web_pictures.before_submit(
+                    &context.device,
+                    &mut encoder,
+                    &output.texture,
+                    context.surface_copyable,
+                );
+            }
             // Its GPU time comes back under its number in the history, to
             // be laid on its own record a frame or two on (#1104)
             if let Some(timer) = renderer.gpu_timer_mut() {
@@ -383,6 +406,10 @@ impl PlayerApp {
                 flint_core::scope!("frame_grab_poll");
                 self.frame_grabs.submitted();
                 self.frame_grabs.poll(&context.device);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if pictures {
+                self.web_pictures.submitted();
             }
             if let (true, Some(trace), Some(timer)) = (
                 tracing,
@@ -439,6 +466,8 @@ impl PlayerApp {
         // Pictures written since, as scripts' events (#2349)
         #[cfg(not(target_arch = "wasm32"))]
         self.hear_pictures();
+        #[cfg(target_arch = "wasm32")]
+        self.hear_web_pictures();
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.

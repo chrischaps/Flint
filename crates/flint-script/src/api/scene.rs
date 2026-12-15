@@ -82,14 +82,14 @@ pub(crate) fn register(api: &mut ScriptApi) {
     // name the script's
     m.func(
         "save_screenshot",
-        "Save the next frame, HUD in, as a PNG of that name in the player's pictures folder; on_event then hears screenshot_saved (or screenshot_failed).",
+        "Save the next frame, HUD in, as a PNG of that name in the player's pictures folder (a download in a browser); on_event then hears screenshot_saved (or screenshot_failed).",
     )
     .arg("name", Str)
     .run(|call, (name,)| save_screenshot(call, &name, None));
 
     m.func(
         "save_screenshot",
-        "Save the next frame as a PNG of that name in the player's pictures folder; opts: ui (false leaves the HUD and UI documents out).",
+        "Save the next frame as a PNG of that name in the player's pictures folder (a download in a browser); opts: ui (false leaves the HUD and UI documents out).",
     )
     .arg("name", Str)
     .arg("opts", MapKind)
