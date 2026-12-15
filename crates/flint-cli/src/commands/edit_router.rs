@@ -185,6 +185,12 @@ pub struct EditArgs {
     #[arg(long)]
     pub show_scatter: bool,
 
+    /// Terrain: draw a line falloff's points over the ground, ready to
+    /// drag: a height layer's index (`5`) or a scatter rule's falloff
+    /// (`scatter.0.1`)
+    #[arg(long, value_name = "LAYER")]
+    pub line: Option<String>,
+
     /// Loop the --sequence regardless of its `loop` setting (model)
     #[arg(long)]
     pub sequence_loop: bool,
@@ -356,6 +362,7 @@ fn flag_kinds(args: &EditArgs) -> Vec<(&'static str, &'static [EditorKind])> {
     flag(!args.pose_bones.is_empty(), "--pose-bone", MODEL);
     flag(args.show_skeleton, "--show-skeleton", MODEL);
     flag(args.show_scatter, "--show-scatter", &[K::Terrain]);
+    flag(args.line.is_some(), "--line", &[K::Terrain]);
     flag(
         args.anim_time.is_some(),
         "--anim-time",
@@ -556,6 +563,7 @@ pub(crate) fn run_in(args: EditArgs, points: &Points) -> Result<()> {
                     no_grid: args.no_grid,
                     auto_orbit: args.auto_orbit,
                     show_scatter: false,
+                    line: None,
                 },
             )?)
         }
@@ -569,6 +577,7 @@ pub(crate) fn run_in(args: EditArgs, points: &Points) -> Result<()> {
                 no_grid: args.no_grid,
                 auto_orbit: false,
                 show_scatter: args.show_scatter,
+                line: args.line,
             })?)
         }
         K::Particles => {

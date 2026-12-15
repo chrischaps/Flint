@@ -280,7 +280,7 @@ That is [`tests/fixtures/scenes/terrain/island.terrain.toml`](https://github.com
 | `radii` | none | Each point's own `radius` (`line`), eased between points; unset, `radius` at every point |
 | `weights` | none | Each point's share of the shape (`line`), eased between points; unset, 1 at every point |
 
-The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's count of points, which are edited in the recipe).
+The terrain editor's generate mode has a **+ Falloff** button, which puts the layer before the first erosion, and shows each field only for the shapes that read it (the gradient's direction as a compass angle; a line's points, which are drawn over the ground: [Drawing the line](#drawing-the-line)).
 
 #### Landforms along a line
 
@@ -346,6 +346,22 @@ amplitude = 0.14
 ![A slope with a cliff band across it broken by a ramp, a gully narrowing down from the top, and a sharp arête in the east](../images/terrain-line-falloffs.jpg)
 
 That is [`tests/fixtures/scenes/terrain/lines.terrain.toml`](https://github.com/chrischaps/Flint/blob/main/tests/fixtures/scenes/terrain/lines.terrain.toml). The line is read at its **nearest point**: a place beside a joint takes the radius and weight eased to that point of its own segment, so a bend's outside is rounded and nothing steps where the weights change. One point is a disc; no points, nothing. SkiMountain draws its whole route network this way: three cliff bands and their breaks, a ledge, switchbacks round rock fins, forking gullies.
+
+#### Drawing the line
+
+A line's points are places on the slope, so the terrain editor lets you put them there. In its generate mode, tick a line falloff's **Draw over the ground** box (a height layer's, or a scatter rule's under **Scatter**). The line is then drawn over the ground. A solid ring round each point and the band's edges between them show where the shape is whole (its `radius`). Dashed ones further out show where it has faded to nothing (`radius + width`). A point's fill is its weight: a hollow point is a weight of 0. The colour says what the line does. Blue carves (a negative `add`), amber raises (a positive one), rose cuts through (`invert`), and white masks.
+
+- **Drag a point** over the ground. The heights follow as you drag while the recipe bakes in under a quarter of a second, and once you let go otherwise.
+- **Click the line** to add a point there. It takes the radius and weight the line already had at that place, so the land doesn't move until you drag it. **Shift+click** adds one at the nearer end. On a line with no points yet, a plain click sets the first.
+- **Ctrl+click** a point, or choose it and press **Delete**, to take it away.
+- **The wheel** over a point sets its radius, and **Shift+wheel** its weight. The panel lists each point's `u`, `v`, radius in metres and weight to type in, with buttons that hand `radii` or `weights` back to the layer's.
+- **Ctrl+Z** and **Ctrl+Y** undo and redo the line's edits. **Esc** puts the line away.
+
+Saving writes the new `points` (and `radii` and `weights`, once a point has its own) in place of the old lines and leaves the rest of the recipe as it was: comments, order and every other key. A point is written to four decimals (half a texel of a 4097² bake). `flint edit x.terrain.toml --line 5 --render out.png` draws the same picture as a still, `--line scatter.0.1` for a scatter rule's falloff (the rule, then its falloff), and a `--line` that names no line is refused with the recipe's lines listed.
+
+![The gully of the recipe above in the terrain editor: its four points over the snow, a solid blue ring round each and the band's edges between them narrowing at the neck, dashed rings where it has faded, the last point hollow where its weight is 0](../images/terrain-line-editor.jpg)
+
+*`flint edit lines.terrain.toml --line 5`: the gully, narrow at its neck and fading out where it opens onto the ledge.*
 
 ## A Terrain Made From Its Recipe
 
