@@ -124,7 +124,9 @@ impl PhysicsSystem {
     ) -> Option<EntityRaycastHit> {
         let dir = vector![direction[0], direction[1], direction[2]];
         let len = dir.norm();
-        if !(len > 1e-8) || !(max_distance >= 0.0) || !(radius >= 0.0) {
+        // Each false for NaN too
+        let asked = len > 1e-8 && max_distance >= 0.0 && radius >= 0.0;
+        if !asked {
             return None;
         }
         let shape = Ball::new(radius);
@@ -165,7 +167,8 @@ impl PhysicsSystem {
         radius: f32,
         options: &QueryOptions,
     ) -> Vec<EntityId> {
-        if !(radius >= 0.0) {
+        let asked = radius >= 0.0; // false for NaN
+        if !asked {
             return Vec::new();
         }
         self.overlapping(centre, &Ball::new(radius), options)
