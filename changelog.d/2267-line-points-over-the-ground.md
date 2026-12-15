@@ -1,4 +1,0 @@
-### A line falloff's points are drawn and dragged over the ground in the terrain editor; `flint edit --line` (#2267)
-**Package.** terrain
-**What changed.** In `flint edit x.terrain.toml`'s generate mode, a line falloff's **Draw over the ground** box draws its points, each point's `radius` and the `width` fade as rings, and the band between them over the terrain. Drag a point, click the line to add one, Shift+click to extend it, Ctrl+click or Delete to take one away, the wheel over a point for its radius and Shift+wheel for its weight, Ctrl+Z / Ctrl+Y to undo and redo. The bake follows the drag, and a save writes `points`, `radii` and `weights` into the recipe with its other lines kept. `flint edit x.terrain.toml --line 5 --render out.png` (or `--line scatter.0.1` for a scatter rule's falloff) draws the line over a still. Esc puts a drawn line away before it closes the editor.
-**What to do.** Nothing.
