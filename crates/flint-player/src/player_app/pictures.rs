@@ -15,13 +15,20 @@
 //!    none: `Pictures/<id>/skein.png`.
 //! 4. No pictures folder (a Linux with no XDG one): the OS config folder,
 //!    `<config>/<id>/pictures/`, beside the saves.
-//! 5. Neither (Android): `pictures/` under the saves' root, the app's own
-//!    files folder.
+//! 5. Neither: `pictures/` under the saves' root, the app's own files
+//!    folder.
+//!
+//! A host that gave a [`PictureStore`] (`PlayerApp::set_picture_store`)
+//! takes the picture in place of 3 to 5 (#2352): Android's player hands it
+//! to the media store, so it shows in the gallery under
+//! `Pictures/<id or Flint>/`, and the event's `path` is the one the store
+//! gives back (`Pictures/Skein/skein.png`; the store, not the player,
+//! picks `skein (1).png` for a second one), with its `uri`
+//! (`content://media/...`). A store that refuses is `screenshot_failed`
+//! with its reason.
 //!
 //! The web build writes no file; the picture would be a download, not yet
 //! built (#2351), and the script hears `screenshot_failed` saying so.
-//! Android's goes to the app's own folder until the media store takes it
-//! (#2352).
 //!
 //! # How
 //!
@@ -53,6 +60,73 @@ pub const NO_ID_FOLDER: &str = "Flint";
 /// The folder pictures go in beside saves.
 pub const PICTURES: &str = "pictures";
 
+/// Where a host keeps the player's pictures in place of a folder (#2352):
+/// Android's media store, through JNI in `flint-android`. Called on the
+/// picture writer's thread with the PNG encoded; the frame copy and the
+/// encode are the desktop's, only the write differs.
+pub type PictureStore = fn(&StoreAsk<'_>) -> Result<StoredPicture, String>;
+
+/// One picture for a [`PictureStore`].
+#[derive(Debug, Clone, Copy)]
+pub struct StoreAsk<'a> {
+    /// The game's folder under the gallery's pictures: its id, the one
+    /// saves are keyed on, or `Flint` for a game with none.
+    pub folder: &'a str,
+    /// The file's name without `.png`: the script's name, or the key's.
+    pub stem: &'a str,
+    /// The PNG, whole.
+    pub png: &'a [u8],
+}
+
+/// A picture a [`PictureStore`] kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPicture {
+    /// Where the person finds it, as the store gives it back
+    /// (`Pictures/Skein/skein.png`), or the file's absolute path.
+    pub path: String,
+    /// The store's own name for it (a `content://` URI), if it has one.
+    pub uri: Option<String>,
+}
+
+/// Where a picture goes.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#[derive(Debug, Clone)]
+pub enum KeepIn {
+    /// A folder of the player's own: `<dir>/<stem>.png`, or the first
+    /// `-n` free.
+    Dir(PathBuf),
+    /// The host's store, under the game's folder.
+    Store(PictureStore, String),
+}
+
+impl KeepIn {
+    /// Keep `png`: write it in the folder, or hand it to the store.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn keep(&self, stem: &str, png: &[u8]) -> Result<(PathBuf, Option<String>), String> {
+        match self {
+            KeepIn::Dir(dir) => write_picture(dir, stem, png).map(|path| (path, None)),
+            KeepIn::Store(store, folder) => store(&StoreAsk { folder, stem, png })
+                .map(|kept| (PathBuf::from(kept.path), kept.uri)),
+        }
+    }
+}
+
+/// Write a picture whole in `dir` under the first free name (#2349): never
+/// over a file, never half a file. Returns its absolute path. A
+/// [`PictureStore`] that keeps files of its own (Android 9 and older's
+/// public pictures folder) writes through it too.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn write_picture(dir: &Path, stem: &str, png: &[u8]) -> Result<PathBuf, String> {
+    #[allow(clippy::disallowed_methods)]
+    // the player's own pictures folder, made on the writer thread
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("can't make the folder {}: {e}", dir.display()))?;
+    let path = free_path(dir, stem);
+    flint_runtime::atomic_file::write_with(&path, |file| std::io::Write::write_all(file, png))
+        .map_err(|e| format!("can't write {}: {e}", path.display()))?;
+    Ok(std::path::absolute(&path).unwrap_or(path))
+}
+
 /// Who named a picture, and so how its file is named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Named {
@@ -66,10 +140,10 @@ pub enum Named {
 /// One picture asked for, waiting for a frame. The web asks for none yet
 /// (its download is #2351).
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PictureAsk {
-    /// The folder it goes in.
-    pub dir: PathBuf,
+    /// Where it goes.
+    pub to: KeepIn,
     /// The file's name without `.png`, before any `-2`.
     pub stem: String,
     /// What the script asked for, for its event.
@@ -85,11 +159,13 @@ pub struct PictureDone {
     pub result: Result<Saved, String>,
 }
 
-/// A picture on the disk.
+/// A picture kept.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Saved {
-    /// Its absolute path.
+    /// Its absolute path, or where a store says it is.
     pub path: PathBuf,
+    /// A store's URI for it (`content://media/...` on Android).
+    pub uri: Option<String>,
     pub width: u32,
     pub height: u32,
 }
@@ -107,6 +183,9 @@ impl PictureDone {
                 );
                 data.insert("width".into(), i64::from(saved.width).into());
                 data.insert("height".into(), i64::from(saved.height).into());
+                if let Some(uri) = &saved.uri {
+                    data.insert("uri".into(), uri.clone().into());
+                }
                 SCREENSHOT_SAVED
             }
             Err(why) => {
@@ -164,9 +243,7 @@ impl PlayerApp {
         if let Some(dir) = &self.launch.save_dir {
             return dir.join(PICTURES);
         }
-        let id = super::persist::save_id(&self.core.project, &self.input.config().game_id)
-            .and_then(|id| super::persist::user_folder_name(id).ok());
-        let folder = id.unwrap_or(NO_ID_FOLDER);
+        let folder = self.picture_folder();
         if let Some(pictures) = user_files::pictures_dir() {
             return pictures.join(folder);
         }
@@ -174,6 +251,33 @@ impl PlayerApp {
             return config.join(folder).join(PICTURES);
         }
         super::persist::save_root(&self.core.project, &self.core.scene_path).join(PICTURES)
+    }
+
+    /// Where the next picture goes: [`Self::pictures_dir`], unless the host
+    /// gave a [`PictureStore`] and no folder was named for the run (a
+    /// playtest's `--pictures-dir`, `--save-dir`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    fn keep_in(&self) -> KeepIn {
+        match self.picture_store {
+            Some(store) if self.launch.pictures_dir.is_none() && self.launch.save_dir.is_none() => {
+                KeepIn::Store(store, self.picture_folder().to_string())
+            }
+            _ => KeepIn::Dir(self.pictures_dir()),
+        }
+    }
+
+    /// The game's folder under a pictures folder: its id, else `Flint`.
+    fn picture_folder(&self) -> &str {
+        super::persist::save_id(&self.core.project, &self.input.config().game_id)
+            .and_then(|id| super::persist::user_folder_name(id).ok())
+            .unwrap_or(NO_ID_FOLDER)
+    }
+
+    /// Keep the player's pictures in `store` in place of a folder (#2352):
+    /// Android's media store, so they show in the gallery. A playtest's
+    /// `--pictures-dir` and `--save-dir` still name a folder.
+    pub fn set_picture_store(&mut self, store: PictureStore) {
+        self.picture_store = Some(store);
     }
 
     /// The base of the key's pictures' names: the game's id, else the
@@ -226,13 +330,9 @@ impl PlayerApp {
                 );
                 return;
             }
-            let dir = self.pictures_dir();
-            self.frame_grabs.ask_picture(PictureAsk {
-                dir,
-                stem,
-                name,
-                ui,
-            });
+            let to = self.keep_in();
+            self.frame_grabs
+                .ask_picture(PictureAsk { to, stem, name, ui });
         }
     }
 
@@ -248,8 +348,9 @@ impl PlayerApp {
         match &done.result {
             Ok(saved) => tracing::info!(
                 target: "player",
-                "[picture] {} ({}x{})",
+                "[picture] {}{} ({}x{})",
                 saved.path.display(),
+                saved.uri.as_ref().map(|u| format!(" ({u})")).unwrap_or_default(),
                 saved.width,
                 saved.height
             ),
@@ -300,6 +401,65 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A store that keeps nothing and says where it would have: the media
+    /// store's answer, as Android's gives it.
+    fn gallery(ask: &StoreAsk<'_>) -> Result<StoredPicture, String> {
+        assert_eq!(ask.png, b"png", "the store gets the encoded PNG whole");
+        Ok(StoredPicture {
+            path: format!("Pictures/{}/{} (1).png", ask.folder, ask.stem),
+            uri: Some("content://media/external/images/media/7".into()),
+        })
+    }
+
+    fn refusing(_: &StoreAsk<'_>) -> Result<StoredPicture, String> {
+        Err("the media store refused the picture".into())
+    }
+
+    #[test]
+    fn a_store_keeps_the_picture_and_says_where() {
+        let to = KeepIn::Store(gallery, "Skein".into());
+        let (path, uri) = to.keep("skein", b"png").unwrap();
+        assert_eq!(path, PathBuf::from("Pictures/Skein/skein (1).png"));
+        assert_eq!(
+            uri.as_deref(),
+            Some("content://media/external/images/media/7")
+        );
+        let to = KeepIn::Store(refusing, "Skein".into());
+        assert_eq!(
+            to.keep("skein", b"png"),
+            Err("the media store refused the picture".into())
+        );
+    }
+
+    #[test]
+    fn a_folder_named_for_the_run_comes_before_the_store() {
+        let mut app = PlayerApp::new(
+            flint_ecs::FlintWorld::new(),
+            "levels/skein.scene.toml".into(),
+            false,
+            None,
+            None,
+        );
+        assert!(
+            matches!(app.keep_in(), KeepIn::Dir(_)),
+            "no store: a folder"
+        );
+        app.set_picture_store(gallery);
+        match app.keep_in() {
+            KeepIn::Store(_, folder) => assert_eq!(folder, NO_ID_FOLDER),
+            other => panic!("the store, under the game's folder: {other:?}"),
+        }
+        let dir = std::env::temp_dir().join("flint-2352-save-dir");
+        app.launch.save_dir = Some(dir.clone());
+        match app.keep_in() {
+            KeepIn::Dir(d) => assert_eq!(d, dir.join(PICTURES)),
+            other => panic!("--save-dir's folder: {other:?}"),
+        }
+        app.launch.save_dir = None;
+        app.launch.pictures_dir = Some(dir.clone());
+        assert!(matches!(app.keep_in(), KeepIn::Dir(d) if d == dir));
+    }
+
     #[test]
     fn the_keys_name_is_the_game_and_the_time() {
         assert_eq!(key_stem("skein", Some(2.5)), "skein-t2.500");
@@ -319,6 +479,7 @@ mod tests {
             name: "skein".into(),
             result: Ok(Saved {
                 path: PathBuf::from("/p/skein.png"),
+                uri: None,
                 width: 64,
                 height: 32,
             }),
@@ -330,6 +491,24 @@ mod tests {
         assert_eq!(data["width"].as_integer(), Some(64));
         assert_eq!(data["name"].as_str(), Some("skein"));
         assert!(data["path"].as_str().unwrap().ends_with("skein.png"));
+        assert!(data.get("uri").is_none(), "a file has no uri");
+        let stored = PictureDone {
+            name: "skein".into(),
+            result: Ok(Saved {
+                path: PathBuf::from("Pictures/Skein/skein.png"),
+                uri: Some("content://media/external/images/media/7".into()),
+                width: 64,
+                height: 32,
+            }),
+        };
+        let GameEvent::Custom { data, .. } = stored.event() else {
+            panic!("a custom event")
+        };
+        assert_eq!(data["path"].as_str(), Some("Pictures/Skein/skein.png"));
+        assert_eq!(
+            data["uri"].as_str(),
+            Some("content://media/external/images/media/7")
+        );
         let failed = PictureDone {
             name: "skein".into(),
             result: Err("no frame".into()),

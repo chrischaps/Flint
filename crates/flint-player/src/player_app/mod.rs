@@ -553,6 +553,10 @@ pub struct PlayerApp {
     #[cfg(target_os = "android")]
     android_axis_reader: Option<fn() -> [f32; 4]>,
 
+    /// Where the host keeps pictures in place of a folder (#2352,
+    /// `set_picture_store`): Android's media store
+    picture_store: Option<pictures::PictureStore>,
+
     /// Game-installed hooks (`add_extension`), in the order they were added.
     extensions: Vec<Box<dyn crate::extension::PlayerExtension>>,
 
