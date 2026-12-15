@@ -245,9 +245,9 @@ fn fs_volumetric(in: VsOut) -> @location(0) vec4<f32> {
                     let phase = henyey_greenstein(dot(ray_norm, normalize(light.direction)), g);
                     var sun = light.volumetric_color;
                     if (wet) {
-                        // Down from the surface to the sample, with the
-                        // caustics on the first sun
-                        sun = sun * water_sun(sample_pos, normalize(light.direction), li == 0u);
+                        // Down from the surface to the sample, with each
+                        // sun's caustics, faded where the cascades shade it
+                        sun = sun * water_sun(sample_pos, normalize(light.direction), shadow_vis);
                     }
                     lit = lit + sun * (shadow_vis * light.volumetric_intensity * phase);
                 }

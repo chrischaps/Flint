@@ -99,10 +99,11 @@ fn light_at(world_pos: vec3<f32>, view_depth: f32) -> vec3<f32> {
     var direct = vec3<f32>(0.0);
     for (var i = 0u; i < min(lights.directional_count, 4u); i = i + 1u) {
         let d = lights.directional_lights[i];
-        var radiance = d.color * d.intensity * water_sun(world_pos, normalize(d.direction), i == 0u);
+        var lit = 1.0;
         if (i == 0u) {
-            radiance = radiance * light_at_sun_shadow(world_pos, view_depth, normalize(d.direction));
+            lit = light_at_sun_shadow(world_pos, view_depth, normalize(d.direction));
         }
+        let radiance = d.color * d.intensity * water_sun(world_pos, normalize(d.direction), lit) * lit;
         direct += radiance;
     }
     for (var i = 0u; i < min(lights.point_count, 16u); i = i + 1u) {

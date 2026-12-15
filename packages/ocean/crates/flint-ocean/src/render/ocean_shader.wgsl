@@ -534,7 +534,10 @@ fn fs_main(in: VertexOutput,
     if (lights.directional_count > 0u) {
         let sun = lights.directional_lights[0];
         L = normalize(sun.direction);
-        sun_radiance = sun.color * sun.intensity;
+        // Under the scene's water, what the water above left of the sun
+        // (#2318; exactly 1 dry). No caustics: this surface is the water
+        // that throws them
+        sun_radiance = sun.color * sun.intensity * water_sun(in.world_pos, L, 0.0);
     }
 
     // ── Cel-banded shade: wave shape + sun drive the deep→shallow ramp ──
