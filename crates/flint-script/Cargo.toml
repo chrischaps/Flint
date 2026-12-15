@@ -23,6 +23,8 @@ flint-ecs = { workspace = true }
 flint-runtime = { workspace = true }
 # The [post_process] keys `set_post` takes (#853)
 flint-schema = { workspace = true }
+# The prefabs `spawn_prefab` lays into the running world (#2347)
+flint-scene = { workspace = true }
 # `internals` for the top-level statements (#692): a callback is called on
 # the script's `import`s and functions alone (`instance::callable`), which
 # needs the AST's statements. It only makes Rhai's own types public.
@@ -45,7 +47,6 @@ rhai = { workspace = true, features = ["no_optimize", "no_custom_syntax", "only_
 [dev-dependencies]
 flint-core = { workspace = true }
 flint-ecs = { workspace = true }
-flint-scene = { workspace = true }
 flint-procgen = { workspace = true }
 tracing-subscriber = { workspace = true }
 

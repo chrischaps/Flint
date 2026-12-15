@@ -1,0 +1,133 @@
+# The trail package's golden scene (#2345): the comets example, frozen
+# here so the example can change. Fog meets every ribbon: the far comet's
+# fades with its distance; the kept thread shows the whole path flown.
+
+[scene]
+name = "Comets"
+version = "1.0"
+description = "Three comets circling a standing stone in fog, each leaving a ribbon of light (the trail package)"
+
+[camera]
+position = [0.0, 9.0, 27.0]
+target = [0.0, 1.5, 0.0]
+fov = 55.0
+
+[post_process]
+exposure = 0.9
+bloom_enabled = true
+bloom_intensity = 0.06
+bloom_threshold = 1.2
+fog_enabled = true
+fog_density = 0.05
+fog_color = [0.035, 0.04, 0.07]
+
+[entities.moon]
+[entities.moon.light]
+type = "directional"
+direction = [-0.3, 0.7, -0.6]
+color = [0.7, 0.78, 1.0]
+intensity = 0.9
+
+[entities.ground]
+[entities.ground.transform]
+position = [0, -0.05, 0]
+[entities.ground.bounds]
+min = [-80, 0, -80]
+max = [80, 0.05, 80]
+[entities.ground.material]
+base_color_r = 0.16
+base_color_g = 0.17
+base_color_b = 0.18
+roughness = 0.95
+
+[entities.stone]
+[entities.stone.transform]
+position = [0, 0, 0]
+[entities.stone.bounds]
+min = [-0.6, 0, -0.4]
+max = [0.6, 3.6, 0.4]
+[entities.stone.material]
+base_color_r = 0.3
+base_color_g = 0.3
+base_color_b = 0.32
+roughness = 0.8
+
+# Pillars marching off into the fog, so the fog's distance can be read
+[entities.pillar_a]
+[entities.pillar_a.transform]
+position = [-9, 0, -8]
+[entities.pillar_a.bounds]
+min = [-0.5, 0, -0.5]
+max = [0.5, 5, 0.5]
+
+[entities.pillar_b]
+[entities.pillar_b.transform]
+position = [10, 0, -20]
+[entities.pillar_b.bounds]
+min = [-0.5, 0, -0.5]
+max = [0.5, 6, 0.5]
+
+[entities.pillar_c]
+[entities.pillar_c.transform]
+position = [-14, 0, -34]
+[entities.pillar_c.bounds]
+min = [-0.6, 0, -0.6]
+max = [0.6, 7, 0.6]
+
+# Close and quick to fade: an ember
+[entities.ember]
+[entities.ember.transform]
+position = [3.5, 1.8, 0]
+[entities.ember.bounds]
+shape = "sphere"
+min = [-0.15, -0.15, -0.15]
+max = [0.15, 0.15, 0.15]
+[entities.ember.material]
+emissive = [4.0, 1.6, 0.4]
+[entities.ember.script]
+source = "comet.rhai"
+[entities.ember.trail]
+width = 0.35
+color = [3.0, 1.1, 0.25, 1.0]
+color_end = [1.0, 0.2, 0.05, 0.0]
+lifetime = 1.2
+
+# Kept: the whole of its path stays, a pale thread
+[entities.thread]
+[entities.thread.transform]
+position = [-6.5, 2.4, 2.0]
+[entities.thread.bounds]
+shape = "sphere"
+min = [-0.15, -0.15, -0.15]
+max = [0.15, 0.15, 0.15]
+[entities.thread.material]
+emissive = [0.6, 1.4, 4.0]
+[entities.thread.script]
+source = "comet.rhai"
+[entities.thread.trail]
+width = 0.3
+width_end = 0.06
+color = [0.5, 1.2, 3.5, 1.0]
+color_end = [0.25, 0.5, 1.4, 0.7]
+lifetime = 2.0
+keep = true
+min_pixels = 1.5
+max_spacing = 3.0
+
+# Far out in the fog: its ribbon fades with the distance
+[entities.far]
+[entities.far.transform]
+position = [0, 3.0, -15.0]
+[entities.far.bounds]
+shape = "sphere"
+min = [-0.25, -0.25, -0.25]
+max = [0.25, 0.25, 0.25]
+[entities.far.material]
+emissive = [4.0, 3.0, 1.0]
+[entities.far.script]
+source = "comet.rhai"
+[entities.far.trail]
+width = 0.9
+color = [3.5, 2.6, 0.8, 1.0]
+color_end = [1.0, 0.6, 0.1, 0.0]
+lifetime = 2.5

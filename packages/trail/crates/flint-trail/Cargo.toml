@@ -1,0 +1,44 @@
+[package]
+name = "flint-trail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The trail package: ribbon trails an entity leaves behind as it moves, laid by a straight-line tolerance and drawn by their own render feature"
+publish = false
+
+[features]
+default = []
+# Its render half (ADR 0141, `render`): the renderer's trail feature, its
+# pipelines and ribbon shader, over flint-render's seam. The `player` part
+# turns it on; without it the crate is the store as plain data, and links
+# no renderer.
+render = ["dep:flint-render", "dep:wgpu", "dep:serde_json"]
+# Its player part (`player::PACKAGE`): the render feature registered for
+# every host's renderer, the subsystem that feeds every trail, and the
+# `trail` script module. flint-player's generated `trail` feature turns it
+# on.
+player = ["render", "dep:flint-package", "dep:flint-script", "dep:egui"]
+
+# The kernel only (#1624's rule)
+[dependencies]
+flint-core = { workspace = true }
+flint-ecs = { workspace = true }
+tracing = { workspace = true }
+bytemuck = { workspace = true }
+flint-render = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+flint-package = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+# The F3 Trails panel (`player::panel`)
+egui = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The shader test (`render::shader_tests`)
+naga = { version = "30.0.2", features = ["wgsl-in"] }
+# The GPU test (tests/fog.rs) draws on the renderer's shared test device
+# (#598), which it includes from flint-render's tests by path
+pollster = { workspace = true }
+
+[lints]
+workspace = true

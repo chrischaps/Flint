@@ -110,7 +110,13 @@ fn element(
                 // height (the font's line, not its caps)
                 let (_, th) = measure(measurer, text, style);
                 let y = rect.y + (rect.h - th) / 2.0;
-                out.push(text_command(text, rect, y, style, style.color));
+                out.push(text_command(
+                    text,
+                    label_box(rect, style),
+                    y,
+                    style,
+                    style.color,
+                ));
             }
         }
         ElementType::TextInput => {
@@ -297,6 +303,21 @@ fn border(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
             dash: style.border_dash,
             layer: style.layer,
         });
+    }
+}
+
+/// Where a button's label is set: a label set to one side keeps the style's
+/// `padding` from that edge, so it doesn't sit on the box's border. A centred
+/// label stays in the middle of the whole box, as it always has.
+fn label_box(rect: ResolvedRect, style: &ResolvedStyle) -> ResolvedRect {
+    if style.text_align == style::TextAlign::Center {
+        return rect;
+    }
+    let [left, _, right, _] = style.padding;
+    ResolvedRect {
+        x: rect.x + left,
+        w: (rect.w - left - right).max(0.0),
+        ..rect
     }
 }
 

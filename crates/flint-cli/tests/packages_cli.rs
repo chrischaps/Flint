@@ -555,7 +555,7 @@ fn package_used_names_procgen_to_leave_out_where_no_file_names_a_spec() {
     assert!(
         stdout(&o).contains(
             "left out  animation, ascii, audio, contour, display-bloom, first-person, flipbook, grass, invert, kuwahara, ocean, palette-style, panels, \
-             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, cave, flight, living, music, rig-2d, vehicle"
+             particles, pencil, procgen, reality, rig, sprite, terrain, user-styles, watercolor, ai, cave, flight, living, music, rig-2d, trail, vehicle"
         ),
         "{}",
         said(&o)
@@ -703,7 +703,7 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         assert!(features.contains(&kept), "{kept}: {line}");
     }
     assert!(
-        text.contains("left out  procgen, ai, cave, flight, living, music, rig-2d, vehicle"),
+        text.contains("left out  procgen, ai, cave, flight, living, music, rig-2d, trail, vehicle"),
         "{text}"
     );
     assert!(text.contains("--dry-run built nothing"), "{text}");
@@ -722,7 +722,7 @@ fn build_web_dry_run_builds_the_web_player_from_the_list() {
         .collect();
     assert_eq!(
         lacks,
-        ["procgen", "cave", "flight", "living", "music", "rig-2d", "vehicle"],
+        ["procgen", "cave", "flight", "living", "music", "rig-2d", "trail", "vehicle"],
         "ai has no part in the player, so the player never lacks it"
     );
     let dist = doc["dist"].as_str().unwrap();

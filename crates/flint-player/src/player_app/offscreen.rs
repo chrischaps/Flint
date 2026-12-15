@@ -238,6 +238,20 @@ impl PlayerApp {
             };
             self.core.subsystems.post_encode(&mut ctx);
         }
+        // A player's picture (#2349) through the window's own calls:
+        // without the HUD before it, with it after
+        #[cfg(not(target_arch = "wasm32"))]
+        let grab = !self.frame_grabs.idle();
+        #[cfg(not(target_arch = "wasm32"))]
+        let at = super::frame_grab::GrabClock {
+            game_time: self.core.clock.total_time,
+            stepped: self.core.clock.frame_step.is_some(),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if grab {
+            self.frame_grabs
+                .before_hud(&gpu.device, &mut encoder, &gpu.color_texture, true, at);
+        }
         // The HUD through the plain twin of the target, as the window's
         // `hud_view` (colours blend in display space)
         let hud_view = gpu.color_texture.create_view(&wgpu::TextureViewDescriptor {
@@ -245,10 +259,32 @@ impl PlayerApp {
             ..Default::default()
         });
         self.render_hud(&hud_view, &mut encoder);
+        #[cfg(not(target_arch = "wasm32"))]
+        if grab {
+            let place = super::frame_grab::GrabPlace {
+                capture_dir: None,
+                scene_path: &self.core.scene_path,
+            };
+            self.frame_grabs.before_submit(
+                &gpu.device,
+                &mut encoder,
+                &gpu.color_texture,
+                true,
+                at,
+                &place,
+            );
+        }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.frame_submitted();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if grab {
+            self.frame_grabs.submitted();
+            self.frame_grabs.poll(&gpu.device);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hear_pictures();
 
         self.capture.last_frame_time = Some(self.core.run_time());
         let flagged = self.capture_path_due();

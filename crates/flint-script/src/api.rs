@@ -49,6 +49,9 @@ mod persistence;
 mod post_process;
 #[cfg(test)]
 mod post_process_tests;
+mod prefab;
+#[cfg(test)]
+mod prefab_tests;
 mod quality;
 pub mod registry;
 mod scene;
@@ -111,6 +114,7 @@ pub fn register_all(api: &mut ScriptApi, random: &crate::random::ScriptRandom) {
     style_field::register(api);
     spline::register(api);
     chunk::register(api);
+    prefab::register(api);
     scene::register(api);
     state::register(api);
     persistence::register(api);

@@ -953,6 +953,12 @@ impl PhysicsSystem {
     pub fn sync_in(&mut self, world: &mut FlintWorld) {
         {
             flint_core::scope!("physics::sync_in");
+            // What a script despawned since the last step (#2347): its
+            // bodies, colliders and joints go before anything else reads
+            // them, so nothing collides with a body whose entity is gone
+            for id in self.sync.despawned(world) {
+                self.remove_entity(id);
+            }
             // Sync any new entities to Rapier, then any joints whose bodies now exist
             self.sync.sync_to_rapier(world, &mut self.physics_world);
             self.sync.sync_joints(world, &mut self.physics_world);

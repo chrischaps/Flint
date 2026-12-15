@@ -489,3 +489,49 @@ fn glow_properties_reach_the_text_draw() {
     sys.set_style("header", "glow_radius", StyleValue::Float(14.0));
     assert_eq!(text_glow(&mut sys), Some(([0.2, 0.9, 1.0, 0.8], 14.0)));
 }
+
+// ── A button's label and its padding ────────────────────────────────────
+
+const SIDE_LAYOUT: &str = r#"
+[ui]
+style = "ui/side.style.toml"
+
+[elements.go]
+type = "button"
+class = "item"
+text = "Go"
+"#;
+
+const SIDE_STYLE: &str = r#"
+[styles.item]
+x = 100
+y = 50
+width = 200
+height = 40
+padding = [20, 0, 30, 0]
+text_align = "left"
+"#;
+
+#[test]
+fn a_side_aligned_button_label_keeps_its_padding() {
+    let tp = TempProject::new("ui-side");
+    tp.write("ui/side.ui.toml", SIDE_LAYOUT);
+    tp.write("ui/side.style.toml", SIDE_STYLE);
+    let mut sys = UiSystem::new();
+    sys.load("ui/side.ui.toml", tp.path(), None)
+        .expect("load should succeed");
+    let label = |sys: &mut UiSystem| {
+        sys.generate_draw_commands(1280.0, 720.0)
+            .into_iter()
+            .find_map(|c| match c.cmd {
+                crate::context::DrawCommand::Text { x, align, .. } => Some((x, align)),
+                _ => None,
+            })
+            .expect("the button draws its label")
+    };
+    assert_eq!(label(&mut sys), (120.0, 0), "left: the left padding in");
+    sys.set_style("go", "text_align", StyleValue::String("right".into()));
+    assert_eq!(label(&mut sys), (270.0, 2), "right: the right padding in");
+    sys.set_style("go", "text_align", StyleValue::String("center".into()));
+    assert_eq!(label(&mut sys), (200.0, 1), "centred: the box's middle");
+}

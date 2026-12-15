@@ -29,6 +29,9 @@ pub(super) struct StageScene<'a> {
     /// schemas were read (#1578): a left-out package makes no asset and
     /// builds no subsystem here, as in the player. `None`: every one.
     pub(super) packages: Option<flint_core::package::InUse>,
+    /// The registry the scene was made with, which a prefab a script spawns
+    /// is made with too (#2347).
+    pub(super) schemas: std::sync::Arc<flint_schema::SchemaRegistry>,
 }
 
 /// The look a stage's cell draws with before a script asks for another
@@ -126,6 +129,7 @@ impl Stage {
             timeline,
             resolve_procgen,
             packages,
+            schemas,
         } = scene;
         let moment = is_moment(args, grid);
 
@@ -257,6 +261,7 @@ impl Stage {
         let wants_living = living_wanted(&world);
         let mut game = HeadlessGame::new(world, &args.scene, config.project.clone());
         game.set_packages(packages);
+        game.set_schemas(schemas);
         // The ground the bind made, kept as the player keeps it (#1731), so
         // the terrain's subsystem, built below, hands the scripts the ground
         // and `terrain_height` reads what the player reads

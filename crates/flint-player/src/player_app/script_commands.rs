@@ -180,12 +180,20 @@ impl ScriptHost for PlayerApp {
         PlayerApp::quit_game(self);
     }
 
+    fn save_screenshot(&mut self, name: String, ui: bool) {
+        self.ask_picture(super::pictures::Named::Script(name), ui);
+    }
+
     fn load_chunk(&mut self, path: String, offset_x: f64, offset_y: f64, chunk_id: String) {
         PlayerApp::load_chunk(self, &path, offset_x as f32, offset_y as f32, &chunk_id);
     }
 
     fn unload_chunk(&mut self, chunk_id: String) {
         PlayerApp::unload_chunk(self, &chunk_id);
+    }
+
+    fn preload_prefab(&mut self, name: String, prefab: std::sync::Arc<flint_scene::PrefabFile>) {
+        PlayerApp::preload_prefab(self, &name, &prefab);
     }
 }
 

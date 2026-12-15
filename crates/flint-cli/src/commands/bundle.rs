@@ -2006,6 +2006,8 @@ mod tests {
     const CONTOUR: &str = "engine/packages/contour/schemas";
     // A feature package (#2311): in when a list says `cave = "*"`
     const CAVE: &str = "engine/packages/cave/schemas";
+    // A feature package (#2345): in when a list says `trail = "*"`
+    const TRAIL: &str = "engine/packages/trail/schemas";
     const KUWAHARA: &str = "engine/packages/kuwahara/schemas";
     // A feature package (#2346): in when a list says `flight = "*"`
     const FLIGHT: &str = "engine/packages/flight/schemas";
@@ -2210,7 +2212,7 @@ mod tests {
     /// and lists every package's schemas as before.
     #[test]
     fn with_no_packages_table_a_bundle_packs_every_package() {
-        let all = "living = \"*\"\nmusic = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\ncave = \"*\"\nflight = \"*\"\n";
+        let all = "living = \"*\"\nmusic = \"*\"\nai = \"*\"\nrig-2d = \"*\"\nvehicle = \"*\"\ncave = \"*\"\nflight = \"*\"\ntrail = \"*\"\n";
         let no_table = package_game("no_table", None, OAKS);
         let every = package_game("every", Some(all), OAKS);
         let none = gather_game(&args(&no_table)).unwrap();
@@ -2240,6 +2242,7 @@ mod tests {
                 RIG_2D,
                 SPRITE,
                 TERRAIN,
+                TRAIL,
                 VEHICLE,
                 WATERCOLOR
             ]

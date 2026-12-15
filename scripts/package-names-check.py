@@ -153,6 +153,9 @@ EXCEPTIONS = {
     ("flint-cli", "string", "particles", "crates/flint-cli/src/check/references.rs"): "the "
     "asset folders `flint check` looks for a reference under, the resolver's `particles/` "
     "among them (ADR 0114), not the package's name (#1622)",
+    ("flint-render", "string", "trail", "crates/flint-render/src/style_swatch.rs"): "the "
+    "swatch style's `trail` knob, how much of last frame's result lies over this one's (a "
+    "feedback blend), older than the ribbon package and not its name (#2345)",
     ("flint-core", "string", "particles", "crates/flint-core/src/load_report.rs"): "the load "
     "report's `particles` row, the stage of a scene's bring-up the particles package's "
     "builder times (`NoteKind::ParticleLoad`), named for what is loaded there as `models` "

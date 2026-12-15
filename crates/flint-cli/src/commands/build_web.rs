@@ -685,7 +685,7 @@ mod tests {
         // The feature packages nothing lists are out too (vehicle)
         assert_eq!(
             without_procgen.lacks,
-            ["procgen", "cave", "flight", "living", "music", "rig-2d", "vehicle"]
+            ["procgen", "cave", "flight", "living", "music", "rig-2d", "trail", "vehicle"]
         );
         assert!(
             without_procgen.left_out.iter().any(|p| p == "ai"),
@@ -763,7 +763,7 @@ mod tests {
         let said: Vec<String> = holds(&dir).unwrap().lacks.into_iter().collect();
         assert_eq!(
             said,
-            ["cave", "flight", "living", "music", "procgen", "rig-2d", "vehicle"]
+            ["cave", "flight", "living", "music", "procgen", "rig-2d", "trail", "vehicle"]
         );
 
         std::fs::write(dir.join(PLAYER_FILE), "{\"format\": \"something-else\"}").unwrap();

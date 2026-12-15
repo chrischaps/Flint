@@ -1,0 +1,36 @@
+# The trail package's goldens (#2345): its case, its golden and the scene
+# only it loads, beside the package. The scene's ribbons are drawn by the
+# package's render feature, which a build without the package lacks, so the
+# kernel's list can't hold it (crates/flint-cli/src/commands/golden_lists.rs
+# holds where each case belongs).
+#
+#   cargo run --bin flint -- goldens packages/trail/goldens/trail.goldens.toml
+#   cargo run --bin flint -- goldens            # every list the build has
+#
+# The comets fly on the game clock, and a still steps the scene's scripts
+# and trails frame by frame to its `--script-time`, so the ribbons are the
+# same every run.
+
+[suite]
+name = "trail"
+package = "trail"
+root = "../../.."
+width = 640
+height = 360
+
+# Nothing here is styled, so the ocean's tighter tolerance, not the
+# kernel's (which leaves room for ASCII glyphs flipping)
+[tolerance]
+level = 24
+share = 0.002
+mean = 0.5
+
+# Three comets round a stone in night fog, six seconds in: the ember's
+# short tail, the blue thread kept whole, the gold one far out where the
+# fog takes it. A ribbon drawn after the fog glows unfogged in the
+# distance; one that lost its veil draws over the fog as bright as near;
+# a feed that lost its steps draws no ribbon at all
+[[case]]
+name = "trail-comets"
+scene = "packages/trail/goldens/scenes/comets.scene.toml"
+args = ["--no-grid", "--script-time", "6"]
