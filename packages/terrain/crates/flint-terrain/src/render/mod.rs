@@ -434,6 +434,7 @@ impl TerrainFeature {
         let mut terrain = TerrainRenderer {
             names: TextureNames::of(self.named),
             entity: Some(entity),
+            stand_in: true,
             ..Default::default()
         };
         self.named += 1;
@@ -829,17 +830,29 @@ impl TerrainFeature {
     /// after every stamp of the frame. Pages over a drawn terrain go into
     /// the atlas (what changed of each, a rectangle a level), each terrain a
     /// page lies over gets its page table, and a page over no drawn terrain
-    /// gives its slot back.
+    /// gives its slot back. The stand-ins drawn are drawn terrains (#2272):
+    /// a tile streamed out leaves its tracks on its stand-in. One whose tile
+    /// is in lets its table go, and takes the pages afresh when it shows
+    /// again.
     pub fn sync_tracks(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         field: &mut flint_geometry::tracks::TrackField,
     ) -> TrackSync {
+        let tiles_in: Vec<_> = self.terrains.iter().map(|t| t.entity).collect();
+        let mut drawn: Vec<&mut TerrainRenderer> = self.terrains.iter_mut().collect();
+        for s in &mut self.stand_ins {
+            if tiles_in.contains(&s.entity) {
+                s.forget_tracks();
+            } else {
+                drawn.push(s);
+            }
+        }
         let gpu = self
             .tracks
             .get_or_insert_with(|| tracks::TrackGpu::new(device));
-        let synced = gpu.sync(device, queue, &mut self.terrains, field);
+        let synced = gpu.sync(device, queue, &mut drawn, field);
         // Their pipelines now, not at the next prepare (#2288): the player
         // prepares its renderer before the stage that calls this, so the
         // first stamps would wait a frame to be drawn
@@ -868,9 +881,10 @@ impl TerrainFeature {
         }
     }
 
-    /// How many drawn terrains have tracks over them (#1987).
+    /// How many drawn terrains have tracks over them (#1987), the stand-ins
+    /// drawn among them (#2272).
     pub fn tracked_count(&self) -> usize {
-        self.terrains.iter().filter(|t| t.tracks.is_some()).count()
+        self.drawn().filter(|t| t.tracks.is_some()).count()
     }
 
     /// The track pages in the atlas and its bytes (#1987).
@@ -1292,7 +1306,7 @@ impl RenderFeature for TerrainFeature {
                         }),
                         bounds: Some((d.aabb_min, d.aabb_max)),
                         triangles: 0,
-                        pipeline: names[usize::from(s.layered)][0],
+                        pipeline: names[usize::from(s.layered)][usize::from(s.tracks.is_some())],
                         instances: 1,
                         soft_edge: false,
                         lod: None,

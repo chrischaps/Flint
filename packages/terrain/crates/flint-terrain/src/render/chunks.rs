@@ -297,6 +297,9 @@ pub(crate) struct TerrainRenderer {
     pub(crate) tracks_seen: bool,
     /// The atlas its group 3 was made over (`TrackGpu`'s generation).
     pub(crate) tracks_atlas: u64,
+    /// A streamed tile's stand-in (#1893), not the tile: the track sync
+    /// tells one from the other, which share an entity (#2272).
+    pub(crate) stand_in: bool,
 }
 
 impl TerrainRenderer {
@@ -323,9 +326,21 @@ impl TerrainRenderer {
             })
     }
 
-    /// Whether it draws tracks: ground with chunks, not a far ring.
+    /// Whether it draws tracks: ground with chunks, a tile or a stand-in
+    /// (#2272), not a far ring. The ring stands round the ground, where
+    /// nothing with a collider presses a track, and its footprint is the
+    /// whole ring, hole and all: a table over the Range's would be 126 million
+    /// pages for none.
     pub(crate) fn takes_tracks(&self) -> bool {
         !self.far && !self.draws.is_empty()
+    }
+
+    /// Its page table gone, and with it the tracked stages: it draws as
+    /// before any track, and the next sync that is handed it gives it every
+    /// page over it again.
+    pub(crate) fn forget_tracks(&mut self) {
+        self.tracks = None;
+        self.tracks_seen = false;
     }
 }
 

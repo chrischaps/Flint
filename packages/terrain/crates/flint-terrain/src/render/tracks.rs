@@ -14,10 +14,14 @@
 //! stamps of a frame are one write a page a level, however many there were.
 //!
 //! A terrain draws through the tracked stages once it has a table, so a
-//! terrain no track has reached draws as it always did. A page that no
-//! drawn terrain lies over any more (its tile streamed out) gives its slot
-//! back; the field keeps it (unless the scene says `track_keep = false`),
-//! and the tile coming back in is handed it again.
+//! terrain no track has reached draws as it always did. The terrains are
+//! those drawn: the tiles in, and the stand-in of each streamed tile that
+//! isn't (#2272), which shares its tile's footprint and so takes the
+//! tile's pages as the tile goes. A page that no drawn terrain lies over
+//! any more gives its slot back; the field keeps it (unless the scene says
+//! `track_keep = false`), and a terrain drawn over it again is handed it
+//! again. A far ring takes none: it stands round the ground, where nothing
+//! with a collider can press a track.
 
 use super::chunks::TerrainRenderer;
 use bytemuck::{Pod, Zeroable};
@@ -79,9 +83,9 @@ pub(crate) struct TrackGpu {
     next: u32,
     /// The field last synced: its id, clear count and drop count.
     field: (u64, u64, u64),
-    /// The terrains drawn at the last sync, by entity, to notice one coming
-    /// or going.
-    drawn: Vec<Option<flint_core::EntityId>>,
+    /// The terrains drawn at the last sync, by entity and whether each was
+    /// a stand-in, to notice one coming or going.
+    drawn: Vec<(Option<flint_core::EntityId>, bool)>,
     /// Said once: the atlas is full.
     warned: bool,
     /// Counts the atlases made: a terrain's group 3 made over an older one
@@ -163,24 +167,24 @@ impl TrackGpu {
     }
 
     /// Everything forgotten: the next scene's field starts from nothing.
-    pub(crate) fn forget(&mut self, terrains: &mut [TerrainRenderer]) {
+    pub(crate) fn forget(&mut self, terrains: &mut [&mut TerrainRenderer]) {
         self.slots.clear();
         self.free.clear();
         self.next = 0;
         self.drawn.clear();
         for t in terrains {
-            t.tracks = None;
-            t.tracks_seen = false;
+            t.forget_tracks();
         }
     }
 
     /// Hand the GPU what changed in `field` since the last sync, for the
-    /// drawn `terrains` (far rings and stand-ins draw none).
+    /// drawn `terrains`: the tiles in and the stand-ins shown (#2272); a
+    /// far ring among them draws none.
     pub(crate) fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        terrains: &mut [TerrainRenderer],
+        terrains: &mut [&mut TerrainRenderer],
         field: &mut TrackField,
     ) -> TrackSync {
         let mut out = TrackSync::default();
@@ -211,9 +215,10 @@ impl TrackGpu {
                 terrain.bounds = terrain.footprint();
             }
         }
-        // A terrain gone (a tile streamed out): pages over no drawn terrain
-        // give their slots back
-        let drawn: Vec<_> = terrains.iter().map(|t| t.entity).collect();
+        // A terrain gone (a tile streamed out with no stand-in, or a
+        // stand-in whose tile came in): pages over no drawn terrain give
+        // their slots back
+        let drawn: Vec<_> = terrains.iter().map(|t| (t.entity, t.stand_in)).collect();
         if drawn != self.drawn {
             self.drawn = drawn;
             let orphans: Vec<PageKey> = self
@@ -262,7 +267,7 @@ impl TrackGpu {
                 },
             };
             for n in under {
-                self.enter(device, queue, &mut terrains[n], &settings, key, slot);
+                self.enter(device, queue, &mut *terrains[n], &settings, key, slot);
             }
         }
         self.rebind(device, terrains);
@@ -357,7 +362,7 @@ impl TrackGpu {
     }
 
     /// Every tracked terrain's group 3 over the atlas as it is now.
-    fn rebind(&self, device: &wgpu::Device, terrains: &mut [TerrainRenderer]) {
+    fn rebind(&self, device: &wgpu::Device, terrains: &mut [&mut TerrainRenderer]) {
         let Some(atlas) = &self.atlas else {
             return;
         };
@@ -534,7 +539,12 @@ impl TrackGpu {
     }
 
     /// `key`'s slot back, and every table that named it cleared.
-    fn release(&mut self, key: PageKey, terrains: &mut [TerrainRenderer], queue: &wgpu::Queue) {
+    fn release(
+        &mut self,
+        key: PageKey,
+        terrains: &mut [&mut TerrainRenderer],
+        queue: &wgpu::Queue,
+    ) {
         let Some(slot) = self.slots.remove(&key) else {
             return;
         };
