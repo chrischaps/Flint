@@ -1,7 +1,8 @@
 # The ocean (#1741, epic #1734, ADR 0141): a scene's sea of Gerstner waves,
 # the lakes and rivers a game lays on its own meshes (ADR 0094), the foam
-# round what floats on it (#749), and the `ocean` script module that samples
-# the same waves. A standard package: on unless a game writes
+# round what floats on it (#749), the surface at a scene's water_surface
+# seen from below (#2319), and the `ocean` script module that samples the
+# same waves. A standard package: on unless a game writes
 # `ocean = false`, and then the game links no ocean pipeline and its
 # renderer names none.
 #
@@ -36,7 +37,7 @@ features = ["flint-ocean/physics"]
 
 [provides]
 crates = ["flint-ocean"]
-components = ["ocean", "ocean_contact", "water_body"]
+components = ["ocean", "ocean_contact", "water_body", "water_underside"]
 script_modules = ["ocean"]
 # Every function those modules declare (#1641)
 script_functions = ["ocean_height", "ocean_normal", "ocean_velocity_y"]

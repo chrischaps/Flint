@@ -14,10 +14,10 @@
 //!
 //! | place | what |
 //! |---|---|
-//! | `prepare` | the scene's `ocean`, `ocean_contact` and `water_body` read; the grab asked for while any water draws |
+//! | `prepare` | the scene's `ocean`, `ocean_contact`, `water_body` and `water_underside` read; the grab asked for while any water draws |
 //! | `camera` | the grab's copies made at the view's size; the frame's uniforms (the waves on the look clock, the sky's colours) |
 //! | `Place::Grab` ("Ocean Grab Blit") | the opaque scene's colour and depth copied for the refraction |
-//! | `Scene(Water(10))` ("Water") | the sea, then the bodies, opaque and depth-written |
+//! | `Scene(Water(10))` ("Water") | the sea, then the bodies, opaque and depth-written; with no sea, a `water_underside`: the surface at `[environment] water_surface` seen from below when the eye is under it ([`underside`], #2319) |
 //!
 //! Its input is [`OceanInput`] (the hulls' velocities a host knows, and a
 //! tint), which the package's subsystem lends, and the deprecated render
@@ -28,6 +28,7 @@
 
 pub mod body;
 pub mod pipeline;
+pub mod underside;
 
 use crate::look::{OceanTint, OceanVisuals};
 use crate::OceanInput;
@@ -40,6 +41,8 @@ use flint_render::gpu_counts::{CountedBuffer, CountedDevice, CountedQueue};
 use flint_render::render_mode::RenderMode;
 use pipeline::{ContactHullGpu, OceanPipeline, OceanUniformsGpu, MAX_CONTACTS};
 use std::sync::{Arc, Mutex};
+use underside::Look as UndersideLook;
+use underside::{UndersidePipeline, UndersideUniformsGpu};
 
 /// Its places: the water band, and the grab before it.
 static PLACES: [PlaceAt; 2] = [
@@ -102,6 +105,21 @@ pub struct OceanFeature {
     /// The camera's near and far planes, which the water linearises the
     /// grabbed depth with.
     camera_near_far: (f32, f32),
+    /// The scene's colour format and sample count, for the underside's
+    /// pipeline, built the first frame a scene has a surface.
+    scene_target: Option<(wgpu::TextureFormat, u32)>,
+    /// The surface seen from below (#2319): its pipeline, and its block's
+    /// buffer and group 1, made with it.
+    underside: Option<(Arc<UndersidePipeline>, CountedBuffer, wgpu::BindGroup)>,
+    /// The height of the scene's water surface this frame (the core's
+    /// `[environment] water_surface`).
+    water_surface: Option<f32>,
+    /// The scene's `water_underside`, when it has one.
+    underside_look: Option<UndersideLook>,
+    /// Said once: a `water_underside` in a scene with no `water_surface`.
+    underside_warned: bool,
+    /// The underside draws for this camera: under the surface, no sea.
+    underside_this_frame: bool,
 }
 
 /// The refraction grab at one view's size. A comic panel's view holds its
@@ -241,6 +259,135 @@ impl OceanFeature {
             grab_dummy_bind_group: None,
             grab_this_frame: false,
             camera_near_far: (0.1, 1000.0),
+            scene_target: None,
+            underside: None,
+            water_surface: None,
+            underside_look: None,
+            underside_warned: false,
+            underside_this_frame: false,
+        }
+    }
+
+    /// The scene's `water_underside` (one a scene: the first found), and a word once
+    /// when it has no surface to draw.
+    fn extract_underside(&mut self, world: &FlintWorld) {
+        let key = crate::components::WATER_UNDERSIDE;
+        self.underside_look = world
+            .entities_with_component(key)
+            .iter()
+            .map(|&id| world.view(id, key))
+            .find(|view| view.exists())
+            .map(|view| UndersideLook::from_component(&view));
+        if self.underside_look.is_some() && self.water_surface.is_none() && !self.underside_warned {
+            tracing::warn!(
+                "water_underside draws the surface at [environment] water_surface, which this scene doesn't set: nothing drawn"
+            );
+            self.underside_warned = true;
+        }
+    }
+
+    /// Build the underside's pipeline, block and group the first frame
+    /// the scene has a water surface (a dry scene builds none), and again
+    /// after a sample-count change took them away.
+    fn ensure_underside(&mut self, cx: &PrepareCx<'_>) {
+        if self.underside.is_some() || self.transform_bind_group.is_none() {
+            return;
+        }
+        let Some((format, samples)) = self.scene_target else {
+            return;
+        };
+        let (device, layouts) = (cx.device, cx.layouts);
+        let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            flint_render::pipeline_cache::shared(
+                device,
+                "scene: water underside",
+                (format, samples),
+                || {
+                    UndersidePipeline::new(
+                        device,
+                        format,
+                        layouts.transform,
+                        layouts.lights,
+                        samples,
+                    )
+                },
+            )
+        }))
+        .map_err(|_| {
+            tracing::warn!("Water underside pipeline creation failed: no surface from below")
+        })
+        .ok();
+        let Some(pipeline) = built else {
+            return;
+        };
+        let buffer = device.create_buffer_counted(&wgpu::BufferDescriptor {
+            label: Some("Water Underside Uniform Buffer"),
+            size: std::mem::size_of::<UndersideUniformsGpu>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let group = device.create_bind_group_counted(&wgpu::BindGroupDescriptor {
+            layout: &pipeline.bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+            label: Some("Water Underside Bind Group"),
+        });
+        self.underside = Some((pipeline, buffer, group));
+    }
+
+    /// The camera's transform and the underside's block, for a camera
+    /// under the surface.
+    fn upload_underside(&self, cx: &CameraCx<'_>) {
+        let (Some((_, buffer, _)), Some(tbuf)) = (&self.underside, &self.transform_buffer) else {
+            return;
+        };
+        let transform = TransformUniforms {
+            view_proj: cx.view_proj,
+            model: identity_matrix(),
+            model_inv_transpose: identity_matrix(),
+            camera_pos: cx.camera_pos,
+            _pad: 0.0,
+        };
+        cx.queue
+            .write_buffer_counted(tbuf, 0, bytemuck::cast_slice(&[transform]));
+        let block = UndersideUniformsGpu {
+            sky_zenith: cx.sky.zenith,
+            sky_horizon: cx.sky.horizon,
+            sky_haze: cx.sky.haze,
+            params: [
+                cx.tonemapping as f32,
+                if cx.sky_active { 1.0 } else { 0.0 },
+                underside::half_width(cx.far),
+                0.0,
+            ],
+            look: {
+                let l = self.underside_look.unwrap_or_default();
+                [l.window, l.ripples, 0.0, 0.0]
+            },
+        };
+        cx.queue
+            .write_buffer_counted(buffer, 0, bytemuck::cast_slice(&[block]));
+    }
+
+    /// The surface from below: one square round the eye.
+    fn draw_underside(
+        &self,
+        render_pass: &mut wgpu::RenderPass<'_>,
+        light_bind_group: &wgpu::BindGroup,
+        pick: PipelinePick<'_>,
+    ) {
+        let (Some((pipeline, _, group)), Some(transform_bg)) =
+            (&self.underside, &self.transform_bind_group)
+        else {
+            return;
+        };
+        if pick.set(render_pass, &pipeline.pipeline) {
+            render_pass.set_bind_group(0, transform_bg, &[]);
+            render_pass.set_bind_group(1, group, &[]);
+            render_pass.set_bind_group(2, light_bind_group, &[]);
+            render_pass.draw(0..6, 0..1);
         }
     }
 
@@ -916,6 +1063,9 @@ impl RenderFeature for OceanFeature {
     fn build_pipelines(&mut self, cx: &PipelineCx<'_>) {
         let (device, format, samples) = (cx.device, cx.format, cx.samples);
         let layouts = cx.layouts;
+        // The underside is built at its first frame, at this target
+        self.scene_target = Some((format, samples));
+        self.underside = None;
         // Kept across renderers on the device by the set's key (#911); left
         // out when its shader fails on this GPU, as the core's was
         let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -948,7 +1098,9 @@ impl RenderFeature for OceanFeature {
 
     fn bind_scene(&mut self, _: &mut BindCx<'_>, _: &FlintWorld) {
         // The scene's water is read each frame (`prepare`), and a game's
-        // bodies outlive a scene, as they did in the core
+        // bodies outlive a scene, as they did in the core. A new scene may
+        // hear about its underside again
+        self.underside_warned = false;
     }
 
     fn prepare(&mut self, cx: &mut PrepareCx<'_>, world: &FlintWorld, inputs: &FeatureInputs<'_>) {
@@ -964,6 +1116,12 @@ impl RenderFeature for OceanFeature {
         self.extract_ocean(world, has_pipeline);
         self.extract_contact(world, cx.time);
         self.extract_bodies(world, cx.device);
+        // The scene's surface, seen from below where it asks and has no sea
+        self.water_surface = cx.water().surface;
+        self.extract_underside(world);
+        if self.underside_look.is_some() && self.water_surface.is_some() && !self.ocean_active {
+            self.ensure_underside(cx);
+        }
         if self.any_active() {
             // The water always binds group 3; make sure the placeholder
             // exists even on paths where the grab never runs
@@ -996,6 +1154,16 @@ impl RenderFeature for OceanFeature {
                     sky_active: cx.sky_active,
                 },
             );
+        }
+        self.underside_this_frame = self.underside.is_some()
+            && underside::draws(
+                self.underside_look.is_some(),
+                self.water_surface,
+                cx.camera_pos[1],
+                self.ocean_active,
+            );
+        if self.underside_this_frame {
+            self.upload_underside(cx);
         }
     }
 
@@ -1074,6 +1242,10 @@ impl RenderFeature for OceanFeature {
         if place == PLACES[0].place {
             let pick = cx.pick();
             self.draw_water(cx.pass, cx.lights, pick);
+            if self.underside_this_frame {
+                let pick = cx.pick();
+                self.draw_underside(cx.pass, cx.lights, pick);
+            }
         }
     }
 
@@ -1086,7 +1258,7 @@ impl RenderFeature for OceanFeature {
     }
 
     fn draws_at(&self, place: Place) -> bool {
-        place == PLACES[0].place && self.any_active()
+        place == PLACES[0].place && (self.any_active() || self.underside_this_frame)
     }
 
     /// The water is no list of draws: its place is named in the pass's `also`

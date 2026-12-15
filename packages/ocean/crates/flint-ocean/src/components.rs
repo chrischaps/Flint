@@ -9,3 +9,6 @@ pub const OCEAN: &str = "ocean";
 pub const OCEAN_CONTACT: &str = "ocean_contact";
 /// Water on a mesh of its own: a lake at its level or a river down its path (ADR 0094).
 pub const WATER_BODY: &str = "water_body";
+/// The surface at the scene's `[environment] water_surface` seen from
+/// below (#2319): Snell's window and the mirror past it. One a scene.
+pub const WATER_UNDERSIDE: &str = "water_underside";

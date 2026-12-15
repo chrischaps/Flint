@@ -1,9 +1,10 @@
 # Ocean
 
-> **Package:** `ocean`, standard: in unless a game writes `ocean = false` ([Packages](packages.md)). The sea, the water bodies and the contact foam are its render feature (#1741), and the `ocean` script module is its own; a game that leaves it out links none of it, and a scene with water there says it draws no water.
+> **Package:** `ocean`, standard: in unless a game writes `ocean = false` ([Packages](packages.md)). The sea, the water bodies, the contact foam and the surface seen from below are its render feature (#1741), and the `ocean` script module is its own; a game that leaves it out links none of it, and a scene with water there says it draws no water.
 
 The ocean package gives a scene water: an endless sea, lakes and rivers on
-their own meshes, foam round what floats, and script functions that read the
+their own meshes, foam round what floats, the surface seen from under it, and
+script functions that read the
 same waves the picture shows. You want it for any game with a boat, a shore or
 a swimmer, since what floats can sit on the surface that is drawn.
 
@@ -416,6 +417,50 @@ Limits: a body's waves move its vertices only as finely as it's tessellated
 (normals are per pixel, so the look holds on a coarse lake). `ocean_height`
 knows only the sea. A lake's outline has no holes: triangulate an island
 yourself and pass the mesh. Bodies aren't frustum-culled.
+
+## The surface from below
+
+A scene under water (`[environment] water_absorption` and `water_surface`,
+in [Lighting](lighting.md)) is lit as water, but the surface above it is
+nothing until a `water_underside` draws it (#2319):
+
+```toml
+[environment]
+water_absorption = [0.21, 0.055, 0.032]
+water_surface = 10.0
+caustics = 0.9
+
+[entities.surface]
+[entities.surface.water_underside]
+window = 1.0    # the sky's light through the window: 1 as the sun gives it
+ripples = 1.0   # how steeply the caustics' ripples tilt it: 0 is calm
+```
+
+Looking up from under it you see what a diver sees:
+
+- **Snell's window.** Light from the whole sky comes down through the
+  surface bent into a cone about 97 degrees across, so overhead is a bright
+  disc with the sun in it. Its rim is where Fresnel's law sends nearly all
+  the light back down; red bends least, so the rim carries a faint warm
+  fringe.
+- **The mirror past it.** Beyond the rim the surface reflects everything
+  (total internal reflection): it shows the dark water below, darkest
+  straight down, lightening toward the sky backdrop's horizon colour.
+- **One motion.** The ripples are the same seven bent sines as the
+  caustics, on the same clock, so the window's rim wobbles in time with the
+  light on the floor. With `caustics = 0`, or `ripples = 0`, the surface is
+  a flat mirror round a still, round window.
+
+It draws only while the eye is under `water_surface`, and only in a scene
+with no `ocean`. The plane follows the camera out to its far plane and is
+fogged by the water as any surface is. Set `[post_process]
+volumetric_over_fog = true` so the god rays lie over it, in the water
+between the eye and the surface, rather than behind its fog.
+
+The mirror shows the water's colour rather than the floor and what stands
+on it, and the window's sky comes from the first sun and the ambient sky
+rather than the `sky` component, which under water is usually the water's
+own backdrop.
 
 ## Querying the ocean from scripts
 

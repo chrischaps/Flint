@@ -1,0 +1,6 @@
+[component.water_underside]
+description = "The water's surface seen from below (#2319), at the scene's [environment] water_surface: overhead the sky squeezed into Snell's window, a bright cone about 97 degrees across with the sun in it, and past its rim the surface a mirror of the water below (total internal reflection), its ripples the caustics' so the light on the floor and the surface overhead move together. Drawn while the eye is under the surface; one a scene. Needs [environment] water_surface; a scene with an ocean draws the sea's own underside instead."
+
+[component.water_underside.fields]
+window = { type = "f32", min = 0.0, description = "How bright the sky through the window is, as a share of what the scene's sun and sky would give: 1 as they are, 0 a dark window", default = 1.0 }
+ripples = { type = "f32", min = 0.0, max = 4.0, description = "How steeply the caustics' ripples tilt the surface: 1 a light breeze's few degrees, 0 a calm flat mirror round a still window. With no caustics the surface is calm whatever this says", default = 1.0 }
