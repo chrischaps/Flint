@@ -3,7 +3,7 @@
 //! One scene wakes every builder of the run's stock list: the kernel's
 //! `field` and the test toy, every package's that builds in any scene, and
 //! those that need their own component or table (cave, first-person,
-//! living, music, vehicle). `subsystem::build_for_scene` holds each built
+//! living, music, vehicle, flight). `subsystem::build_for_scene` holds each built
 //! subsystem to its builder's name and panics in a debug build on one that
 //! differs, so a mismatch fails here; the test then asks that no named
 //! builder went unwoken, so a package added later without a line in the
@@ -86,6 +86,17 @@ shape = "box"
 size = [1.2, 0.5, 2.0]
 [entities.kart.vehicle]
 top_speed = 22.0
+
+[entities.craft.transform]
+position = [-10.0, 20.0, 0.0]
+[entities.craft.rigidbody]
+body_type = "dynamic"
+gravity_scale = 0.0
+[entities.craft.collider]
+shape = "box"
+size = [2.0, 0.6, 3.0]
+[entities.craft.flight_controller]
+auto_level = 0.0
 "#;
 
 /// A second of quiet tone, 32-bit float stereo as flint-music writes them.

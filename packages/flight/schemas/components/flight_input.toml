@@ -1,0 +1,21 @@
+# What flies a craft (#2346), read once each fixed step. A player's actions
+# (`flight_controller.pilot = "player"`) and an AI's script write the same
+# fields, so the two share one path. A script's `set_field` lands at once,
+# so a value written in `on_update` reaches the same frame's steps.
+#
+# `flight_steer_toward(id, x, y, z)` sets `steer_toward` and `steering`:
+# each of the frame's steps then works out the stick's pitch and yaw from
+# where the craft is at that step and writes them to `stick`. The package
+# lets the steer go after the frame's steps (the stick's pitch and yaw back
+# to 0), so a script calls it every frame it wants to keep steering.
+
+[component.flight_input]
+description = "A craft's input for the next fixed steps: the stick, the throttle, a strafe, a boost, a point to steer toward (the flight package)"
+
+[component.flight_input.fields]
+stick = { type = "vec3", default = [0.0, 0.0, 0.0], description = "Pitch (up), yaw (right) and roll (right), each -1 to 1: the share of each turn rate" }
+throttle = { type = "f32", default = 0.0, min = -1.0, max = 1.0, description = "-1 to 1: min_speed, cruise_speed at 0, max_speed. With assist off, thrust along the nose (below 0 backward)" }
+strafe = { type = "f32", default = 0.0, min = -1.0, max = 1.0, description = "Sideways, -1 to 1, positive right" }
+boost = { type = "bool", default = false, description = "Boost: boost_speed (with assist off, full thrust up to it)" }
+steer_toward = { type = "vec3", default = [0.0, 0.0, 0.0], description = "A point in the world to turn the nose toward while steering is on" }
+steering = { type = "bool", default = false, description = "Steer toward steer_toward this frame (flight_steer_toward sets it; the package clears it after the frame's steps)" }

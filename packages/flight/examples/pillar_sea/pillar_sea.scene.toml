@@ -1,0 +1,832 @@
+# The flight package's example (#2346): a sea of sandstone pillars at dawn,
+# a corridor of three gates down the middle, and two craft. You fly the
+# coral one; the teal one is a wingman a script flies with
+# `flight_steer_toward`, keeping station behind your right wing.
+#
+#   flint play packages/flight/examples/pillar_sea/pillar_sea.scene.toml
+#   flint playtest packages/flight/examples/pillar_sea/pillar_sea.scene.toml \
+#     --input-script packages/flight/examples/pillar_sea/playtests/loop_and_roll.input \
+#     --test-script packages/flight/examples/pillar_sea/playtests/referee.rhai \
+#     --timeout 20
+#
+# The pointer steers (its offset from the centre is a stick, once it has
+# moved); W / S or the arrows pitch, A / D yaw, Q / E roll, R / F throttle,
+# Z / C strafe and Space boosts. A pad: the left stick pitches and yaws, the
+# right stick rolls and throttles, South boosts. Everything here is a box
+# drawn from its bounds; every pillar, cap and gate has a static collider.
+
+[scene]
+name = "Pillar Sea"
+version = "1.0"
+description = "The flight package's example: a craft among pillars and gates, and a wingman a script flies"
+input_config = "input.toml"
+
+# Behind the coral craft; its flight camera takes over once the game runs
+[camera]
+position = [0.0, 63.5, 13.0]
+target = [0.0, 60.0, -30.0]
+fov = 65.0
+
+[post_process]
+bloom_enabled = true
+bloom_intensity = 0.05
+exposure = 1.05
+vignette_enabled = true
+vignette_intensity = 0.25
+fog_enabled = true
+fog_density = 0.0012
+fog_color = [0.93, 0.76, 0.62]
+ssao_enabled = true
+ssao_radius = 0.8
+ssao_intensity = 0.5
+
+# Dawn: the sun low in the east (+X), rose at the horizon, the mist warm
+[entities.sky]
+sky = { zenith_color = [0.16, 0.26, 0.52, 1.0], horizon_color = [0.98, 0.70, 0.52, 1.0], haze_color = [1.0, 0.80, 0.64, 0.3], cloud_coverage = 0.2, sun_glow = 1.6 }
+
+[entities.sun]
+transform = { position = [0.0, 100.0, 0.0] }
+light = { type = "directional", direction = [-0.85, 0.28, 0.25], color = [1.0, 0.80, 0.60], intensity = 2.8 }
+
+[entities.fill]
+transform = { position = [0.0, 100.0, 0.0] }
+light = { type = "directional", direction = [0.6, 0.7, -0.4], color = [0.50, 0.58, 0.86], intensity = 0.4 }
+
+# The floor of the sea, far below
+[entities.floor]
+transform = { position = [0.0, -1.0, -200.0] }
+bounds = { min = [-600.0, -1.0, -600.0], max = [600.0, 1.0, 600.0] }
+material = { color = [0.55, 0.40, 0.31, 1.0], roughness = 0.97 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [1200.0, 2.0, 1200.0] }
+
+# ------------------------------------------------------------------ the craft
+
+# The coral craft, the player's: 60 m up, facing north (-Z) down the
+# corridor. Its body is the dynamic box below and draws nothing; what you
+# see is its `model` child, which the package banks into a yaw (the body
+# itself doesn't roll). `auto_level = 0` keeps a roll the stick's alone, so
+# the playtest's roll ends where its sum says; a game would keep the 1.5
+# that rolls a craft back to wings level.
+[entities.lead]
+transform = { position = [0.0, 60.0, 0.0] }
+rigidbody = { body_type = "dynamic", gravity_scale = 0.0, mass = 800.0 }
+collider = { shape = "box", size = [2.0, 0.6, 3.0], friction = 0.2 }
+flight_controller = { cruise_speed = 25.0, acceleration = 20.0, pitch_rate = 90.0, yaw_rate = 60.0, roll_rate = 180.0, turn_response = 8.0, grip = 6.0, auto_level = 0.0 }
+flight_input = {}
+flight_camera = {}
+
+[entities.lead_model]
+parent = "lead"
+transform = { position = [0.0, 0.0, 0.0] }
+
+[entities.lead_hull]
+parent = "lead_model"
+transform = { position = [0.0, 0.0, -0.1] }
+bounds = { min = [-0.38, -0.26, -1.5], max = [0.38, 0.26, 1.5] }
+material = { color = [0.95, 0.42, 0.32, 1.0], roughness = 0.35, metallic = 0.2 }
+
+[entities.lead_wings]
+parent = "lead_model"
+transform = { position = [0.0, -0.04, 0.45] }
+bounds = { min = [-2.3, -0.06, -0.55], max = [2.3, 0.06, 0.55] }
+material = { color = [0.96, 0.92, 0.84, 1.0], roughness = 0.45 }
+
+[entities.lead_fin]
+parent = "lead_model"
+transform = { position = [0.0, 0.42, 1.05] }
+bounds = { min = [-0.05, -0.3, -0.38], max = [0.05, 0.3, 0.38] }
+material = { color = [0.95, 0.42, 0.32, 1.0], roughness = 0.35 }
+
+[entities.lead_engine]
+parent = "lead_model"
+transform = { position = [0.0, 0.0, 1.45] }
+bounds = { min = [-0.22, -0.14, -0.06], max = [0.22, 0.14, 0.06] }
+material = { color = [1.0, 0.75, 0.45, 1.0], emissive = [6.0, 3.2, 1.2] }
+
+# The teal wingman, flown by scripts/wingman.rhai: it starts behind your
+# right wing and keeps station there, through the loop and the roll
+[entities.wing]
+transform = { position = [9.0, 62.0, 16.0] }
+rigidbody = { body_type = "dynamic", gravity_scale = 0.0, mass = 800.0 }
+collider = { shape = "box", size = [2.0, 0.6, 3.0], friction = 0.2 }
+flight_controller = { pilot = "script", cruise_speed = 25.0, max_speed = 45.0, pitch_rate = 110.0, yaw_rate = 80.0 }
+flight_input = {}
+script = { source = "wingman.rhai" }
+
+[entities.wing_model]
+parent = "wing"
+transform = { position = [0.0, 0.0, 0.0] }
+
+[entities.wing_hull]
+parent = "wing_model"
+transform = { position = [0.0, 0.0, -0.1] }
+bounds = { min = [-0.38, -0.26, -1.5], max = [0.38, 0.26, 1.5] }
+material = { color = [0.12, 0.62, 0.64, 1.0], roughness = 0.35, metallic = 0.2 }
+
+[entities.wing_wings]
+parent = "wing_model"
+transform = { position = [0.0, -0.04, 0.45] }
+bounds = { min = [-2.3, -0.06, -0.55], max = [2.3, 0.06, 0.55] }
+material = { color = [0.96, 0.92, 0.84, 1.0], roughness = 0.45 }
+
+[entities.wing_fin]
+parent = "wing_model"
+transform = { position = [0.0, 0.42, 1.05] }
+bounds = { min = [-0.05, -0.3, -0.38], max = [0.05, 0.3, 0.38] }
+material = { color = [0.12, 0.62, 0.64, 1.0], roughness = 0.35 }
+
+[entities.wing_engine]
+parent = "wing_model"
+transform = { position = [0.0, 0.0, 1.45] }
+bounds = { min = [-0.22, -0.14, -0.06], max = [0.22, 0.14, 0.06] }
+material = { color = [0.55, 0.95, 1.0, 1.0], emissive = [1.4, 4.2, 5.0] }
+
+# ------------------------------------------------------------------ the gates
+
+# Three white gates down the corridor (x = 0), 22 m between their posts and
+# 78 m up to the lintel: the playtest's line flies through all three.
+
+[entities.gate_1_left]
+transform = { position = [-11.0, 39.0, -120.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_1_right]
+transform = { position = [11.0, 39.0, -120.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_1_lintel]
+transform = { position = [0.0, 79.5, -120.0] }
+bounds = { min = [-13.5, -1.5, -1.5], max = [13.5, 1.5, 1.5] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [27.0, 3.0, 3.0] }
+
+[entities.gate_2_left]
+transform = { position = [-11.0, 39.0, -220.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_2_right]
+transform = { position = [11.0, 39.0, -220.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_2_lintel]
+transform = { position = [0.0, 79.5, -220.0] }
+bounds = { min = [-13.5, -1.5, -1.5], max = [13.5, 1.5, 1.5] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [27.0, 3.0, 3.0] }
+
+[entities.gate_3_left]
+transform = { position = [-11.0, 39.0, -320.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_3_right]
+transform = { position = [11.0, 39.0, -320.0] }
+bounds = { min = [-1.2, -39.0, -1.2], max = [1.2, 39.0, 1.2] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [2.4, 78.0, 2.4] }
+
+[entities.gate_3_lintel]
+transform = { position = [0.0, 79.5, -320.0] }
+bounds = { min = [-13.5, -1.5, -1.5], max = [13.5, 1.5, 1.5] }
+material = { color = [0.93, 0.90, 0.84, 1.0], roughness = 0.6 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [27.0, 3.0, 3.0] }
+
+# ------------------------------------------------------------ the pillars
+# Written by a seeded script: 44 sandstone pillars, each with a darker
+# cap, none within 26 m of x = 0, so the corridor the playtest flies
+# down stays open and everything off it is something to fly round.
+
+[entities.pillar_01]
+transform = { position = [223.2, 42.4, 61.7] }
+bounds = { min = [-6.97, -42.44, -4.28], max = [6.97, 42.44, 4.28] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.94, 84.88, 8.56] }
+
+[entities.pillar_01_cap]
+transform = { position = [223.2, 87.2, 61.7] }
+bounds = { min = [-8.02, -2.33, -4.92], max = [8.02, 2.33, 4.92] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [16.03, 4.66, 9.84] }
+
+[entities.pillar_02]
+transform = { position = [-119.7, 28.0, -476.8] }
+bounds = { min = [-7.83, -28.04, -4.28], max = [7.83, 28.04, 4.28] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.66, 56.09, 8.56] }
+
+[entities.pillar_02_cap]
+transform = { position = [-119.7, 58.7, -476.8] }
+bounds = { min = [-9.00, -2.56, -4.92], max = [9.00, 2.56, 4.92] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [18.01, 5.12, 9.85] }
+
+[entities.pillar_03]
+transform = { position = [-184.6, 70.3, 8.1] }
+bounds = { min = [-5.15, -70.25, -7.43], max = [5.15, 70.25, 7.43] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.31, 140.51, 14.85] }
+
+[entities.pillar_03_cap]
+transform = { position = [-184.6, 142.6, 8.1] }
+bounds = { min = [-5.93, -2.06, -8.54], max = [5.93, 2.06, 8.54] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.85, 4.11, 17.08] }
+
+[entities.pillar_04]
+transform = { position = [-132.0, 68.9, 8.9] }
+bounds = { min = [-7.93, -68.91, -6.77], max = [7.93, 68.91, 6.77] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.85, 137.83, 13.53] }
+
+[entities.pillar_04_cap]
+transform = { position = [-132.0, 139.4, 8.9] }
+bounds = { min = [-9.12, -1.60, -7.78], max = [9.12, 1.60, 7.78] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [18.23, 3.20, 15.56] }
+
+[entities.pillar_05]
+transform = { position = [-198.1, 33.1, -222.0] }
+bounds = { min = [-6.44, -33.05, -7.49], max = [6.44, 33.05, 7.49] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.88, 66.11, 14.99] }
+
+[entities.pillar_05_cap]
+transform = { position = [-198.1, 68.5, -222.0] }
+bounds = { min = [-7.41, -2.37, -8.62], max = [7.41, 2.37, 8.62] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.81, 4.75, 17.23] }
+
+[entities.pillar_06]
+transform = { position = [-122.6, 59.1, -152.3] }
+bounds = { min = [-6.68, -59.08, -7.20], max = [6.68, 59.08, 7.20] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.35, 118.16, 14.40] }
+
+[entities.pillar_06_cap]
+transform = { position = [-122.6, 120.4, -152.3] }
+bounds = { min = [-7.68, -2.29, -8.28], max = [7.68, 2.29, 8.28] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.36, 4.57, 16.56] }
+
+[entities.pillar_07]
+transform = { position = [219.4, 59.4, -478.7] }
+bounds = { min = [-5.40, -59.41, -7.70], max = [5.40, 59.41, 7.70] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.80, 118.82, 15.40] }
+
+[entities.pillar_07_cap]
+transform = { position = [219.4, 121.1, -478.7] }
+bounds = { min = [-6.21, -2.24, -8.86], max = [6.21, 2.24, 8.86] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.42, 4.47, 17.71] }
+
+[entities.pillar_08]
+transform = { position = [-90.8, 31.8, -245.3] }
+bounds = { min = [-3.85, -31.80, -6.44], max = [3.85, 31.80, 6.44] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.71, 63.60, 12.88] }
+
+[entities.pillar_08_cap]
+transform = { position = [-90.8, 65.1, -245.3] }
+bounds = { min = [-4.43, -1.54, -7.40], max = [4.43, 1.54, 7.40] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.86, 3.08, 14.81] }
+
+[entities.pillar_09]
+transform = { position = [-184.8, 72.7, -371.8] }
+bounds = { min = [-6.93, -72.72, -4.71], max = [6.93, 72.72, 4.71] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.85, 145.43, 9.42] }
+
+[entities.pillar_09_cap]
+transform = { position = [-184.8, 148.1, -371.8] }
+bounds = { min = [-7.97, -2.69, -5.42], max = [7.97, 2.69, 5.42] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.93, 5.37, 10.84] }
+
+[entities.pillar_10]
+transform = { position = [215.4, 58.2, 6.4] }
+bounds = { min = [-6.03, -58.22, -5.72], max = [6.03, 58.22, 5.72] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.05, 116.43, 11.43] }
+
+[entities.pillar_10_cap]
+transform = { position = [215.4, 118.2, 6.4] }
+bounds = { min = [-6.93, -1.76, -6.57], max = [6.93, 1.76, 6.57] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.86, 3.53, 13.15] }
+
+[entities.pillar_11]
+transform = { position = [-146.1, 34.7, -246.9] }
+bounds = { min = [-4.79, -34.69, -7.52], max = [4.79, 34.69, 7.52] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.57, 69.38, 15.04] }
+
+[entities.pillar_11_cap]
+transform = { position = [-146.1, 71.2, -246.9] }
+bounds = { min = [-5.50, -1.80, -8.65], max = [5.50, 1.80, 8.65] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.01, 3.60, 17.30] }
+
+[entities.pillar_12]
+transform = { position = [172.4, 43.8, -373.3] }
+bounds = { min = [-7.75, -43.83, -5.38], max = [7.75, 43.83, 5.38] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.50, 87.67, 10.77] }
+
+[entities.pillar_12_cap]
+transform = { position = [172.4, 89.9, -373.3] }
+bounds = { min = [-8.91, -2.20, -6.19], max = [8.91, 2.20, 6.19] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [17.83, 4.40, 12.38] }
+
+[entities.pillar_13]
+transform = { position = [152.3, 42.3, -305.4] }
+bounds = { min = [-5.25, -42.34, -4.58], max = [5.25, 42.34, 4.58] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.51, 84.68, 9.15] }
+
+[entities.pillar_13_cap]
+transform = { position = [152.3, 86.6, -305.4] }
+bounds = { min = [-6.04, -1.89, -5.26], max = [6.04, 1.89, 5.26] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.09, 3.78, 10.53] }
+
+[entities.pillar_14]
+transform = { position = [137.6, 42.3, -276.2] }
+bounds = { min = [-6.91, -42.32, -3.98], max = [6.91, 42.32, 3.98] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.82, 84.65, 7.96] }
+
+[entities.pillar_14_cap]
+transform = { position = [137.6, 87.3, -276.2] }
+bounds = { min = [-7.95, -2.67, -4.58], max = [7.95, 2.67, 4.58] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.89, 5.34, 9.15] }
+
+[entities.pillar_15]
+transform = { position = [172.9, 55.2, -262.6] }
+bounds = { min = [-7.05, -55.24, -5.52], max = [7.05, 55.24, 5.52] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.11, 110.47, 11.03] }
+
+[entities.pillar_15_cap]
+transform = { position = [172.9, 113.2, -262.6] }
+bounds = { min = [-8.11, -2.77, -6.34], max = [8.11, 2.77, 6.34] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [16.23, 5.55, 12.69] }
+
+[entities.pillar_16]
+transform = { position = [146.5, 35.0, -240.2] }
+bounds = { min = [-4.25, -35.00, -4.30], max = [4.25, 35.00, 4.30] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.50, 70.00, 8.61] }
+
+[entities.pillar_16_cap]
+transform = { position = [146.5, 72.3, -240.2] }
+bounds = { min = [-4.89, -2.35, -4.95], max = [4.89, 2.35, 4.95] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.77, 4.70, 9.90] }
+
+[entities.pillar_17]
+transform = { position = [41.6, 26.8, -275.1] }
+bounds = { min = [-6.69, -26.80, -4.42], max = [6.69, 26.80, 4.42] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.37, 53.59, 8.85] }
+
+[entities.pillar_17_cap]
+transform = { position = [41.6, 55.5, -275.1] }
+bounds = { min = [-7.69, -1.90, -5.09], max = [7.69, 1.90, 5.09] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.38, 3.80, 10.18] }
+
+[entities.pillar_18]
+transform = { position = [39.1, 53.0, -51.9] }
+bounds = { min = [-7.15, -52.98, -4.33], max = [7.15, 52.98, 4.33] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.30, 105.96, 8.66] }
+
+[entities.pillar_18_cap]
+transform = { position = [39.1, 108.4, -51.9] }
+bounds = { min = [-8.22, -2.40, -4.98], max = [8.22, 2.40, 4.98] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [16.45, 4.80, 9.96] }
+
+[entities.pillar_19]
+transform = { position = [180.7, 56.8, 101.1] }
+bounds = { min = [-3.76, -56.84, -3.66], max = [3.76, 56.84, 3.66] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.52, 113.68, 7.32] }
+
+[entities.pillar_19_cap]
+transform = { position = [180.7, 115.6, 101.1] }
+bounds = { min = [-4.32, -1.93, -4.21], max = [4.32, 1.93, 4.21] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.65, 3.86, 8.42] }
+
+[entities.pillar_20]
+transform = { position = [-109.7, 37.3, -354.8] }
+bounds = { min = [-5.04, -37.28, -7.14], max = [5.04, 37.28, 7.14] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.08, 74.57, 14.28] }
+
+[entities.pillar_20_cap]
+transform = { position = [-109.7, 76.1, -354.8] }
+bounds = { min = [-5.80, -1.53, -8.21], max = [5.80, 1.53, 8.21] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.60, 3.07, 16.43] }
+
+[entities.pillar_21]
+transform = { position = [-108.7, 40.2, 104.4] }
+bounds = { min = [-4.88, -40.18, -4.31], max = [4.88, 40.18, 4.31] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.75, 80.36, 8.63] }
+
+[entities.pillar_21_cap]
+transform = { position = [-108.7, 82.0, 104.4] }
+bounds = { min = [-5.61, -1.64, -4.96], max = [5.61, 1.64, 4.96] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.22, 3.27, 9.92] }
+
+[entities.pillar_22]
+transform = { position = [216.0, 60.1, -213.2] }
+bounds = { min = [-5.46, -60.10, -5.06], max = [5.46, 60.10, 5.06] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.91, 120.20, 10.12] }
+
+[entities.pillar_22_cap]
+transform = { position = [216.0, 122.9, -213.2] }
+bounds = { min = [-6.28, -2.73, -5.82], max = [6.28, 2.73, 5.82] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.55, 5.45, 11.64] }
+
+[entities.pillar_23]
+transform = { position = [104.9, 24.6, -421.7] }
+bounds = { min = [-6.20, -24.65, -4.57], max = [6.20, 24.65, 4.57] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.40, 49.29, 9.13] }
+
+[entities.pillar_23_cap]
+transform = { position = [104.9, 52.0, -421.7] }
+bounds = { min = [-7.13, -2.66, -5.25], max = [7.13, 2.66, 5.25] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.26, 5.32, 10.50] }
+
+[entities.pillar_24]
+transform = { position = [192.8, 43.9, -164.2] }
+bounds = { min = [-5.18, -43.86, -7.39], max = [5.18, 43.86, 7.39] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.36, 87.71, 14.78] }
+
+[entities.pillar_24_cap]
+transform = { position = [192.8, 90.1, -164.2] }
+bounds = { min = [-5.96, -2.40, -8.50], max = [5.96, 2.40, 8.50] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.92, 4.81, 17.00] }
+
+[entities.pillar_25]
+transform = { position = [-94.1, 55.6, -517.5] }
+bounds = { min = [-4.45, -55.56, -5.98], max = [4.45, 55.56, 5.98] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.90, 111.11, 11.96] }
+
+[entities.pillar_25_cap]
+transform = { position = [-94.1, 113.6, -517.5] }
+bounds = { min = [-5.12, -2.47, -6.88], max = [5.12, 2.47, 6.88] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.23, 4.94, 13.75] }
+
+[entities.pillar_26]
+transform = { position = [-107.4, 37.2, -119.7] }
+bounds = { min = [-5.13, -37.25, -5.69], max = [5.13, 37.25, 5.69] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.27, 74.49, 11.38] }
+
+[entities.pillar_26_cap]
+transform = { position = [-107.4, 76.9, -119.7] }
+bounds = { min = [-5.90, -2.38, -6.54], max = [5.90, 2.38, 6.54] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.81, 4.76, 13.08] }
+
+[entities.pillar_27]
+transform = { position = [-79.5, 44.7, -125.1] }
+bounds = { min = [-4.59, -44.73, -5.70], max = [4.59, 44.73, 5.70] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.17, 89.47, 11.41] }
+
+[entities.pillar_27_cap]
+transform = { position = [-79.5, 91.1, -125.1] }
+bounds = { min = [-5.27, -1.59, -6.56], max = [5.27, 1.59, 6.56] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.55, 3.19, 13.12] }
+
+[entities.pillar_28]
+transform = { position = [216.9, 24.0, -412.4] }
+bounds = { min = [-6.78, -23.95, -6.86], max = [6.78, 23.95, 6.86] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.56, 47.91, 13.71] }
+
+[entities.pillar_28_cap]
+transform = { position = [216.9, 50.6, -412.4] }
+bounds = { min = [-7.80, -2.66, -7.89], max = [7.80, 2.66, 7.89] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.59, 5.33, 15.77] }
+
+[entities.pillar_29]
+transform = { position = [-89.8, 40.2, -383.2] }
+bounds = { min = [-3.60, -40.23, -6.22], max = [3.60, 40.23, 6.22] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.20, 80.45, 12.44] }
+
+[entities.pillar_29_cap]
+transform = { position = [-89.8, 82.2, -383.2] }
+bounds = { min = [-4.14, -1.74, -7.16], max = [4.14, 1.74, 7.16] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.28, 3.48, 14.31] }
+
+[entities.pillar_30]
+transform = { position = [147.0, 67.3, -185.1] }
+bounds = { min = [-5.22, -67.35, -7.24], max = [5.22, 67.35, 7.24] }
+material = { color = [0.70, 0.45, 0.34, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.44, 134.70, 14.49] }
+
+[entities.pillar_30_cap]
+transform = { position = [147.0, 136.5, -185.1] }
+bounds = { min = [-6.00, -1.77, -8.33], max = [6.00, 1.77, 8.33] }
+material = { color = [0.50, 0.32, 0.24, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [12.01, 3.53, 16.66] }
+
+[entities.pillar_31]
+transform = { position = [133.8, 30.0, -470.6] }
+bounds = { min = [-4.01, -30.02, -6.53], max = [4.01, 30.02, 6.53] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.02, 60.05, 13.05] }
+
+[entities.pillar_31_cap]
+transform = { position = [133.8, 62.0, -470.6] }
+bounds = { min = [-4.61, -1.92, -7.51], max = [4.61, 1.92, 7.51] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.22, 3.85, 15.01] }
+
+[entities.pillar_32]
+transform = { position = [203.0, 37.3, -300.0] }
+bounds = { min = [-7.40, -37.33, -5.88], max = [7.40, 37.33, 5.88] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.80, 74.65, 11.76] }
+
+[entities.pillar_32_cap]
+transform = { position = [203.0, 77.0, -300.0] }
+bounds = { min = [-8.51, -2.33, -6.76], max = [8.51, 2.33, 6.76] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [17.02, 4.65, 13.52] }
+
+[entities.pillar_33]
+transform = { position = [138.0, 35.4, -144.8] }
+bounds = { min = [-5.70, -35.35, -4.10], max = [5.70, 35.35, 4.10] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.40, 70.71, 8.19] }
+
+[entities.pillar_33_cap]
+transform = { position = [138.0, 73.2, -144.8] }
+bounds = { min = [-6.56, -2.49, -4.71], max = [6.56, 2.49, 4.71] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.11, 4.98, 9.42] }
+
+[entities.pillar_34]
+transform = { position = [30.8, 53.1, -240.4] }
+bounds = { min = [-3.89, -53.09, -5.27], max = [3.89, 53.09, 5.27] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.78, 106.18, 10.54] }
+
+[entities.pillar_34_cap]
+transform = { position = [30.8, 108.7, -240.4] }
+bounds = { min = [-4.48, -2.57, -6.06], max = [4.48, 2.57, 6.06] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.95, 5.15, 12.12] }
+
+[entities.pillar_35]
+transform = { position = [38.6, 65.1, -508.9] }
+bounds = { min = [-3.63, -65.08, -4.85], max = [3.63, 65.08, 4.85] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.25, 130.16, 9.69] }
+
+[entities.pillar_35_cap]
+transform = { position = [38.6, 132.2, -508.9] }
+bounds = { min = [-4.17, -2.07, -5.57], max = [4.17, 2.07, 5.57] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.34, 4.15, 11.15] }
+
+[entities.pillar_36]
+transform = { position = [115.9, 62.4, -119.4] }
+bounds = { min = [-7.08, -62.37, -3.61], max = [7.08, 62.37, 3.61] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [14.16, 124.73, 7.22] }
+
+[entities.pillar_36_cap]
+transform = { position = [115.9, 127.6, -119.4] }
+bounds = { min = [-8.14, -2.86, -4.15], max = [8.14, 2.86, 4.15] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [16.29, 5.72, 8.30] }
+
+[entities.pillar_37]
+transform = { position = [35.9, 50.7, -88.0] }
+bounds = { min = [-5.16, -50.73, -7.64], max = [5.16, 50.73, 7.64] }
+material = { color = [0.84, 0.62, 0.46, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [10.32, 101.47, 15.29] }
+
+[entities.pillar_37_cap]
+transform = { position = [35.9, 103.8, -88.0] }
+bounds = { min = [-5.93, -2.31, -8.79], max = [5.93, 2.31, 8.79] }
+material = { color = [0.60, 0.43, 0.32, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.87, 4.62, 17.58] }
+
+[entities.pillar_38]
+transform = { position = [110.8, 39.5, 71.3] }
+bounds = { min = [-3.92, -39.53, -4.50], max = [3.92, 39.53, 4.50] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.83, 79.06, 9.01] }
+
+[entities.pillar_38_cap]
+transform = { position = [110.8, 82.1, 71.3] }
+bounds = { min = [-4.50, -3.00, -5.18], max = [4.50, 3.00, 5.18] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [9.01, 5.99, 10.36] }
+
+[entities.pillar_39]
+transform = { position = [178.3, 33.7, -454.4] }
+bounds = { min = [-6.74, -33.73, -5.57], max = [6.74, 33.73, 5.57] }
+material = { color = [0.66, 0.50, 0.42, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.48, 67.47, 11.14] }
+
+[entities.pillar_39_cap]
+transform = { position = [178.3, 69.9, -454.4] }
+bounds = { min = [-7.75, -2.40, -6.41], max = [7.75, 2.40, 6.41] }
+material = { color = [0.48, 0.35, 0.29, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.51, 4.80, 12.81] }
+
+[entities.pillar_40]
+transform = { position = [71.9, 44.7, 110.1] }
+bounds = { min = [-7.70, -44.74, -3.84], max = [7.70, 44.74, 3.84] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.40, 89.47, 7.68] }
+
+[entities.pillar_40_cap]
+transform = { position = [71.9, 91.9, 110.1] }
+bounds = { min = [-8.86, -2.43, -4.42], max = [8.86, 2.43, 4.42] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [17.71, 4.86, 8.83] }
+
+[entities.pillar_41]
+transform = { position = [-133.7, 41.7, 61.8] }
+bounds = { min = [-3.83, -41.67, -5.54], max = [3.83, 41.67, 5.54] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [7.66, 83.34, 11.08] }
+
+[entities.pillar_41_cap]
+transform = { position = [-133.7, 85.6, 61.8] }
+bounds = { min = [-4.40, -2.24, -6.37], max = [4.40, 2.24, 6.37] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [8.80, 4.48, 12.74] }
+
+[entities.pillar_42]
+transform = { position = [106.3, 29.7, -91.3] }
+bounds = { min = [-5.75, -29.70, -3.79], max = [5.75, 29.70, 3.79] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.50, 59.39, 7.58] }
+
+[entities.pillar_42_cap]
+transform = { position = [106.3, 62.4, -91.3] }
+bounds = { min = [-6.61, -2.97, -4.36], max = [6.61, 2.97, 4.36] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.23, 5.95, 8.72] }
+
+[entities.pillar_43]
+transform = { position = [-53.4, 57.8, -114.4] }
+bounds = { min = [-5.70, -57.80, -4.12], max = [5.70, 57.80, 4.12] }
+material = { color = [0.74, 0.56, 0.44, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [11.40, 115.61, 8.24] }
+
+[entities.pillar_43_cap]
+transform = { position = [-53.4, 117.6, -114.4] }
+bounds = { min = [-6.56, -2.04, -4.74], max = [6.56, 2.04, 4.74] }
+material = { color = [0.53, 0.39, 0.31, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [13.11, 4.08, 9.48] }
+
+[entities.pillar_44]
+transform = { position = [178.0, 61.1, -493.2] }
+bounds = { min = [-7.74, -61.10, -5.03], max = [7.74, 61.10, 5.03] }
+material = { color = [0.78, 0.52, 0.38, 1.0], roughness = 0.92 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [15.48, 122.20, 10.06] }
+
+[entities.pillar_44_cap]
+transform = { position = [178.0, 124.8, -493.2] }
+bounds = { min = [-8.90, -2.61, -5.78], max = [8.90, 2.61, 5.78] }
+material = { color = [0.56, 0.36, 0.27, 1.0], roughness = 0.95 }
+rigidbody = { body_type = "static" }
+collider = { shape = "box", size = [17.80, 5.23, 11.57] }

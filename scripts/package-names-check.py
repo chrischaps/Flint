@@ -346,6 +346,11 @@ RENDERER_WORDS = {
         "a reveal's `reveal_invert` (#1180: the style kept outside the region), every "
         "style's reveal, the frame's, not the invert style",
     ),
+    ("crates/flint-render/src/gpu_timer.rs", "flight"): (
+        {"in_flight"},
+        "timestamp queries in flight on the GPU (`in_flight`: resolved, not yet read "
+        "back), the frame's pipelining, not the flight package (#2346)",
+    ),
 }
 
 

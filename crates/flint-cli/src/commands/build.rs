@@ -2053,7 +2053,7 @@ mod tests {
         assert_eq!(plan.cli.options, ["sound", "gamepad", "dialogs"]);
         assert_eq!(
             plan.left_out,
-            ["ai", "cave", "living", "music", "rig-2d", "vehicle"]
+            ["ai", "cave", "flight", "living", "music", "rig-2d", "vehicle"]
         );
     }
 
@@ -2641,6 +2641,7 @@ mod tests {
                 "debug-hud",
                 "display-bloom",
                 "first-person",
+                "flight",
                 "flipbook",
                 "grass",
                 "invert",
@@ -2678,6 +2679,7 @@ mod tests {
                 "debug-hud",
                 "display-bloom",
                 "first-person",
+                "flight",
                 "flipbook",
                 "grass",
                 "invert",

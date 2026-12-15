@@ -1,0 +1,66 @@
+# The public surface of `flight` at its release 0.1.0 (ADR 0145 section 3, #2118).
+# A release writes it (`python3 scripts/package-api-check.py --record flight`, which
+# scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
+version	0.1.0
+component	flight_camera	{"open":false}
+component	flight_controller	{"open":false}
+component	flight_input	{"open":false}
+component	flight_state	{"open":false}
+component_field	flight_camera.aim_height	{"default":1.2,"required":false,"type":"f32"}
+component_field	flight_camera.cut	{"default":false,"required":false,"type":"bool"}
+component_field	flight_camera.cut_distance	{"default":25,"required":false,"type":"f32"}
+component_field	flight_camera.distance	{"default":11,"required":false,"type":"f32"}
+component_field	flight_camera.fov	{"default":65,"required":false,"type":"f32"}
+component_field	flight_camera.fov_kick	{"default":0,"required":false,"type":"f32"}
+component_field	flight_camera.fov_rate	{"default":3,"required":false,"type":"f32"}
+component_field	flight_camera.fov_speed	{"default":22,"required":false,"type":"f32"}
+component_field	flight_camera.height	{"default":2.6,"required":false,"type":"f32"}
+component_field	flight_camera.lag	{"default":7,"required":false,"type":"f32"}
+component_field	flight_camera.look_ahead	{"default":30,"required":false,"type":"f32"}
+component_field	flight_camera.release	{"default":false,"required":false,"type":"bool"}
+component_field	flight_camera.roll_lag	{"default":3,"required":false,"type":"f32"}
+component_field	flight_camera.shake	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	flight_camera.speed_pullback	{"default":3,"required":false,"type":"f32"}
+component_field	flight_camera.turn_lead	{"default":0.3,"required":false,"type":"f32"}
+component_field	flight_controller.acceleration	{"default":20,"required":false,"type":"f32"}
+component_field	flight_controller.actions	{"required":false,"type":"table"}
+component_field	flight_controller.assist	{"default":true,"required":false,"type":"bool"}
+component_field	flight_controller.auto_level	{"default":1.5,"required":false,"type":"f32"}
+component_field	flight_controller.bank	{"default":35,"required":false,"type":"f32"}
+component_field	flight_controller.bank_child	{"default":"model","required":false,"type":"string"}
+component_field	flight_controller.boost_speed	{"default":70,"required":false,"type":"f32"}
+component_field	flight_controller.cruise_speed	{"default":25,"required":false,"type":"f32"}
+component_field	flight_controller.grip	{"default":6,"required":false,"type":"f32"}
+component_field	flight_controller.invert_pitch	{"default":false,"required":false,"type":"bool"}
+component_field	flight_controller.max_speed	{"default":40,"required":false,"type":"f32"}
+component_field	flight_controller.min_speed	{"default":0,"required":false,"type":"f32"}
+component_field	flight_controller.mouse	{"default":true,"required":false,"type":"bool"}
+component_field	flight_controller.mouse_curve	{"default":1.5,"required":false,"type":"f32"}
+component_field	flight_controller.mouse_dead_zone	{"default":0.04,"required":false,"type":"f32"}
+component_field	flight_controller.mouse_range	{"default":0.6,"required":false,"type":"f32"}
+component_field	flight_controller.mouse_x	{"default":"yaw","required":false,"type":"enum","values":["yaw","roll"]}
+component_field	flight_controller.pilot	{"default":"player","required":false,"type":"enum","values":["player","script"]}
+component_field	flight_controller.pitch_rate	{"default":90,"required":false,"type":"f32"}
+component_field	flight_controller.roll_rate	{"default":180,"required":false,"type":"f32"}
+component_field	flight_controller.strafe_speed	{"default":10,"required":false,"type":"f32"}
+component_field	flight_controller.turn_response	{"default":8,"required":false,"type":"f32"}
+component_field	flight_controller.yaw_rate	{"default":60,"required":false,"type":"f32"}
+component_field	flight_input.boost	{"default":false,"required":false,"type":"bool"}
+component_field	flight_input.steer_toward	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	flight_input.steering	{"default":false,"required":false,"type":"bool"}
+component_field	flight_input.stick	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	flight_input.strafe	{"default":0,"required":false,"type":"f32"}
+component_field	flight_input.throttle	{"default":0,"required":false,"type":"f32"}
+component_field	flight_state.boosting	{"default":false,"required":false,"type":"bool"}
+component_field	flight_state.contact	{"default":false,"required":false,"type":"bool"}
+component_field	flight_state.contact_entity	{"default":-1,"required":false,"type":"i64"}
+component_field	flight_state.contact_normal	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	flight_state.forward	{"default":[0,0,-1],"required":false,"type":"vec3"}
+component_field	flight_state.impact	{"default":0,"required":false,"type":"f32"}
+component_field	flight_state.rates	{"default":[0,0,0],"required":false,"type":"vec3"}
+component_field	flight_state.speed	{"default":0,"required":false,"type":"f32"}
+component_field	flight_state.target_speed	{"default":0,"required":false,"type":"f32"}
+component_field	flight_state.up	{"default":[0,1,0],"required":false,"type":"vec3"}
+component_field	flight_state.velocity	{"default":[0,0,0],"required":false,"type":"vec3"}
+fn	flight::flight_steer_toward/4	(entity, num, num, num) -> num
+fn	flight::flight_velocity/1	(entity) -> array

@@ -1,0 +1,34 @@
+[package]
+name = "flint-flight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The flight package (#2346): a six-degree-of-freedom craft on a Rapier body, flown each fixed step, and its chase camera, on the Package API alone"
+publish = false
+
+[features]
+default = []
+# Its player part (`player::PACKAGE`): the craft's subsystem, its chase
+# camera and the `flight` script module. flint-player's generated `flight`
+# feature turns it on.
+player = [
+    "dep:flint-package", "dep:flint-physics", "dep:flint-ecs", "dep:flint-runtime",
+    "dep:flint-script", "dep:rhai", "dep:toml", "dep:tracing",
+]
+
+# The kernel and physics only, as the vehicle package's (ADR 0140): physics
+# is named directly, since the Package API names no standard package
+# (#1616); Rapier is `flint_physics::rapier`.
+[dependencies]
+flint-core = { workspace = true }
+flint-package = { workspace = true, optional = true }
+flint-physics = { workspace = true, optional = true }
+flint-ecs = { workspace = true, optional = true }
+flint-runtime = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
+rhai = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[lints]
+workspace = true

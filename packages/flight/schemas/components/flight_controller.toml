@@ -1,0 +1,45 @@
+# A craft that flies with six degrees of freedom (#2346): the entity's
+# dynamic `rigidbody` and `collider` are its body, and the flight package
+# sets the body's velocity and spin once a fixed physics step, before
+# Rapier's step integrates them. Rapier keeps it out of the walls (the
+# package turns CCD on), and physics draws it between steps.
+#
+# Give its rigidbody `gravity_scale = 0` for a craft that holds its line (a
+# spacecraft, or an arcade aircraft): with gravity it sags, and the grip and
+# the throttle pull it back.
+#
+# Read every step, so an inspector edit or a script's `set_field` takes
+# effect on the next step. Each default is the value the reader falls back
+# to. The model is arcade rates and grip; lift and stall are a later mode.
+
+[component.flight_controller]
+description = "A craft flown with six degrees of freedom on this entity's dynamic body, each fixed step (the flight package)"
+
+[component.flight_controller.fields]
+# Speed
+max_speed = { type = "f32", default = 40.0, min = 0.0, description = "Full throttle's speed, m/s, and the cap with assist off" }
+cruise_speed = { type = "f32", default = 25.0, min = 0.0, description = "The speed the throttle asks for let go, m/s (held between min_speed and max_speed)" }
+min_speed = { type = "f32", default = 0.0, min = 0.0, description = "Full reverse throttle's speed, m/s: 0 hovers, above it an aircraft that can't stop" }
+boost_speed = { type = "f32", default = 70.0, min = 0.0, description = "The speed while boosting, m/s (at least max_speed)" }
+acceleration = { type = "f32", default = 20.0, min = 0.0, description = "How fast the speed along the nose reaches the throttle's, m/s²; with assist off, the thrust" }
+strafe_speed = { type = "f32", default = 10.0, min = 0.0, description = "The sideways speed full strafe asks for, m/s" }
+# Turning
+pitch_rate = { type = "f32", default = 90.0, min = 0.0, description = "Degrees a second the nose rises at full stick, about the craft's own right" }
+yaw_rate = { type = "f32", default = 60.0, min = 0.0, description = "Degrees a second the nose turns right at full stick, about the craft's own up" }
+roll_rate = { type = "f32", default = 180.0, min = 0.0, description = "Degrees a second it rolls right at full stick, about its own nose" }
+turn_response = { type = "f32", default = 8.0, min = 0.0, description = "How fast the turn rates follow the stick, a second (0: at once). A lag with a gain of one: a turn held t seconds still turns rate x t in all" }
+# Handling
+grip = { type = "f32", default = 6.0, min = 0.0, description = "How fast the velocity turns to follow the nose, a second, keeping its speed: 0 is Newtonian drift, 4-10 an arcade aircraft" }
+assist = { type = "bool", default = true, description = "The flight computer: the throttle asks for a speed, held along the nose, and grip turns the travel. Off, the throttle is thrust along the nose and the craft keeps its velocity while its nose turns freely" }
+auto_level = { type = "f32", default = 1.5, min = 0.0, description = "How fast it rolls back to wings level with the roll and pitch sticks let go, a second (0: off); fades out as the nose points up or down" }
+bank = { type = "f32", default = 35.0, description = "Degrees the drawn model rolls into a turn at full yaw, on the child bank_child names (the body itself doesn't roll)" }
+bank_child = { type = "string", default = "model", description = "The child the bank rolls: its name, or its name after the craft's and an underscore (`ship_model`); empty for none" }
+# Control
+pilot = { type = "enum", values = ["player", "script"], default = "player", description = "Who fills flight_input's flying fields: the package from the player's actions and mouse, or a script (an AI, a replay)" }
+actions = { type = "table", description = "The player's actions by role: { pitch, yaw, roll, thrust, strafe, boost }; an unsaid role's action is its own name" }
+invert_pitch = { type = "bool", default = false, description = "The player's pitch reversed: pull back (down) to climb, on keys, pad and mouse" }
+mouse = { type = "bool", default = true, description = "The pointer's offset from the screen's centre steers, as a virtual stick, once it has moved; added to the actions" }
+mouse_x = { type = "enum", values = ["yaw", "roll"], default = "yaw", description = "What the pointer's left and right steer" }
+mouse_dead_zone = { type = "f32", default = 0.04, min = 0.0, max = 0.95, description = "The share of mouse_range at the centre that steers nothing" }
+mouse_range = { type = "f32", default = 0.6, min = 0.01, description = "How far from the centre is full stick, in half the screen's height" }
+mouse_curve = { type = "f32", default = 1.5, min = 0.1, description = "The stick past the dead zone shaped as x^curve (1: linear; above 1 is finer near the centre)" }

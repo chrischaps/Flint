@@ -75,9 +75,9 @@ default = ["sound", "gamepad", "dialogs", "packages"]
 # package-sync:features
 packages = [
     "ai", "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
-    "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
-    "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
-    "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "first-person", "flight", "flipbook", "grass", "invert", "kuwahara", "living", "music",
+    "ocean", "palette-style", "panels", "particles", "pencil", "physics", "procgen",
+    "reality", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
 packages-dialogs = ["flint-procgen-cli?/dialogs"]
 packages-gamepad = []
@@ -91,6 +91,7 @@ contour = ["flint-player/contour"]
 debug-hud = ["flint-player/debug-hud"]
 display-bloom = ["flint-player/display-bloom"]
 first-person = ["physics", "flint-player/first-person"]
+flight = ["physics", "flint-player/flight"]
 flipbook = ["animation", "sprite", "flint-player/flipbook"]
 grass = ["flint-player/grass"]
 invert = ["flint-player/invert"]
