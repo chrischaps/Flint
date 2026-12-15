@@ -940,7 +940,7 @@ fn fixed_update(&mut self, ctx: &mut FixedCtx) {
 }
 ```
 
-**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks to draw again when it streams back in. Four keys on the first terrain that writes any set it up:
+**The track field.** Tracks are kept on the CPU, in the world's frame, in pages of 64 x 64 texels made only where a stamp reaches: an untracked slope costs nothing and an untouched terrain draws as it always did. Each frame the pages that changed are uploaded once, a rectangle a page, so a frame of stamps is one small write however many there were. Since the field is the world's rather than a tile's, a groove runs across a range's tiles as one, and a tile that streams out keeps its tracks: its [stand-in](#tiles-that-stream) draws them while it is out (a line carved down a far slope is still there seen from the ridge), and the tile again when it streams back in (Flint#2272). A [far ring](#a-far-ring) draws none: nothing stands there to press them. Four keys on the first terrain that writes any set it up:
 
 | Key | Default | What it is |
 |---|---|---|
