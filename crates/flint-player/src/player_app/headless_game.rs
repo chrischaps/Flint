@@ -208,6 +208,14 @@ impl HeadlessGame {
         self.core.styles = styles;
     }
 
+    /// The scene's water and ambient as its `[environment]` says them
+    /// (#2317), for its scripts' `get_water()` and `get_ambient()`: the
+    /// renderer is bound with the same. Before
+    /// [`start_scripts`](Self::start_scripts).
+    pub fn set_scene_environment(&mut self, env: Option<&flint_scene::EnvironmentDef>) {
+        self.core.script.set_scene_environment(env);
+    }
+
     /// The game of `world`, the scene at `scene_path` in `project`, with
     /// nothing started.
     pub fn new(world: FlintWorld, scene_path: &str, project: Project) -> Self {

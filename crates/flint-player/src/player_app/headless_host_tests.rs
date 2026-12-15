@@ -257,6 +257,17 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             style: s("kuwahara"),
         },
         C::ResetStyleHistory,
+        C::SetWater {
+            water: flint_scene::Water {
+                absorption: [0.35, 0.06, 0.03],
+                surface: Some(2.0),
+                ..Default::default()
+            },
+        },
+        C::SetAmbient {
+            sky: [0.1, 0.2, 0.3],
+            ground: [0.05, 0.04, 0.03],
+        },
         C::SetCameraCutDetection { enabled: false },
         C::Rumble {
             pad: -1,

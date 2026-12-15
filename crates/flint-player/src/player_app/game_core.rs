@@ -1328,6 +1328,21 @@ impl ScriptHost for CoreCommands<'_> {
         }
     }
 
+    // The scene's water and ambient (#2317), held by the renderer until a
+    // scene's bind takes them back to what it says. Without a renderer (a
+    // playtest that draws nothing) only what scripts read back changes.
+    fn set_water(&mut self, water: flint_scene::Water) {
+        if let Some(renderer) = self.renderer.as_deref_mut() {
+            renderer.set_water(water);
+        }
+    }
+
+    fn set_ambient(&mut self, sky: [f32; 3], ground: [f32; 3]) {
+        if let Some(renderer) = self.renderer.as_deref_mut() {
+            renderer.set_ambient(sky, ground);
+        }
+    }
+
     fn set_camera(&mut self, camera: CameraOverrides) {
         self.core.script_requests.camera.merge(camera);
     }

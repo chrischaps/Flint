@@ -414,8 +414,10 @@ pub struct LightUniforms {
 impl LightUniforms {
     /// Built-in hemisphere ambient colors (linear RGB), used whenever a scene
     /// does not author `[environment] ambient_sky / ambient_ground`.
-    pub const DEFAULT_AMBIENT_SKY: [f32; 3] = [0.12, 0.13, 0.18];
-    pub const DEFAULT_AMBIENT_GROUND: [f32; 3] = [0.06, 0.05, 0.04];
+    /// (The scene format's, `flint_scene::DEFAULT_AMBIENT_*`, which scripts'
+    /// `get_ambient` reads too, #2317.)
+    pub const DEFAULT_AMBIENT_SKY: [f32; 3] = flint_scene::DEFAULT_AMBIENT_SKY;
+    pub const DEFAULT_AMBIENT_GROUND: [f32; 3] = flint_scene::DEFAULT_AMBIENT_GROUND;
 
     /// Default lighting — matches the original two hardcoded directionals
     pub fn default_scene_lights() -> Self {

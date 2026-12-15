@@ -335,6 +335,54 @@ pub enum ScriptCommand {
     SetQuality {
         settings: flint_core::quality::QualitySettings,
     },
+    /// `set_water(map)` and `clear_water()` (#2317): the water the scene
+    /// is under from now on, every key filled in; `clear_water` is the
+    /// default, none.
+    SetWater {
+        water: flint_scene::Water,
+    },
+    /// `set_ambient(sky, ground)` (#2317): the hemisphere ambient from now
+    /// on, linear.
+    SetAmbient {
+        sky: [f32; 3],
+        ground: [f32; 3],
+    },
+}
+
+/// The scene's water and ambient as scripts see them (#2317): what its
+/// `[environment]` says, then each `set_water`, `clear_water` and
+/// `set_ambient` as it is called, so `get_water` and `get_ambient` read
+/// back the last. The host sets it at each scene's entry
+/// (`ScriptSystem::set_scene_environment`); the renderer is handed the
+/// same through the commands.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SceneEnvironment {
+    /// The water the scene is under; the default is none.
+    pub water: flint_scene::Water,
+    /// The hemisphere ambient `(sky, ground)` set; `None` is the
+    /// renderer's own ([`flint_scene::DEFAULT_AMBIENT_SKY`] and
+    /// `_GROUND`).
+    pub ambient: Option<([f32; 3], [f32; 3])>,
+}
+
+impl SceneEnvironment {
+    /// What a scene's `[environment]` says of both (none: no water, the
+    /// renderer's ambient).
+    pub fn of(env: Option<&flint_scene::EnvironmentDef>) -> Self {
+        env.map(|env| Self {
+            water: env.water(),
+            ambient: env.ambient(),
+        })
+        .unwrap_or_default()
+    }
+
+    /// The ambient the scene is lit by: the one set, else the defaults.
+    pub fn ambient_lit(&self) -> ([f32; 3], [f32; 3]) {
+        self.ambient.unwrap_or((
+            flint_scene::DEFAULT_AMBIENT_SKY,
+            flint_scene::DEFAULT_AMBIENT_GROUND,
+        ))
+    }
 }
 
 /// The `[post_process]` values scripts set (`set_post`, #853): each key
@@ -838,6 +886,9 @@ pub struct ScriptCallContext {
     /// What `test_assert`, `test_fail`, `test_pass` and `test_log` said
     /// (#714), for the whole run: a scene change keeps it.
     pub test: crate::testing::TestRecord,
+    /// The scene's water and ambient as scripts last left them (#2317),
+    /// for `get_water` and `get_ambient`.
+    pub environment: SceneEnvironment,
 }
 
 // SAFETY: ScriptCallContext is only accessed from the main thread within
@@ -940,6 +991,7 @@ impl ScriptCallContext {
             bad_target_warned: HashSet::new(),
             opts_warned: HashSet::new(),
             test: Default::default(),
+            environment: SceneEnvironment::default(),
         }
     }
 
