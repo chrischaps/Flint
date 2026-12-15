@@ -27,6 +27,14 @@ pub struct PhysicsSubsystem {
 /// package says who the player is there, #1618).
 pub(crate) fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
     if ctx.capture.is_some() {
+        // No bodies are made, but the scripts still name the project's
+        // layers: a ray's mask of one is a ray that meets nothing here, not
+        // a script error saying the project declares none
+        if let Ok(layers) = CollisionLayers::new(&ctx.project.physics_layers) {
+            if let Some(physics) = of_mut(ctx.resources) {
+                physics.set_layers(layers);
+            }
+        }
         return Some(Box::new(PhysicsSubsystem {
             capture: true,
             ..Default::default()
