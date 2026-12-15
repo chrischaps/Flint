@@ -577,9 +577,30 @@ impl Report {
 /// A UI document's problems (#731), each a `bad-ui` on its file: what
 /// `load_ui` would refuse, with the style file it names. Its paths are from
 /// the project root, as a script's `load_ui` path is.
+///
+/// A style file the layout names that isn't there is a `missing-file` on
+/// the layout with the path in `tried`, where load_ui's own message would
+/// be a `bad-ui` naming nothing to find: `flint bundle` of a scene packs
+/// what a missing file's `tried` names, so that is how its pack reaches the
+/// style file a packed layout names (#2194).
 fn ui_document(path: &Path) -> Vec<Diagnostic> {
     let dir = path.parent().unwrap_or(Path::new(""));
     let root = flint_core::project::Project::for_scene(path).root_for(dir);
+    if let Some(style) = flint_script::ui::style_file_of(path, &root) {
+        if !vfs::is_file(&style.path) {
+            return vec![Diagnostic::error(
+                codes::MISSING_FILE,
+                format!("`[ui] style` names `{}`, which isn't there", style.named),
+            )
+            .file(path)
+            .field("ui.style")
+            .tried([style.path])
+            .hint(
+                "a style file is a path from the project root, as load_ui's layout path is; \
+                 load_ui refuses this document until it reads",
+            )];
+        }
+    }
     flint_script::ui::check_document_at(path, &root)
         .into_iter()
         .map(|(file, message)| {

@@ -89,7 +89,10 @@ echo "smallest flint-player: none of music, rhythm, procgen, living, wooze, debu
 
 # The renderer takes the wooze field's answers as flint_core::field_frame
 # data and links nothing of the field (#1330)
-if cargo tree -p flint-render -e normal --prefix none | grep -qE '^flint-wooze v'; then
+# Read whole, then grepped: `cargo tree | grep -q` under pipefail reads a
+# match as none when grep stops before cargo is done writing (#2200)
+render=$(cargo tree -p flint-render -e normal --prefix none)
+if grep -qE '^flint-wooze v' <<< "$render"; then
     echo "flint-render links flint-wooze:" >&2
     cargo tree -p flint-render -e normal -i flint-wooze >&2 || true
     exit 1
@@ -98,8 +101,7 @@ echo "flint-render: no flint-wooze"
 
 # Nor the terrain's or the particles' crates (#1615, ADR 0138 decision 5):
 # it draws the plain data they hand it (`flint_render::particles`,
-# flint-geometry's `TerrainChunk` and `GrassConfig`)
-render=$(cargo tree -p flint-render -e normal --prefix none)
+# flint-geometry's `TerrainChunk` and `GrassConfig`), in the same tree
 found=$(printf '%s\n' "$render" | grep -E '^(flint-terrain|flint-particles) v' | sort -u || true)
 if [ -n "$found" ]; then
     echo "flint-render links a package's crate:" >&2

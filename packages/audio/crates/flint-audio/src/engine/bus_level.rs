@@ -14,6 +14,7 @@
 //! a frame. Before #2074 the level was one target: a duck turning in a
 //! fade would have cut the fade short.
 
+use super::jump::Knob;
 use super::{amplitude_to_db, AudioEngine, Bus};
 use flint_core::{FlintError, Result};
 use web_time::Instant;
@@ -223,9 +224,9 @@ impl AudioEngine {
         self.bus_levels[bus.index()].move_rest(rest, 0.0, now);
         let (db, tween) = self.bus_levels[bus.index()].stretch(now);
         let moving = self.bus_levels[bus.index()].moving(now);
-        self.mixer.set_bus_volume(
-            bus,
-            kira::Decibels(db as f32),
+        self.send_level(
+            Knob::BusVolume(bus),
+            db as f32,
             if moving { tween } else { 0.0 },
         );
     }
@@ -267,8 +268,7 @@ impl AudioEngine {
     /// Send the mixer the bus's next stretch.
     pub(super) fn push_bus_level(&mut self, bus: Bus, now: Instant) {
         let (db, tween) = self.bus_levels[bus.index()].stretch(now);
-        self.mixer
-            .set_bus_volume(bus, kira::Decibels(db as f32), tween);
+        self.send_level(Knob::BusVolume(bus), db as f32, tween);
     }
 
     /// Once a frame: send each bus whose stretch has ended with a ramp

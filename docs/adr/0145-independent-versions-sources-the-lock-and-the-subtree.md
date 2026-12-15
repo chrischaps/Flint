@@ -749,6 +749,21 @@ Sections 4 to 7 and 9, in `crates/flint-cli/src/commands/build_source.rs`
   hex of a SHA-256 of the carried folder's files, not the engine commit: a
   dev checkout's dependent can change with no commit, and the version must
   change with it, or cargo reuses a stale build.
+- **A game's own package is a dependent too** (#2199). Section 9 named
+  the carried packages, and the first build passed a game package over:
+  its crate kept its path to the carried crate, and the player linked both
+  (case 8). It is written out with the rest, `<version>+p<hash>`, but only
+  its manifest and `crates/`, and its row's source is `game`: the copy is
+  the launcher's dependency line and nothing else's. Every other reader
+  (`Packages::read_for`, the schema list, the lock, the web refusal) skips
+  that row and reads the package where it lies, so an edit to its schemas
+  or manifest is seen without a build, as for any game package. Its crate
+  is still refused at planning when it inherits from a workspace, before
+  the writing could hide it. A game's own binary on the original crate is
+  refused naming its dependency line and the copy, since a binary outside
+  the launcher can't be repointed. A range a folder's version misses
+  (the game package's `[requires]` against a path source) names both
+  sides; the pick said `no releases meet every range` and nothing more.
 - **A dry run fetches** (`flint build --dry-run`): the plan needs the
   versions, so it mirrors, picks and writes `.flint/packages/` out as a
   build does, and never touches the engine's tree.
@@ -766,6 +781,19 @@ Sections 4 to 7 and 9, in `crates/flint-cli/src/commands/build_source.rs`
   test holds the two to one repository of tags, releases and not
   (`the_tags_read_as_the_release_script_reads_them`). It found one
   difference: the kernel's `engine` is its `api`.
+- **A game's own binary** (#2198, `build_copies.rs`): a root binary links a
+  sourced package as it links a game package (#1607), through its own
+  `[dependencies]` line, and the plan holds that line's `path` to the
+  written-out crate, refusing the carried copy, another folder or no
+  folder with the line to write. Cargo can't `[patch]` a path dependency,
+  and section 9's folder carries the version in its name, so the line
+  follows the version by hand: when the version moves, the old folder is
+  gone before cargo reads the game, and a failed `cargo metadata` is
+  answered by a scan of the game's `Cargo.toml` files for a line on a
+  folder no longer written out, naming the new one. A written-out crate
+  under the game's root is an implicit member of the game's workspace
+  (cargo's rule for path dependencies under a workspace root); that is
+  harmless, as it has no bin.
 
 ## As built: the lock (#2172)
 

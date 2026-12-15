@@ -192,3 +192,24 @@ fn saved_volumes_land_at_once_on_an_open_mixer() {
         .collect();
     assert_eq!(music, [0.0], "{sent:?}");
 }
+
+/// #2158 on the main track: `set_bus_volume("master", 0.0)` and a fade up
+/// over a second on one frame rise from silence (-30 dB half-way), not
+/// from where the master was, on both mixers.
+#[test]
+fn a_set_and_a_fade_of_the_master_on_one_frame_rise_from_the_set_on_both_mixers() {
+    for (mut e, mut ear, mixer) in both_mixers(WORLD) {
+        three_loops(&mut e);
+        let full = settled(&mut ear);
+        e.set_bus_volume_named("master", 0.0).unwrap();
+        e.fade_bus_volume_named("master", 1.0, 1.0).unwrap();
+        // A frame's mixing, then the frame's follow.
+        ear.loudness(6);
+        e.update_ducks([]);
+        // 0.48 s to 0.52 s in.
+        ear.loudness(188 - 6 - 8);
+        let half = ear.loudness(16);
+        let db = 20.0 * (half / full).log10();
+        assert!((db - -30.0).abs() < 2.0, "{mixer}: half-way up: {db} dB");
+    }
+}

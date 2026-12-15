@@ -36,7 +36,7 @@ impl Package for SpritePackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .render_feature(crate::SpriteFeature::make)
-            .scene_subsystem(for_scene)
+            .named_subsystem(PACKAGE_NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&SPRITE_MODULE, &SCREEN_UI_MODULE]);
     }

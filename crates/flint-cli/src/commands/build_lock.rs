@@ -146,9 +146,11 @@ pub(crate) fn lock_of(
         if p.tier == Tier::Kernel {
             continue;
         }
+        // A carried package written out again, or a game's own written out
+        // for cargo (#2199), is locked as what it is: its version
         let row = fetched
             .get(&p.name)
-            .filter(|r| r.source != lockfile::ENGINE);
+            .filter(|r| r.source != lockfile::ENGINE && !r.for_cargo_only());
         let entry = match row {
             Some(row) => {
                 let path = match list.get(&p.name).map(|l| &l.wanted) {

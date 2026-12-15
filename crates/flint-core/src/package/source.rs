@@ -247,7 +247,9 @@ pub struct FetchedPackage {
     pub folder: String,
     /// Where it came from: a URL, or `path <folder>`; `engine` for a
     /// carried package written out again because what it depends on was
-    /// replaced (section 9).
+    /// replaced (section 9); `game` for a game's own package whose crates
+    /// were written out for the launcher alone (#2199,
+    /// [`FetchedPackage::for_cargo_only`]).
     pub source: String,
     /// The tag it was read at, for a `git` source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,6 +295,17 @@ impl Fetched {
     }
 }
 
+impl FetchedPackage {
+    /// A game's own package whose crates `flint build` wrote out because
+    /// one depends on a replaced package's crate (#2199): the copy is the
+    /// launcher's dependency and nothing else's. Every other reader takes
+    /// the package where it lies, in the game's `packages/`, so an edit to
+    /// its schemas or manifest is seen without a build.
+    pub fn for_cargo_only(&self) -> bool {
+        self.source == super::lock::GAME
+    }
+}
+
 /// The record in a game whose root is `root`, read through the vfs. Empty
 /// when there is none (nothing fetched, or `.flint/packages/` deleted) or
 /// it doesn't read; a row whose folder holds no manifest is dropped, so a
@@ -309,12 +322,15 @@ pub fn fetched_in(root: &Path) -> Fetched {
     fetched
 }
 
-/// The manifest file of each fetched package in `root`'s record, by name.
+/// The manifest file of each fetched package in `root`'s record, by name;
+/// a game package written out for cargo alone is left out
+/// ([`FetchedPackage::for_cargo_only`]).
 pub fn fetched_manifests(root: &Path) -> Vec<(FetchedPackage, PathBuf)> {
     let dir = root.join(FETCHED_DIR);
     fetched_in(root)
         .packages
         .into_iter()
+        .filter(|p| !p.for_cargo_only())
         .map(|p| {
             let file = dir.join(&p.folder).join(super::MANIFEST_FILE);
             (p, file)

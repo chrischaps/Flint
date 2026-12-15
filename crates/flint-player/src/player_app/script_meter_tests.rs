@@ -37,7 +37,8 @@ duck = { under = "voice", by_db = -12, attack = 0.05, release = 0.2 }
 
 /// The bed on music from the first frame; music turned down to a quarter
 /// on the fourth; a quiet line (40 dB down) on voice on the seventh, which
-/// ducks music. Every frame logs a meter per bus and the rest.
+/// ducks music; the main track halved on the tenth (#2157). Every frame
+/// logs a meter per bus and the rest.
 const DIRECTOR: &str = r#"
 let frame = 0;
 let bed = 0;
@@ -45,6 +46,7 @@ fn on_update() {
     if frame == 0 { bed = play_sound("bed", #{ bus: "music", looping: true }); }
     if frame == 3 { set_bus_volume("music", 0.25); }
     if frame == 6 { play_sound("line", #{ bus: "voice", volume: 0.01 }); }
+    if frame == 9 { set_bus_volume("master", 0.5); }
     let meters = #{};
     for bus in ["sfx", "music", "voice"] {
         meters[bus] = bus_level(bus).rms;
@@ -54,6 +56,7 @@ fn on_update() {
         main: audio_level(),
         no_bus: bus_level("chorus").peak,
         volume: bus_volume("music"),
+        master: bus_volume("master"),
         lowpass: bus_lowpass("music"),
         duck: bus_duck_db("music"),
         all: sounds_playing(),
@@ -235,5 +238,22 @@ fn a_script_draws_a_meter_per_bus_that_falls_with_set_bus_volume_and_under_a_duc
             "40 dB down: {f8}"
         );
         assert_eq!((num(&f8, "all"), num(&f8, "on_music")), (2.0, 1.0));
+
+        // #2157: the main track's volume reads back by its bus name, as
+        // the game set it, the frame after
+        assert_eq!(
+            num(&f0, "master"),
+            1.0,
+            "the main track from the first frame"
+        );
+        assert_eq!(num(&f8, "master"), 1.0, "untouched by music's own volume");
+        stage.frame(); // f9 halves it
+        stage.frame();
+        assert_eq!(
+            num(&stage.logged(9), "master"),
+            1.0,
+            "read as the frame began"
+        );
+        assert_eq!(num(&stage.logged(10), "master"), 0.5);
     });
 }

@@ -33,7 +33,7 @@ impl Package for Ticker {
 
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(build)
+            .named_subsystem("ticker", build)
             .script_modules(&[&TICKER_MODULE]);
     }
 }

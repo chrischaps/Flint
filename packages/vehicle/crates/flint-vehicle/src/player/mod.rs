@@ -40,7 +40,7 @@ impl Package for VehiclePackage {
     /// the debug-hud package).
     fn register(&self, registry: &mut Registry) {
         registry
-            .scene_subsystem(subsystem::for_scene)
+            .named_subsystem(subsystem::NAME, subsystem::for_scene)
             .when_left_out(left_out)
             .script_modules(&[&module::VEHICLE_MODULE]);
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {

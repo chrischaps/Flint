@@ -180,6 +180,14 @@ impl MixerBackend for Remote {
         });
     }
 
+    // The worklet waits a level's second command for a render (#2158).
+    fn mark(&self) -> u64 {
+        0
+    }
+    fn taken(&self, _: u64) -> bool {
+        true
+    }
+
     fn create_listener(&mut self, pos: glam::Vec3, orientation: glam::Quat) -> Result<()> {
         self.link.send(Command::Listener {
             pos: pos.to_array(),

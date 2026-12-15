@@ -25,6 +25,8 @@ pub mod text_input;
 pub mod tokens;
 
 #[cfg(test)]
+mod border_dash_tests;
+#[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
 mod scroll_tests;
@@ -158,7 +160,7 @@ fn parse_document(layout_path: &Path, root_dir: &Path) -> Result<ParsedDocument,
     let mut tokens = TokenSet::default();
     let mut style_path = None;
     if !layout.style.is_empty() {
-        let sp = root_dir.join(&layout.style);
+        let sp = style_file_at(root_dir, &layout.style);
         let sheet = loader::load_styles(&sp, root_dir)?;
         styles = sheet.classes;
         tokens = sheet.tokens;
@@ -196,6 +198,37 @@ fn parse_document(layout_path: &Path, root_dir: &Path) -> Result<ParsedDocument,
         styles,
         tokens,
         style_path,
+    })
+}
+
+/// Where `load_ui` reads a style file named `style` (`[ui] style`): a path
+/// from the project root.
+fn style_file_at(root_dir: &Path, style: &str) -> PathBuf {
+    root_dir.join(style)
+}
+
+/// The style file a layout names (`[ui] style`), as written and where
+/// `load_ui` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleFile {
+    /// The layout's `[ui] style`, as written.
+    pub named: String,
+    /// `named` joined to the project root, as `load_ui` reads it.
+    pub path: PathBuf,
+}
+
+/// The style file the layout at `layout_path` names, read from where
+/// `root_dir` (the project root) puts it: what a check asks of the file
+/// before it reads it, so a bundle can find it (#2194). `None` when the
+/// layout doesn't read or names no style file.
+pub fn style_file_of(layout_path: &Path, root_dir: &Path) -> Option<StyleFile> {
+    let layout = loader::load_layout(layout_path).ok()?;
+    if layout.style.is_empty() {
+        return None;
+    }
+    Some(StyleFile {
+        path: style_file_at(root_dir, &layout.style),
+        named: layout.style,
     })
 }
 

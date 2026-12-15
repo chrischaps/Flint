@@ -72,7 +72,8 @@ struct SchemaReference {
 
 /// Every asset an entity names in a field its schema types for this pass,
 /// whichever package's component it is: an `asset` of `kind = "files"` and
-/// nothing else (a terrain's maps, a grass ground's mask; #1680), and a
+/// nothing else (a terrain's maps, a grass ground's mask; #1680), one of
+/// `kind = "audio"` alone (an `audio_trigger`'s sounds, #2182), and a
 /// component's own field whose kinds include `textures` (the sprite
 /// package's `sprite.texture`, rig-2d's `sprite_mesh.texture`; #1852), which
 /// is asked as a texture, a spec or a catalog entry as `material.texture`
@@ -91,8 +92,11 @@ fn schema_references(def: &EntityDef, registry: &SchemaRegistry) -> Vec<SchemaRe
             let ReferenceKind::Asset(kinds) = &reference.kind else {
                 continue;
             };
-            let kind = if kinds.as_slice() == [AssetKind::Files] {
-                AssetKind::Files
+            let kind = if let [one @ (AssetKind::Files | AssetKind::Audio)] = kinds.as_slice() {
+                // A sound, by the player's sound search (`audio_trigger`'s
+                // four, #2182): asked here so a miss says every path tried,
+                // which a scene's pack follows to the file
+                *one
             } else if kinds.contains(&AssetKind::Textures)
                 && schema.get_field(&reference.field).is_some()
             {

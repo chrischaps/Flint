@@ -38,7 +38,7 @@ impl Package for OceanPackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .render_feature(crate::render::OceanFeature::make)
-            .scene_subsystem(for_scene)
+            .named_subsystem(crate::PACKAGE_NAME, for_scene)
             .when_left_out(left_out)
             .script_modules(&[&OCEAN_MODULE]);
         if let Some(panels) = registry.point_mut::<flint_package::panels::ScenePanels>() {

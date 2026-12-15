@@ -38,7 +38,7 @@ impl Package for GrassPackage {
     fn register(&self, registry: &mut Registry) {
         registry
             .render_feature(GrassFeature::make)
-            .scene_subsystem(for_scene)
+            .named_subsystem(PACKAGE_NAME, for_scene)
             .when_left_out(left_out);
         #[cfg(feature = "terrain")]
         registry

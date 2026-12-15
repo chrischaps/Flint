@@ -15,6 +15,7 @@ use kira::backend::Backend;
 use kira::sound::static_sound::StaticSoundData;
 use kira::track::{SpatialTrackBuilder, SpatialTrackDistances, TrackBuilder, TrackHandle};
 use kira::{AudioManager, Decibels, Easing};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use web_time::Instant;
 
@@ -54,6 +55,8 @@ pub(crate) struct Local<B: Hosts = AudioBackend> {
     filter: BusFilterHandle,
     /// The main track's level, after the master low-pass (#2068).
     main_level: Arc<LevelCell>,
+    /// How many times kira has read what was sent (#2158).
+    ticks: Arc<AtomicU64>,
     /// Every bus, by number (`None`: kira refused to make it, and what
     /// would play on it says so). The built-in two hang off the main track,
     /// and so does every other bus without a parent.
@@ -81,6 +84,8 @@ impl<B: Hosts> Local<B> {
             .main_track_builder
             .add_effect(BusFilterBuilder { cutoff });
         let main_level = settings.main_track_builder.add_effect(LevelMeterBuilder);
+        let ticks = Arc::new(AtomicU64::new(0));
+        settings.main_track_builder.add_effect(Ticks(ticks.clone()));
         let mut manager = AudioManager::<B>::new(settings)
             .map_err(|e| tracing::warn!("No audio device available ({e}), running silent"))
             .ok()?;
@@ -98,6 +103,7 @@ impl<B: Hosts> Local<B> {
             manager,
             filter,
             main_level,
+            ticks,
             buses,
             child_buses: Vec::new(),
             listener: None,
@@ -135,6 +141,24 @@ impl<B: Hosts> Local<B> {
         }
         Ok(data)
     }
+}
+
+/// Counts the times kira reads what was sent (#2158): once a callback, as
+/// it starts, when every track takes its commands.
+struct Ticks(Arc<AtomicU64>);
+
+impl kira::effect::EffectBuilder for Ticks {
+    type Handle = ();
+    fn build(self) -> (Box<dyn kira::effect::Effect>, ()) {
+        (Box::new(self), ())
+    }
+}
+
+impl kira::effect::Effect for Ticks {
+    fn on_start_processing(&mut self) {
+        self.0.fetch_add(1, Ordering::Release);
+    }
+    fn process(&mut self, _: &mut [kira::Frame], _: f64, _: &kira::info::Info) {}
 }
 
 /// A bus as kira holds it here: the track that measures it (#2068), where
@@ -292,6 +316,16 @@ impl<B: Hosts> MixerBackend for Local<B> {
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64) {
         self.filter
             .set_cutoff(hz as f64, tween_ms((tween_secs * 1000.0) as u64));
+    }
+
+    fn mark(&self) -> u64 {
+        self.ticks.load(Ordering::Acquire)
+    }
+
+    // Two reads after the mark: the first may have begun before it, with
+    // some tracks' commands read already.
+    fn taken(&self, mark: u64) -> bool {
+        self.ticks.load(Ordering::Acquire) >= mark + 2
     }
 
     fn create_listener(&mut self, pos: glam::Vec3, orientation: glam::Quat) -> Result<()> {

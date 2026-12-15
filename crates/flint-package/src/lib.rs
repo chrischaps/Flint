@@ -76,7 +76,7 @@ pub use note::Note;
 pub use panels::{DebugPanel, DebugPanels};
 pub use registry::{
     left_out_line, BuildForScene, LeftOutLine, Package, Registry, RunResources, SceneRead,
-    SettleScene,
+    SettleScene, SubsystemBuilder,
 };
 /// `frame_enum!`'s reader of a doc comment (#2260), for the macro alone.
 #[doc(hidden)]

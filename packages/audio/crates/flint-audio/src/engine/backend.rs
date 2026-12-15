@@ -114,6 +114,15 @@ pub(crate) trait MixerBackend {
     fn set_bus_reverb(&mut self, bus: Bus, reverb: Reverb, tween_secs: f64);
     fn set_bus_echo(&mut self, bus: Bus, echo: Echo, tween_secs: f64);
     fn set_filter_cutoff(&mut self, hz: f32, tween_secs: f64);
+    /// Where the mixer is in taking what is sent, for
+    /// [`taken`](Self::taken) (#2158).
+    fn mark(&self) -> u64;
+    /// Whether all that was sent before `mark` was read has been taken, so
+    /// a level sent now moves from where the last one put it. kira keeps a
+    /// level's latest command only: two in one chunk are the second alone.
+    /// The worklet keeps the order itself (a level's second command waits
+    /// for a render), so it has always taken it.
+    fn taken(&self, mark: u64) -> bool;
 
     fn create_listener(&mut self, pos: glam::Vec3, orientation: glam::Quat) -> Result<()>;
     fn has_listener(&self) -> bool;
@@ -220,6 +229,12 @@ impl MixerBackend for Silent {
     fn set_bus_reverb(&mut self, _: Bus, _: Reverb, _: f64) {}
     fn set_bus_echo(&mut self, _: Bus, _: Echo, _: f64) {}
     fn set_filter_cutoff(&mut self, _: f32, _: f64) {}
+    fn mark(&self) -> u64 {
+        0
+    }
+    fn taken(&self, _: u64) -> bool {
+        true
+    }
     fn create_listener(&mut self, _: glam::Vec3, _: glam::Quat) -> Result<()> {
         Ok(())
     }

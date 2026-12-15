@@ -117,9 +117,9 @@ fn floats<const N: usize>(v: &Dynamic) -> Option<[f32; N]> {
 }
 
 /// A dash pattern: two finite numbers, a dash longer than nothing and a
-/// gap of nothing or more.
+/// gap of nothing or more (`draw2d::is_dash`).
 fn dash(v: &Dynamic) -> Option<[f32; 2]> {
-    floats::<2>(v).filter(|[on, off]| on.is_finite() && off.is_finite() && *on > 0.0 && *off >= 0.0)
+    floats::<2>(v).filter(|d| crate::draw2d::is_dash(*d))
 }
 
 fn color(v: &Dynamic) -> Option<[f32; 4]> {
@@ -598,7 +598,12 @@ mod tests {
             StyleValue::from_numbers(&[1.0, 2.0, 0.0, 0.0, 0.0, 1.0]),
             Some(StyleValue::Shadow(1.0, 2.0, [0.0, 0.0, 0.0, 1.0]))
         );
-        assert_eq!(StyleValue::from_numbers(&[1.0, 2.0]), None);
+        assert_eq!(
+            StyleValue::from_numbers(&[6.0, 4.0]),
+            Some(StyleValue::Pair([6.0, 4.0]))
+        );
+        assert_eq!(StyleValue::from_numbers(&[1.0]), None);
+        assert_eq!(StyleValue::from_numbers(&[1.0, 2.0, 3.0, 4.0, 5.0]), None);
     }
 
     #[test]

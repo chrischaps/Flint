@@ -249,6 +249,50 @@ mod tests {
         assert!((e.game_clock().unwrap() - 2.0).abs() < 1e-3);
     }
 
+    /// #2158 as FlintKart heard it: a race's `set_bus_volume("music", 0.0)`
+    /// and its fade up to 0.3 over a second, on one frame of a stepped run
+    /// (mixed at the next frame's start, followed at its end), rise from
+    /// silence: -40.2 dB 0.4 s in, where they were heard at -4.2.
+    #[test]
+    fn a_set_and_a_fade_on_one_frame_rise_from_the_set() {
+        let mut e = stepped_with(&[("hum", 2.0)]);
+        let music = KeyedPlay {
+            bus: Bus::MUSIC,
+            looping: true,
+            ..Default::default()
+        };
+        e.play_keyed(1, "hum", music).unwrap();
+        assert!(e.keep_mix());
+        let at = 7.0 * STEP;
+        for frame in 0..frames(1.4) {
+            e.advance(STEP);
+            if frame == 6 {
+                e.set_bus_volume(Bus::MUSIC, 0.0);
+                e.fade_bus_volume(Bus::MUSIC, 0.3, 1.0);
+            }
+            e.update_ducks([]);
+        }
+        let mix = e.take_mix().unwrap();
+        let rms = |from: f64, secs: f64| {
+            let frame = |t: f64| (t * mix.sample_rate as f64) as usize;
+            let left: Vec<f32> = mix.samples[frame(from) * 2..frame(from + secs) * 2]
+                .iter()
+                .step_by(2)
+                .copied()
+                .collect();
+            (left.iter().map(|s| s * s).sum::<f32>() / left.len() as f32).sqrt()
+        };
+        let full = rms(0.0, 0.1);
+        let db = |t: f64| 20.0 * (rms(t - 0.02, 0.04) / full).log10();
+        for (secs, want) in [(0.4, -40.2), (0.8, -20.4), (1.2, -10.46)] {
+            let heard = db(at + secs);
+            assert!(
+                (heard - want).abs() < 1.5,
+                "{secs} s in: {heard} dB, not {want}"
+            );
+        }
+    }
+
     /// The mixer's clock is game time: a run that steps 2 s of game time
     /// in no wall time at all has mixed 2 s, to the sample.
     #[test]

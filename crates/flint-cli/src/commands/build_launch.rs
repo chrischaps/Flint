@@ -48,6 +48,9 @@ pub(super) struct Crate {
     /// build has, then those of each `[with.<other>]` whose other package
     /// the build lists.
     pub features: Vec<String>,
+    /// The folder its line names: its package's `crates/<name>/`, or the
+    /// copy a source build wrote out of a game's own package (#2199).
+    pub path: PathBuf,
 }
 
 /// The id a launcher is named by: the project's `[project] id`, else its
@@ -76,7 +79,9 @@ fn slashed(path: &Path) -> String {
 
 /// The launcher for `own`, the game packages with Rust the build lists;
 /// `listed` says whether a package is in the build (a `[with]` part's
-/// other package).
+/// other package); `written` is each game package crate a source build
+/// wrote out (#2199, [`super::sources::Sourced::crates`]), named in place
+/// of its folder in the game's `packages/`.
 pub(super) fn plan(
     project: &Project,
     engine: &Path,
@@ -84,6 +89,7 @@ pub(super) fn plan(
     player: &Features,
     cli: &Features,
     listed: &dyn Fn(&str) -> bool,
+    written: &BTreeMap<String, PathBuf>,
 ) -> Result<Launch> {
     let id = id_of(project);
     let krate = format!("flint-launch-{id}");
@@ -117,6 +123,11 @@ pub(super) fn plan(
                     project::shown(&dir)
                 );
             }
+            // Its copy, pointed at a replaced package's (#2199)
+            let dir = match written.get(&name) {
+                Some(copy) if p.source.is_none() => normal(copy),
+                _ => dir,
+            };
             deps.push_str(&format!(
                 "{name} = {{ path = \"{}\", features = {features:?} }}\n",
                 slashed(&dir)
@@ -125,6 +136,7 @@ pub(super) fn plan(
                 package: p.name.clone(),
                 name,
                 features,
+                path: dir,
             });
         }
         let lib = |c: &String| c.replace('-', "_");
@@ -287,7 +299,10 @@ const WEB_SUFFIX: &str = ".web";
 /// `own`'s `player::PACKAGE`, then runs `flint_player::web_host::run`.
 /// The CLI half of a package isn't the page's: only player parts, and a
 /// device line only for a build option the player has (`cli_options` are
-/// named so a manifest's `[rust.devices]` reads as on desktop).
+/// named so a manifest's `[rust.devices]` reads as on desktop). `written`
+/// is [`plan`]'s: a game package's crate a source build wrote out (#2199),
+/// named in place of its folder, so the page links the one copy the
+/// desktop launcher links.
 pub(super) fn plan_web(
     project: &Project,
     engine: &Path,
@@ -295,6 +310,7 @@ pub(super) fn plan_web(
     player: &Features,
     cli_options: &[String],
     listed: &dyn Fn(&str) -> bool,
+    written: &BTreeMap<String, PathBuf>,
 ) -> Result<Launch> {
     let id = id_of(project);
     let krate = format!("flint-web-launch-{id}");
@@ -326,6 +342,11 @@ pub(super) fn plan_web(
                     project::shown(&dir)
                 );
             }
+            // Its copy, pointed at a replaced package's (#2199)
+            let dir = match written.get(&name) {
+                Some(copy) if p.source.is_none() => normal(copy),
+                _ => dir,
+            };
             deps.push_str(&format!(
                 "{name} = {{ path = \"{}\", features = {features:?} }}\n",
                 slashed(&dir)
@@ -334,6 +355,7 @@ pub(super) fn plan_web(
                 package: p.name.clone(),
                 name,
                 features,
+                path: dir,
             });
         }
         if let Some(c) = &p.player {

@@ -222,8 +222,9 @@ pub(super) fn plan_without(
         Some(g) if !built_in.is_empty() => {
             let options: Vec<String> = cli.options.iter().chain(&cli.without).cloned().collect();
             let listed = |name: &str| on.is_none_or(|on| on.contains(name));
+            let written = written_crates(&g.root);
             Some(launch::plan_web(
-                g, engine, &own, &features, &options, &listed,
+                g, engine, &own, &features, &options, &listed, &written,
             )?)
         }
         _ => None,
@@ -450,6 +451,32 @@ pub(crate) fn built_in_of(root: &Path, on: Option<&BTreeSet<String>>) -> Vec<Bui
     out
 }
 
+/// Each crate of a game's own package that `flint build` wrote out for
+/// cargo (#2199: the `game` rows of `.flint/packages/sources.toml`), by
+/// crate name: the copy the web launcher names, as the desktop launcher's
+/// `Sourced::crates`. Read from the record, which the build's resolve has
+/// just written, so `--web` and the desktop launcher link one copy.
+fn written_crates(root: &Path) -> BTreeMap<String, PathBuf> {
+    use flint_core::package::source;
+    let dir = root.join(source::FETCHED_DIR);
+    let mut out = BTreeMap::new();
+    for row in source::fetched_in(root)
+        .packages
+        .iter()
+        .filter(|r| r.for_cargo_only())
+    {
+        let folder = dir.join(&row.folder);
+        let Ok(p) = flint_core::package::read(&folder.join(flint_core::package::MANIFEST_FILE))
+        else {
+            continue;
+        };
+        for k in &p.provides.crates {
+            out.insert(k.clone(), folder.join("crates").join(k));
+        }
+    }
+    out
+}
+
 /// `args` after `trunk`, as one would type it.
 pub(crate) fn trunk_line(args: &[String]) -> String {
     command_line(args).replacen("cargo", "trunk", 1)
@@ -524,6 +551,7 @@ pub(super) fn run(
                 "name": c.name,
                 "package": c.package,
                 "features": c.features,
+                "path": project::shown(&c.path),
             })).collect::<Vec<_>>(),
         })),
         "features": { PLAYER: {
