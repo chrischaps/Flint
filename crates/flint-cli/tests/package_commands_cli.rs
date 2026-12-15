@@ -9,9 +9,11 @@
 //! `FLINT_PACKAGE_SOURCE` points the default source at one, so nothing
 //! reaches GitHub. Games are in the system temp folder, outside the engine.
 //!
-//! What isn't run here: a real `flint build` (each story's last step is the
-//! dry run, which writes the same lock a build writes; the real build of a
-//! fetched package is `package_sources_cli::a_fetched_package_builds_and_plays`).
+//! Each story's last step is the dry run, which writes the same lock a build
+//! writes. The one real build here is story 1's, `--ignored` (#2219): a
+//! standard package fetched over the carried one, with a carried dependent
+//! written out against it; a fetched feature package's is
+//! `package_sources_cli::a_fetched_package_builds_and_plays`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -494,13 +496,10 @@ fn outdated_lists_a_newer_tag_and_update_moves_the_lock_alone() {
         .contains("--offline"));
 }
 
-/// Story 1: a fresh 2d game whose default source holds a newer sprite
-/// release the kernel admits. `outdated` names it, `update sprite` writes
-/// the range on it and fetches it (sprite's recommendations printed), and
-/// the build's plan then leaves `flint.lock` naming that release.
-#[test]
-fn story_1_a_new_2d_game_takes_the_newest_sprite() {
-    let dir = scratch("story1");
+/// Story 1's source at `<dir>/remote`: a copy of this checkout's
+/// `packages/sprite` released at the next patch version, for this kernel.
+/// Its URL, the carried version and the released one.
+fn sprite_source(dir: &Path) -> (String, String, String) {
     let source = dir.join("remote");
     let url = remote(&source);
     let carried = version_of("sprite");
@@ -523,6 +522,17 @@ fn story_1_a_new_2d_game_takes_the_newest_sprite() {
             notes: "- sprite: a fix",
         },
     );
+    (url, carried, next)
+}
+
+/// Story 1: a fresh 2d game whose default source holds a newer sprite
+/// release the kernel admits. `outdated` names it, `update sprite` writes
+/// the range on it and fetches it (sprite's recommendations printed), and
+/// the build's plan then leaves `flint.lock` naming that release.
+#[test]
+fn story_1_a_new_2d_game_takes_the_newest_sprite() {
+    let dir = scratch("story1");
+    let (url, carried, next) = sprite_source(&dir);
     let cache = dir.join("cache");
     let game = init(&dir, "2d");
     let src = Some(url.as_str());
@@ -576,6 +586,177 @@ fn story_1_a_new_2d_game_takes_the_newest_sprite() {
         locked["tag"].as_str(),
         Some(format!("sprite-v{next}").as_str())
     );
+}
+
+/// #2219, story 1 for real: `flint package update sprite --build` in a fresh
+/// 2d game takes sprite from the default source and builds it, with
+/// flipbook, carried and depending on sprite, written out again against it.
+/// The game's own flint lists both as built (sprite from the source,
+/// flipbook the engine's version), a second build compiles neither again,
+/// the engine's `Cargo.lock` and tree are as they were, and the game's own
+/// flint and player play the 2d scene, the player drawing its lanterns.
+/// The standard-package twin of
+/// `package_sources_cli::a_fetched_package_builds_and_plays`: its own
+/// `CARGO_TARGET_DIR`, a cold debug build, minutes. The player's run opens
+/// a window for a second.
+#[test]
+#[ignore = "a real flint build into its own target folder"]
+fn story_1_builds_the_fetched_sprite_and_its_rewritten_flipbook_and_plays() {
+    let dir = scratch("story1_build");
+    let (url, _, next) = sprite_source(&dir);
+    let flipbook = version_of("flipbook");
+    let cache = dir.join("cache");
+    let src = Some(url.as_str());
+    // Kept outside the scratch folder, so a failed run's build is reused
+    let target = std::env::temp_dir().join("flint-commands-real-build-target");
+    let o = Command::new(FLINT)
+        .args(["init", "sprite-game", "--template", "2d"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    let game = dir.join("sprite-game");
+    let cargo_lock = std::fs::read(repo().join("Cargo.lock")).unwrap();
+    let status = engine_status();
+    let built = |args: &[&str]| {
+        let o = flint_in(&game, &cache, src, &target, args);
+        assert!(o.status.success(), "flint {args:?}: {}", said(&o));
+        said(&o)
+    };
+
+    let first = built(&["package", "update", "sprite", "--build"]);
+    assert!(
+        first.contains(&format!("sprite = \"^{next}\"")),
+        "the line on the release: {first}"
+    );
+    assert!(
+        first.contains(&format!(
+            "flipbook {flipbook} written out again from the engine: it depends on sprite"
+        )),
+        "{first}"
+    );
+    assert!(
+        first.contains(&format!("Compiling flint-sprite v{next}+g")),
+        "sprite from the source's commit: {first}"
+    );
+    assert!(
+        first.contains(&format!("Compiling flint-flipbook v{flipbook}+e")),
+        "flipbook, the engine's, written out against it: {first}"
+    );
+    assert_eq!(
+        std::fs::read(repo().join("Cargo.lock")).unwrap(),
+        cargo_lock,
+        "the engine's lock as it was"
+    );
+    let locked = &lock(&game)["packages"]["sprite"];
+    assert_eq!(locked["version"].as_str(), Some(next.as_str()));
+    assert_eq!(locked["source"].as_str(), Some(url.as_str()));
+    let again = built(&["build"]);
+    assert!(!again.contains("Compiling flint-sprite"), "{again}");
+    assert!(!again.contains("Compiling flint-flipbook"), "{again}");
+    assert_eq!(engine_status(), status, "the engine's tree is as it was");
+
+    // The game's own pair (#2216)
+    let kept = target.join("debug/flint-games/sprite-game");
+    let exe = |name: &str| kept.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let run = |bin: &str, args: &[&str]| {
+        let o = Command::new(exe(bin))
+            .args(args)
+            .current_dir(&game)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{bin} {args:?}: {}", said(&o));
+        o
+    };
+    let listed: serde_json::Value =
+        serde_json::from_slice(&run("flint", &["--json", "package", "list", "--built"]).stdout)
+            .unwrap();
+    assert_eq!(listed["built"], true, "{listed:#}");
+    let package = |name: &str| {
+        listed["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap_or_else(|| panic!("the built flint lists {name}: {listed:#}"))
+            .clone()
+    };
+    let sprite = package("sprite");
+    assert_eq!(sprite["version"].as_str(), Some(next.as_str()), "{sprite}");
+    assert_eq!(sprite["source"].as_str(), Some(url.as_str()), "{sprite}");
+    let flip = package("flipbook");
+    assert_eq!(flip["version"].as_str(), Some(flipbook.as_str()), "{flip}");
+    assert_eq!(flip["source"], "engine", "{flip}");
+
+    let scene = "scenes/main.scene.toml";
+    let played: serde_json::Value = serde_json::from_slice(
+        &run("flint", &["--json", "playtest", scene, "--exit-after", "1"]).stdout,
+    )
+    .unwrap();
+    assert_eq!(played["passed"], true, "{played:#}");
+    run(
+        "flint-player",
+        &[
+            scene,
+            "--exit-after",
+            "1",
+            "--frame-step",
+            "0.0166667",
+            "--screenshot",
+            "shot.png",
+            "--screenshot-at",
+            "0.9",
+            "--width",
+            "320",
+            "--height",
+            "180",
+            "--no-activate",
+        ],
+    );
+    let shot = image::open(game.join("shot.png"))
+        .expect("the player's screenshot")
+        .to_rgb8();
+    // The lanterns' tint is (1.0, 0.36, 0.06); nothing else drawn is orange
+    let lantern = shot
+        .pixels()
+        .filter(|p| p[0] > 150 && p[0] > p[1] && p[0] / 2 > p[2])
+        .count();
+    assert!(
+        lantern > 20,
+        "the sprites drawn: {lantern} lantern-orange pixels"
+    );
+    let _ = std::fs::remove_dir_all(&target);
+}
+
+/// `flint <args>` as [`flint`], building into `target`.
+fn flint_in(
+    game: &Path,
+    cache: &Path,
+    source: Option<&str>,
+    target: &Path,
+    args: &[&str],
+) -> Output {
+    let mut c = Command::new(FLINT);
+    c.args(args)
+        .current_dir(game)
+        .env("FLINT_PACKAGE_CACHE", cache)
+        .env("CARGO_TARGET_DIR", target)
+        .env("GIT_TERMINAL_PROMPT", "0");
+    match source {
+        Some(s) => c.env("FLINT_PACKAGE_SOURCE", s),
+        None => c.env_remove("FLINT_PACKAGE_SOURCE"),
+    };
+    c.output().expect("flint runs")
+}
+
+/// The engine checkout's `git status`, to hold it unchanged by a build.
+fn engine_status() -> String {
+    let o = Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .current_dir(repo())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
 /// #2246: a release that needs an *older* kernel than the game's is refused
