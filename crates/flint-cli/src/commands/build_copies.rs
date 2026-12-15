@@ -6,7 +6,9 @@
 //! crate to a run, so the line is the game's to write. The generated
 //! launcher links the crate where the plan put it: a game package's
 //! `packages/<p>/crates/<crate>`, a sourced package's copy written out
-//! under `.flint/packages/<name>-<version>/crates/<crate>`. A binary whose
+//! under `.flint/packages/<name>-<version>/crates/<crate>`, and a game
+//! package's crate written out there because it depends on a replaced
+//! package's (#2199) the same way ([`linked_dir`]). A binary whose
 //! line names the crate elsewhere (the copy the engine carries, a vendored
 //! one, an older version's folder) would link that copy while the game's
 //! `flint` and `flint-player` link this one, and nothing would say so.
@@ -22,11 +24,36 @@
 use super::{normal, project, sources};
 use flint_core::package::{source::FETCHED_DIR, Package};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
-/// Where `p`'s crate `krate` is, as the generated launcher links it.
+/// Where `p`'s crate `krate` is, in its package's folder.
 pub(super) fn crate_dir(p: &Package, krate: &str) -> PathBuf {
     normal(&p.dir().join("crates").join(krate))
+}
+
+/// Where the generated launcher links `p`'s crate `krate`: the copy a
+/// source build wrote out of a game's own package (#2199, `written`, by
+/// crate name), else [`crate_dir`].
+pub(super) fn linked_dir(p: &Package, krate: &str, written: &BTreeMap<String, PathBuf>) -> PathBuf {
+    match written.get(krate) {
+        Some(copy) if p.source.is_none() => normal(copy),
+        _ => crate_dir(p, krate),
+    }
+}
+
+/// [`taken`], saying so when `p`'s crate `krate` is a written-out copy
+/// (#2199).
+pub(super) fn taken_at(p: &Package, krate: &str, written: &BTreeMap<String, PathBuf>) -> String {
+    if p.source.is_none() && written.contains_key(krate) {
+        format!(
+            "the game's own `{}` package, its crate written out for this build (it depends \
+             on a package taken from a source)",
+            p.name
+        )
+    } else {
+        taken(p)
+    }
 }
 
 /// `dir` as a dependency line in `manifest` spells it: from the manifest's
@@ -98,16 +125,18 @@ pub(super) fn taken(p: &Package) -> String {
 }
 
 /// Refuse the binary's dependency `d` (cargo metadata's) on `p`'s crate
-/// `krate` when it names another copy than the plan's: the copy the engine
-/// carries under `engine_packages`, another folder, or no folder at all.
+/// `krate` when it names another copy than the plan's ([`linked_dir`]): the
+/// copy the engine carries under `engine_packages`, another folder (a game
+/// package's own, when the build wrote its crate out), or no folder at all.
 pub(super) fn check(
     manifest: &Path,
     d: &Value,
     p: &Package,
     krate: &str,
     engine_packages: &Path,
+    written: &BTreeMap<String, PathBuf>,
 ) -> anyhow::Result<()> {
-    let dir = crate_dir(p, krate);
+    let dir = linked_dir(p, krate, written);
     let theirs = d["path"].as_str().map(PathBuf::from);
     if theirs.as_deref().is_some_and(|t| same_dir(t, &dir)) {
         return Ok(());
@@ -135,6 +164,9 @@ pub(super) fn check(
     let moves = if p.source.is_some() {
         ". The folder moves with each version flint.toml's line takes; `flint build` \
          names the line again when it does"
+    } else if dir != crate_dir(p, krate) {
+        ". The folder moves with the package's version; `flint build` names the line \
+         again when it does"
     } else {
         ""
     };
@@ -143,7 +175,7 @@ pub(super) fn check(
          {}: the binary would link that copy while the game's flint and flint-player link \
          this one. Write `{write}` under [dependencies]{moves}",
         project::shown(manifest),
-        taken(p),
+        taken_at(p, krate, written),
         project::shown(&dir),
     )
 }
@@ -152,8 +184,13 @@ pub(super) fn check(
 /// whose dependency names a folder under `.flint/packages/` that this build
 /// no longer writes out (a version flint.toml's line has moved on from),
 /// said with the line to write for each of `listed`'s packages that has
-/// the crate now. None when no line names such a folder.
-pub(super) fn stale(root: &Path, listed: &[&Package]) -> Option<String> {
+/// the crate now (a sourced one's, or a game package's crate written out
+/// for `written`, #2199). None when no line names such a folder.
+pub(super) fn stale(
+    root: &Path,
+    listed: &[&Package],
+    written: &BTreeMap<String, PathBuf>,
+) -> Option<String> {
     let fetched = sources::plain(&root.join(FETCHED_DIR));
     let mut said = Vec::new();
     for file in cargo_files(root) {
@@ -186,16 +223,16 @@ pub(super) fn stale(root: &Path, listed: &[&Package]) -> Option<String> {
             let folder = folder.to_string_lossy();
             let now = listed
                 .iter()
-                .filter(|p| p.source.is_some())
+                .filter(|p| p.source.is_some() || written.contains_key(&krate))
                 .find(|p| p.provides.crates.contains(&krate));
             let fix = match now {
                 Some(p) => {
                     let mut spec = spec.clone();
-                    let dir = crate_dir(p, &krate);
+                    let dir = linked_dir(p, &krate, written);
                     spec.insert("path".into(), toml::Value::String(spelled(&dir, &file)));
                     format!(
                         "the build takes {} now, written out at {}. Write `{key} = {}` there",
-                        taken(p),
+                        taken_at(p, &krate, written),
                         project::shown(&dir),
                         toml::Value::Table(spec)
                     )
@@ -335,7 +372,7 @@ mod tests {
              fine = { path = \"../.flint/packages/toy-0.2.0/crates/flint-toy\" }\n",
         )
         .unwrap();
-        let said = stale(&root, &[&toy]).expect("the 0.1.0 line is stale");
+        let said = stale(&root, &[&toy], &BTreeMap::new()).expect("the 0.1.0 line is stale");
         assert!(
             said.contains("the copy of toy-0.1.0 an earlier build wrote out"),
             "{said}"
@@ -350,7 +387,7 @@ mod tests {
         );
         assert!(!said.contains("`fine`"), "{said}");
         // Taken from a source no more
-        let said = stale(&root, &[]).unwrap();
+        let said = stale(&root, &[], &BTreeMap::new()).unwrap();
         assert!(said.contains("takes no package with `flint-toy`"), "{said}");
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -282,7 +282,7 @@ pub(crate) fn refuse_sources(
         })
         .unwrap_or_default();
     for p in flint_core::package::source::fetched_in(root).packages {
-        if !named.contains(&p.name) {
+        if !p.for_cargo_only() && !named.contains(&p.name) {
             named.push(p.name);
         }
     }
