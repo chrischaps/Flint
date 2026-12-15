@@ -39,7 +39,7 @@
 //! debugger's: every pass's image and what a replay needs. This is the
 //! viewer's: the one image the person saw.
 
-use super::pictures::{free_path, PictureAsk, PictureDone, Saved};
+use super::pictures::{KeepIn, PictureAsk, PictureDone, Saved};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::Write;
@@ -233,9 +233,9 @@ enum Output {
         clock: f64,
     },
     /// A picture the player keeps (#2349): `<dir>/<stem>.png`, or the
-    /// first `-n` free
+    /// first `-n` free, or the host's store's (#2352)
     Picture {
-        dir: PathBuf,
+        to: KeepIn,
         stem: String,
         name: String,
     },
@@ -434,8 +434,8 @@ impl FrameGrabs {
             // Every buffer is out: they wait for the next frame
             self.pictures
                 .extend(outputs.into_iter().filter_map(|o| match o {
-                    Output::Picture { dir, stem, name } => Some(PictureAsk {
-                        dir,
+                    Output::Picture { to, stem, name } => Some(PictureAsk {
+                        to,
                         stem,
                         name,
                         ui: false,
@@ -816,20 +816,10 @@ const SURFACE_NOT_COPYABLE: &str =
 
 fn picture_output(ask: PictureAsk) -> Output {
     Output::Picture {
-        dir: ask.dir,
+        to: ask.to,
         stem: ask.stem,
         name: ask.name,
     }
-}
-
-/// Write a picture whole in `dir` under the first free name (#2349).
-/// Returns its absolute path.
-fn write_picture(dir: &Path, stem: &str, png: &[u8]) -> Result<PathBuf, String> {
-    #[allow(clippy::disallowed_methods)]
-    // the player's own pictures folder, made on the writer thread
-    std::fs::create_dir_all(dir)
-        .map_err(|e| format!("can't make the folder {}: {e}", dir.display()))?;
-    write_capture(&free_path(dir, stem), png)
 }
 
 /// The writer thread: every job in order, then `frames.ffconcat`.
@@ -909,13 +899,14 @@ fn write_all(
                                 }
                             }
                         }
-                        Output::Picture { dir, stem, name } => {
+                        Output::Picture { to, stem, name } => {
                             let result = png
                                 .as_ref()
                                 .map_err(String::clone)
-                                .and_then(|bytes| write_picture(&dir, &stem, bytes))
-                                .map(|path| Saved {
+                                .and_then(|bytes| to.keep(&stem, bytes))
+                                .map(|(path, uri)| Saved {
                                     path,
+                                    uri,
                                     width: w,
                                     height: h,
                                 });

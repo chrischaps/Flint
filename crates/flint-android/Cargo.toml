@@ -20,6 +20,8 @@ log = { workspace = true }
 toml = { workspace = true }
 android_logger = { workspace = true }
 ndk = { workspace = true }
+# The media store, for the player's pictures (#2352)
+jni = "0.21"
 
 [lints]
 workspace = true

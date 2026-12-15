@@ -76,6 +76,8 @@ pub use player_app::input_script::{Applied, InputScript, PointerEvent, ScriptEve
 pub use player_app::inspect::InspectListener;
 /// The perf readout's phases, and the phase each stage is counted in (#2260)
 pub use player_app::perf::{Phase, STAGE_PHASES};
+/// A host's store for the player's pictures (#2352): Android's media store
+pub use player_app::pictures::{write_picture, PictureStore, StoreAsk, StoredPicture};
 pub use player_app::playtest::{
     run as playtest, Ended as PlaytestEnded, Failure as PlaytestFailure, PlaytestOptions,
     PlaytestReport, SaveReport as PlaytestSave, StageWorld, DEFAULT_STEP as PLAYTEST_STEP,
