@@ -1,4 +1,4 @@
-//! Shape queries over the last step's pipeline (#2348): a sphere swept
+//! Shape queries over the last step's pipeline, caught up since (#2348, #2269): a sphere swept
 //! along a line, what a sphere or a box overlaps, and a ray that leaves
 //! named entities out. What a script's `sphere_cast`, `overlap_sphere`,
 //! `overlap_box` and `raycast` with options ask (`player/module.rs`).

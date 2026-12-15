@@ -268,6 +268,55 @@ fn a_held_point_a_kilometre_from_the_camera_has_ground_a_body_stands_on() {
     );
 }
 
+/// #2269: Hold again at 240 frames a second, where frames come between
+/// physics' 60 steps a second as in a free-running `flint play`. The far
+/// tile is said ready at 0.0083 s, before the first step, and the ray in
+/// that frame meets its ground: physics brings Rapier's query pipeline up
+/// to a collider made between steps (the tile's heightfield, put in at
+/// the frame before's `Stage::Scripts`). Measured (2026-12-15): 60.000 m
+/// down at 240 and 144 fps; before #2269 the ray met nothing (-1) at both,
+/// and at 60 fps, where a step always falls between, 60 m alike.
+#[test]
+fn a_held_points_ground_meets_a_ray_in_the_frame_it_is_ready_between_steps() {
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args([
+            "--json",
+            "playtest",
+            "tests/fixtures/scenes/terrain/hold.scene.toml",
+        ])
+        .args([
+            "--frame-step",
+            &(1.0f64 / 240.0).to_string(),
+            "--timeout",
+            "60",
+        ])
+        .output()
+        .expect("run flint");
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).expect("one JSON document");
+    assert_eq!(report["passed"], true, "{report:#}");
+    let log = &report["log"];
+    let far = log["handles"][1].clone();
+    let ready = log[format!("ready_{far}")]
+        .as_f64()
+        .expect("the far hold ready");
+    assert!(
+        ready < 1.0 / 60.0,
+        "ready at {ready} s, after a step: {report:#}"
+    );
+    let ground = log["far_ground"].as_f64().expect("the far ray");
+    assert!(
+        (ground - 60.0).abs() < 0.01,
+        "the ray in the ready frame met {ground}: {report:#}"
+    );
+}
+
 /// #2287: a point on a streamed tile that is out reads its stand-in's
 /// ground, not the nearest tile in's edge. Stand-in Ground
 /// (`tests/fixtures/scenes/terrain/stand_in_ground.scene.toml`): a 2 x 2
