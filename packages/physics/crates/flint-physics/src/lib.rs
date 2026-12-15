@@ -10,6 +10,8 @@ mod between;
 #[cfg(test)]
 mod between_tests;
 mod broad;
+#[cfg(test)]
+mod catch_up_tests;
 /// The names of physics' components (#1688), the one spelling its readers
 /// and the packages that read them use: the kernel names none of them
 /// since the scene pass's rules about them became `collider.toml`'s own.
@@ -430,7 +432,9 @@ impl PhysicsSystem {
         &self.physics_world.collider_set
     }
 
-    /// Rapier's query pipeline, as of the last step (rays, shape casts).
+    /// Rapier's query pipeline (rays, shape casts): as of the last step,
+    /// and of the colliders added since by whatever caught it up
+    /// ([`catch_up_queries`](Self::catch_up_queries), #2269).
     pub fn queries(&self) -> &QueryPipeline {
         &self.physics_world.query_pipeline
     }
@@ -744,6 +748,18 @@ impl PhysicsSystem {
     pub fn sync_new_entities(&mut self, world: &mut FlintWorld, _entity_ids: &[EntityId]) {
         // sync_to_rapier already skips already-synced entities, so we can just re-run it
         self.sync.sync_to_rapier(world, &mut self.physics_world);
+        // A chunk's ground is under a ray before the next step (#2269)
+        self.physics_world.catch_up_queries();
+    }
+
+    /// Bring the query pipeline up to the colliders added, reshaped and
+    /// removed since the last step (#2269), so a ray before the next step
+    /// meets them: Rapier updates it only inside a step. The subsystem
+    /// calls it after the frame's surfaces and meshes come in, a scene's
+    /// entry and a chunk's load do too. Nothing changed: two length
+    /// checks. Returns whether it did anything.
+    pub fn catch_up_queries(&mut self) -> bool {
+        self.physics_world.catch_up_queries()
     }
 
     /// Remove a single entity from the physics world (for chunk unloading).
@@ -885,6 +901,9 @@ impl PhysicsSystem {
         // Initial sync of all entities with physics components, then joints
         self.sync.sync_to_rapier(world, &mut self.physics_world);
         self.sync.sync_joints(world, &mut self.physics_world);
+        // A ray in the first frame's scripts meets the scene, before any
+        // step has run (#2269)
+        self.physics_world.catch_up_queries();
 
         Ok(())
     }
@@ -906,7 +925,8 @@ impl PhysicsSystem {
     /// step, after the sync-in (new bodies have their handles, kinematic
     /// poses and joint targets are in) and before Rapier's step, which
     /// integrates what it applied (ADR 0137 section 3a, #1551). Rapier's
-    /// query pipeline still shows the last step's colliders there, which is
+    /// query pipeline still shows the last step's colliders there (and any
+    /// caught up since, #2269), not this sync's new bodies, which is
     /// what a raycast vehicle casts its wheels against. `between` is lent
     /// the system, the world and the bus.
     pub fn fixed_update_with(

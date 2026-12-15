@@ -1854,6 +1854,7 @@ impl PhysicsSync {
         if fixed {
             physics.touch_static(now.map_or(was, |now| was.merged(&now)));
         }
+        physics.queries_reshaped(col_handle);
     }
 
     // ------------------------------------------------------------------
