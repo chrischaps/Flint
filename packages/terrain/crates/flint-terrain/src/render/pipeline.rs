@@ -35,6 +35,17 @@ pub fn tracked_source() -> String {
     s
 }
 
+/// The tracked debug views' module (#2273): [`tracked_source`] then
+/// `tracks_debug.wgsl` (`fs_debug_tracked`, `fs_debug_layered_tracked`). A
+/// third module, so the tracked lit one is the bytes it always was and a
+/// game that never opens a debug view never compiles this.
+pub fn tracked_debug_source() -> String {
+    let mut s = tracked_source();
+    s.push('\n');
+    s.push_str(include_str!("tracks_debug.wgsl"));
+    s
+}
+
 /// Terrain-specific uniform data (bind group 1, binding 0)
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -150,6 +161,22 @@ pub struct TrackedPipelines {
     pub plain: wgpu::RenderPipeline,
     /// `fs_layered_tracked`: a layered terrain's.
     pub layered: wgpu::RenderPipeline,
+}
+
+/// The debug views' pipelines of a terrain with tracks over it (#2273):
+/// [`TerrainDebugPipelines`]' twins that draw the grooves, over
+/// [`tracked_debug_source`] and the tracked layout. The wire and depth
+/// pipelines have no twin: a groove is no geometry, so its edges and depth
+/// are the surface's.
+pub struct TrackedDebugPipelines {
+    /// `fs_debug_tracked`: normals, unlit and metal/rough with the grooves.
+    pub shaded: wgpu::RenderPipeline,
+    /// `fs_debug_layered_tracked`: a layered terrain's.
+    pub shaded_layered: wgpu::RenderPipeline,
+    /// `fs_tracked` pushed back by [`LINE_ROOM`], for the wireframe overlay.
+    pub lit_under_lines: wgpu::RenderPipeline,
+    /// `fs_layered_tracked` pushed back by [`LINE_ROOM`].
+    pub layered_under_lines: wgpu::RenderPipeline,
 }
 
 /// The debug views' pipelines for a terrain's chunks (#1692), over the lit
@@ -342,16 +369,7 @@ impl TerrainPipeline {
             label: Some("Terrain Tracked Shader"),
             source: wgpu::ShaderSource::Wgsl(tracked_source().into()),
         });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Terrain Tracked Pipeline Layout"),
-            bind_group_layouts: &[
-                Some(&self.transform_layout),
-                Some(&self.material_bind_group_layout),
-                Some(&self.light_layout),
-                Some(tracks_layout),
-            ],
-            immediate_size: 0,
-        });
+        let layout = self.tracked_layout(device, tracks_layout);
         let make = |variant: &Variant| {
             build(
                 device,
@@ -366,6 +384,72 @@ impl TerrainPipeline {
             plain: make(&Variant::TRACKED),
             layered: make(&Variant::LAYERED_TRACKED),
         }
+    }
+
+    /// The tracked debug views' pipelines (#2273) for this pipeline's
+    /// targets: built the first frame a debug view meets a terrain with
+    /// tracks over it.
+    pub fn tracked_debug_pipelines(
+        &self,
+        device: &wgpu::Device,
+        tracks_layout: &wgpu::BindGroupLayout,
+    ) -> TrackedDebugPipelines {
+        let shader = device.create_trusted_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Terrain Tracked Debug Shader"),
+            source: wgpu::ShaderSource::Wgsl(tracked_debug_source().into()),
+        });
+        let layout = self.tracked_layout(device, tracks_layout);
+        let make = |variant: Variant| {
+            build(
+                device,
+                &shader,
+                &layout,
+                self.format,
+                self.sample_count,
+                &variant,
+            )
+        };
+        TrackedDebugPipelines {
+            shaded: make(Variant {
+                label: "Terrain Tracked Debug Pipeline",
+                entry: "fs_debug_tracked",
+                ..Variant::LIT
+            }),
+            shaded_layered: make(Variant {
+                label: "Terrain Layered Tracked Debug Pipeline",
+                entry: "fs_debug_layered_tracked",
+                ..Variant::LIT
+            }),
+            lit_under_lines: make(Variant {
+                label: "Terrain Tracked Under Lines Pipeline",
+                bias: LINE_ROOM,
+                ..Variant::TRACKED
+            }),
+            layered_under_lines: make(Variant {
+                label: "Terrain Layered Tracked Under Lines Pipeline",
+                bias: LINE_ROOM,
+                ..Variant::LAYERED_TRACKED
+            }),
+        }
+    }
+
+    /// The tracked stages' layout: the lit one's three groups, then the
+    /// tracks' group 3.
+    fn tracked_layout(
+        &self,
+        device: &wgpu::Device,
+        tracks_layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::PipelineLayout {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Terrain Tracked Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(&self.transform_layout),
+                Some(&self.material_bind_group_layout),
+                Some(&self.light_layout),
+                Some(tracks_layout),
+            ],
+            immediate_size: 0,
+        })
     }
 
     /// The colour format it draws into.
