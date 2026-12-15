@@ -324,6 +324,53 @@ fn set_and_get_rotation_quat_round_trip() {
     );
 }
 
+/// #2343: the `math` module's rotations are the entity's. Euler degrees set
+/// with `set_rotation` read back through `get_rotation_quat` as the rotation
+/// `quat_from_euler` makes, and a `quat_look` handed to `set_rotation_quat`
+/// faces the transform's -Z (what the renderer draws as its nose) where the
+/// script asked, so a script can move between the two forms without a jump.
+#[test]
+fn the_maths_rotations_are_the_entitys_own() {
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let id = spawn_with_quat(&mut world, "craft", None);
+    let ast = engine
+        .compile(
+            r#"
+        fn on_init() {
+            let me = self_entity();
+            set_rotation(me, 20.0, 40.0, 60.0);
+            let off = quat_angle(get_rotation_quat(me), quat_from_euler(20, 40, 60));
+            set_field(me, "probe", "euler_off", off);
+            // Climbing to the right, banked toward +X
+            let q = quat_look(vec3(1, 2, -3), vec3(1, 1, 0));
+            set_rotation_quat(me, q.x, q.y, q.z, q.w);
+            let back = get_rotation_quat(me);
+            set_field(me, "probe", "look_off", quat_angle(back, q));
+        }
+    "#,
+        )
+        .unwrap();
+    engine.add_script(id, ast, "test.rhai".into());
+    engine.call_inits(&mut world);
+
+    let comps = world.get_components(id).unwrap();
+    let field = |name: &str| {
+        flint_core::toml_util::toml_f64(comps.get_field("probe", name).unwrap()).unwrap()
+    };
+    assert!(field("euler_off") < 1e-3, "euler {}", field("euler_off"));
+    assert!(field("look_off") < 1e-3, "look {}", field("look_off"));
+
+    // The transform the renderer reads faces the direction asked for
+    let q = world.get_transform(id).unwrap().effective_quat();
+    let nose = flint_core::quat::quat_rotate_vec3(&q, [0.0, 0.0, -1.0]);
+    let len = 14f32.sqrt();
+    let want = [1.0 / len, 2.0 / len, -3.0 / len];
+    for (got, want) in nose.iter().zip(want) {
+        assert!((got - want).abs() < 1e-4, "nose {nose:?}, not {want:?}");
+    }
+}
+
 /// #1764: a body physics has turned holds its pose in rotation_quat, with
 /// `rotation` still the scene's zeros. get_rotation reads the quaternion.
 #[test]

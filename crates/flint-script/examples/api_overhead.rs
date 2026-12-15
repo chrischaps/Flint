@@ -7,6 +7,7 @@
 //! cargo run --release -p flint-script --example api_overhead
 //! cargo run --release -p flint-script --example api_overhead -- --math   # pure functions
 //! cargo run --release -p flint-script --example api_overhead -- --opts   # opts maps (#702)
+//! cargo run --release -p flint-script --example api_overhead -- --vectors   # vec_ and quat_ (#2343)
 //! ```
 //!
 //! Each side is a fresh `ScriptEngine` with the whole API (so Rhai looks
@@ -64,8 +65,15 @@ fn per_call(path: Path, call: &str, before: &str, calls: usize, frames: usize) -
 }
 
 /// [`per_call`] on a given engine.
-fn per_call_on(
+fn per_call_on(engine: ScriptEngine, call: &str, before: &str, calls: usize, frames: usize) -> f64 {
+    per_call_with(engine, "", call, before, calls, frames)
+}
+
+/// [`per_call_on`] with script functions of its own (`prelude`) the call
+/// may name.
+fn per_call_with(
     mut engine: ScriptEngine,
+    prelude: &str,
     call: &str,
     before: &str,
     calls: usize,
@@ -73,7 +81,8 @@ fn per_call_on(
 ) -> f64 {
     let ctx = engine.script_api().ctx().clone();
     let src = format!(
-        "fn frame(id) {{ {before} for i in 0..{calls} {{ {call}; }} }}\n\
+        "{prelude}\n\
+         fn frame(id) {{ {before} for i in 0..{calls} {{ {call}; }} }}\n\
          fn empty(id) {{ {before} for i in 0..{calls} {{ }} }}"
     );
     let ast = engine.compile(&src).unwrap();
@@ -280,6 +289,54 @@ fn opts(rounds: usize) {
     }
 }
 
+/// The math module's vectors and rotations (#2343), maps in and a map out,
+/// beside `sin` (a number in and out) and the quaternion product written
+/// in Rhai over the same maps, which is what a script did before them.
+fn vectors(rounds: usize) {
+    let held = "let w = screen_width(); \
+                let a = #{x: 1.0, y: 2.0, z: 3.0}; let b = #{x: -2.0, y: 0.5, z: 4.0}; \
+                let q = quat_from_axis_angle(#{x: 1.0, y: 2.0, z: 3.0}, 40.0); \
+                let r = quat_from_axis_angle(#{x: 0.0, y: 1.0, z: 0.0}, 1.5);";
+    // Hamilton's product in Rhai: b first, then a, as quat_mul
+    let prelude = "fn rhai_quat_mul(a, b) { #{ \
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, \
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, \
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, \
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z } }";
+    let cases: [(&str, &str); 10] = [
+        ("sin(0.5), for scale", "sin(0.5)"),
+        ("vec3(1.0, 2.0, 3.0)", "vec3(1.0, 2.0, 3.0)"),
+        ("vec_add(a, b)", "vec_add(a, b)"),
+        ("vec_add_scaled(a, b, 0.5)", "vec_add_scaled(a, b, 0.5)"),
+        ("vec_cross(a, b)", "vec_cross(a, b)"),
+        ("quat_mul(q, r)", "quat_mul(q, r)"),
+        (
+            "rhai_quat_mul(q, r), the same in Rhai",
+            "rhai_quat_mul(q, r)",
+        ),
+        ("quat_rotate(q, a)", "quat_rotate(q, a)"),
+        ("quat_forward(q)", "quat_forward(q)"),
+        ("quat_look(a, b)", "quat_look(a, b)"),
+    ];
+    println!();
+    println!(
+        "vectors and rotations (#2343): ns per call over an empty loop's; best of {rounds} rounds of 400 frames x 1000 calls,"
+    );
+    println!(
+        "the maps held in variables, screen_width() before the loop (the cache lasts the frame)"
+    );
+    let mut best = [f64::MAX; 10];
+    for _ in 0..rounds {
+        for (i, (_, call)) in cases.iter().enumerate() {
+            let ns = per_call_with(ScriptEngine::new(), prelude, call, held, 1000, 400);
+            best[i] = best[i].min(ns);
+        }
+    }
+    for ((label, _), ns) in cases.iter().zip(best) {
+        println!("  {label:<40} {ns:>8.1} ns");
+    }
+}
+
 fn main() {
     let rounds = 7;
     if std::env::args().any(|a| a == "--math") {
@@ -288,6 +345,10 @@ fn main() {
     }
     if std::env::args().any(|a| a == "--opts") {
         opts(rounds);
+        return;
+    }
+    if std::env::args().any(|a| a == "--vectors") {
+        vectors(rounds);
         return;
     }
     let cases = [

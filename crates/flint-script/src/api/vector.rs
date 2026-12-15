@@ -169,6 +169,11 @@ fn from_basis(right: V, up: V, back: V) -> Q {
 /// allows. A `forward` of no length is the identity; an `up` along
 /// `forward` (or of no length) falls back to the world's up, then its
 /// forward, so the answer is always a rotation.
+///
+/// It doesn't warn when it falls back (#2343): a body flying straight up
+/// with world up as its `up` passes through that case for a frame in the
+/// middle of every loop, so a warning would fire in working games; and a
+/// pure function has no call context to warn once through.
 fn look(forward: V, up: V) -> Q {
     let f = normalized(forward);
     if f == [0.0; 3] {
@@ -299,7 +304,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .run_pure(|(axis, degrees)| quat_map(axis_angle(vec_of(&axis), degrees)));
     m.func(
         "quat_from_euler",
-        "The rotation set_rotation(x, y, z) gives an entity, from Euler degrees.",
+        "The rotation set_rotation(id, x, y, z) gives an entity, from Euler degrees.",
     )
     .arg("x_deg", Num)
     .arg("y_deg", Num)
@@ -323,7 +328,8 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .arg("up", Map)
     .returns(
         Map,
-        "#{x, y, z, w}; the identity for a direction of no length",
+        "#{x, y, z, w}; the identity for a direction of no length; an up along the direction \
+         (or of no length) is replaced by world +Y, then -Z, quietly",
     )
     .run_pure(|(forward, up)| quat_map(look(vec_of(&forward), vec_of(&up))));
     m.func(

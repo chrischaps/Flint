@@ -1,0 +1,79 @@
+# A loop over a meadow (#2343): a coral craft pitches through a full loop
+# and the camera rides behind it, its up the craft's own
+# (scripts/loop_chase.rhai: vec_*, quat_* and set_camera_up). At the top of
+# the loop, 2 s in, the craft is upside down over the meadow and the picture
+# with it: the meadow fills the top of the frame and the craft still sits
+# the right way up. Written here for the golden `camera-up-loop-top` and
+# render_scripts_cli's loop test, not copied from an example.
+#
+#   cargo run --bin flint -- render tests/fixtures/scenes/camera_up_loop.scene.toml --no-grid --script-time 2 --output loop.png
+#   cargo run --bin flint -- render tests/fixtures/scenes/camera_up_loop.scene.toml --no-grid --scripts --time 0..4 --fps 15 --output loop.gif
+
+[scene]
+name = "Camera Up Loop"
+version = "1.0"
+description = "A craft loops over a meadow with the camera behind it, its up the craft's (#2343)"
+
+# Behind the craft at the start; the script takes over on the first frame
+[camera]
+position = [0.0, 12.5, 9.0]
+target = [0.0, 10.0, -12.0]
+fov = 60.0
+
+# Morning: a high blue, a pale horizon, the sun behind the camera's start
+[entities.sky]
+sky = { zenith_color = [0.18, 0.34, 0.74, 1.0], horizon_color = [0.72, 0.80, 0.94, 1.0], cloud_coverage = 0.0 }
+
+[entities.sun]
+transform = { position = [0.0, 100.0, 0.0] }
+light = { type = "directional", direction = [0.3, 0.8, 0.5], color = [1.0, 0.95, 0.86], intensity = 2.6 }
+
+[entities.meadow]
+transform = { position = [0.0, -1.0, -20.0] }
+bounds = { min = [-600.0, -1.0, -600.0], max = [600.0, 1.0, 600.0] }
+material = { color = [0.34, 0.56, 0.22, 1.0], roughness = 0.95 }
+
+# Four stones on the line the loop is flown over, so the ground reads
+[entities.stone_a]
+transform = { position = [-6.0, 1.5, -6.0] }
+bounds = { min = [-0.8, -1.5, -0.8], max = [0.8, 1.5, 0.8] }
+material = { color = [0.62, 0.58, 0.52, 1.0], roughness = 0.9 }
+
+[entities.stone_b]
+transform = { position = [6.0, 1.5, -6.0] }
+bounds = { min = [-0.8, -1.5, -0.8], max = [0.8, 1.5, 0.8] }
+material = { color = [0.62, 0.58, 0.52, 1.0], roughness = 0.9 }
+
+[entities.stone_c]
+transform = { position = [-6.0, 1.5, -32.0] }
+bounds = { min = [-0.8, -1.5, -0.8], max = [0.8, 1.5, 0.8] }
+material = { color = [0.62, 0.58, 0.52, 1.0], roughness = 0.9 }
+
+[entities.stone_d]
+transform = { position = [6.0, 1.5, -32.0] }
+bounds = { min = [-0.8, -1.5, -0.8], max = [0.8, 1.5, 0.8] }
+material = { color = [0.62, 0.58, 0.52, 1.0], roughness = 0.9 }
+
+# The craft: 10 m up, facing north (-Z). It draws nothing itself; its
+# parts are children, so they turn with it
+[entities.craft]
+transform = { position = [0.0, 10.0, 0.0] }
+script = { source = "loop_chase.rhai" }
+
+[entities.craft_hull]
+parent = "craft"
+transform = { position = [0.0, 0.0, -0.1] }
+bounds = { min = [-0.38, -0.26, -1.5], max = [0.38, 0.26, 1.5] }
+material = { color = [0.95, 0.42, 0.32, 1.0], roughness = 0.35, metallic = 0.2 }
+
+[entities.craft_wings]
+parent = "craft"
+transform = { position = [0.0, -0.04, 0.45] }
+bounds = { min = [-2.3, -0.06, -0.55], max = [2.3, 0.06, 0.55] }
+material = { color = [0.96, 0.92, 0.84, 1.0], roughness = 0.45 }
+
+[entities.craft_fin]
+parent = "craft"
+transform = { position = [0.0, 0.42, 1.05] }
+bounds = { min = [-0.05, -0.3, -0.38], max = [0.05, 0.3, 0.38] }
+material = { color = [0.95, 0.42, 0.32, 1.0], roughness = 0.35 }

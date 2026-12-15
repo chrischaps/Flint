@@ -125,6 +125,20 @@ name = "under-water"
 scene = "tests/fixtures/scenes/underwater.scene.toml"
 args = ["--no-grid", "--time", "0.75"]
 
+# --- a camera that rides a loop (#2343) ---------------------------------------
+#
+# Not a style: a script's camera. tests/fixtures/scenes/camera_up_loop.scene.toml's
+# craft flies a loop on vec_* and quat_* (scripts/loop_chase.rhai) with the
+# camera behind it naming the craft's up (set_camera_up). At 2 s it is upside
+# down at the top of the loop: the meadow fills the top of the frame and the
+# craft sits the right way up below the middle. A camera that lost the up
+# turns the whole frame over, far past the tolerance.
+# render_scripts_cli's loop test says the same in words, with and without it.
+[[case]]
+name = "camera-up-loop-top"
+scene = "tests/fixtures/scenes/camera_up_loop.scene.toml"
+args = ["--no-grid", "--script-time", "2"]
+
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
 # --- packages' cases ----------------------------------------------------------

@@ -257,6 +257,41 @@ positional form. One that needs a layer or a rounding now pays the map
 form with a layer under the base name (`draw_rect(x, y, w, h, r, g, b, a,
 layer)`) is the cheap addition, left undone until something needs it.
 
+## Vectors and rotations (#2343)
+
+The math module's `vec_*` and `quat_*` take and return maps (`#{x, y, z}`,
+`#{x, y, z, w}`), so every call makes a map and reads its arguments' keys.
+`cargo run --release -p flint-script --example api_overhead -- --vectors`,
+2026-12-15, Legion (RTX 5070 laptop), the maps held in variables and
+`screen_width()` before the loop. ns per call over an empty loop's, best of
+7 rounds of 400 frames x 1000 calls, two runs:
+
+| | ns a call |
+|---|---:|
+| `sin(0.5)`, for scale | 145 / 143 |
+| `vec3(1.0, 2.0, 3.0)` | 465 / 492 |
+| `vec_add(a, b)` | 757 / 717 |
+| `vec_add_scaled(a, b, 0.5)` | 779 / 743 |
+| `vec_cross(a, b)` | 802 / 744 |
+| `quat_forward(q)` | 640 / 596 |
+| `quat_rotate(q, a)` | 814 / 735 |
+| `quat_look(a, b)` | 881 / 855 |
+| `quat_mul(q, r)` | **888 / 881** |
+| the same product written in Rhai over the same maps | 3786 / 3671 |
+
+A vector call costs about five `sin`s: the map out (about 0.3 us, `vec3`'s
+whole cost over `sin`) and the keys read from each map in. Against what a
+script did before, the quaternion product written in Rhai, `quat_mul` is 4.2
+times faster, and a script's flight code is shorter by the few hundred lines
+it no longer carries. The loop fixture's craft (`scripts/loop_chase.rhai`:
+ten vector and rotation calls) spends about 7 us a frame on them; a
+thousand calls a frame would be about 0.75 ms. The game these were built
+for (11 ships, 78 bolts and 6 missiles, all on them) drew a rendered
+`flint playtest` of a whole sortie at 2 ms a frame for scripts, physics and
+drawing together. A native Rhai type behind the same names (no map, fields
+read without a key lookup) is the next step if a script ever needs many
+thousands a frame; nothing has yet.
+
 ## The web build
 
 The registry is native-only and the builder drops docs and return notes on
