@@ -1145,6 +1145,15 @@ impl PrepareCx<'_> {
     pub fn ask_grab(&mut self) {
         *self.grab = true;
     }
+
+    /// The water the scene is under (`[environment] water_absorption`,
+    /// `water_surface`, `caustics*`, #2313): what the core's lights take it
+    /// for this frame, the default (no water) in a dry scene. The ocean
+    /// draws the surface seen from below by it (#2319); the shaders read
+    /// the same from the light group's water rows.
+    pub fn water(&self) -> crate::Water {
+        self.core.water
+    }
 }
 
 /// A bind group over `bones` in `layout`, the core's bone layout.

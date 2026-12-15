@@ -61,10 +61,15 @@ pub fn for_scene(ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
 fn left_out(ctx: &SceneCtx) -> Option<String> {
     use crate::components as c;
     let in_use = ctx.packages?;
-    let uses: Vec<&str> = [c::OCEAN, c::OCEAN_CONTACT, c::WATER_BODY]
-        .into_iter()
-        .filter(|name| !ctx.world.entities_with_component(name).is_empty())
-        .collect();
+    let uses: Vec<&str> = [
+        c::OCEAN,
+        c::OCEAN_CONTACT,
+        c::WATER_BODY,
+        c::WATER_UNDERSIDE,
+    ]
+    .into_iter()
+    .filter(|name| !ctx.world.entities_with_component(name).is_empty())
+    .collect();
     flint_package::left_out_line(in_use, crate::PACKAGE_NAME, &uses, "draw no water")
 }
 

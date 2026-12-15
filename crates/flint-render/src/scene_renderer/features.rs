@@ -561,6 +561,8 @@ pub(crate) struct CoreCx<'a> {
     pub(super) layouts: &'a crate::pipeline::SceneLayouts,
     pub textures: &'a crate::TextureCache,
     pub motion_hold: &'a mut crate::motion_hold::MotionHold,
+    /// The scene's water ([`PrepareCx::water`], #2319).
+    pub(crate) water: super::Water,
 }
 
 impl CoreCx<'_> {
@@ -942,6 +944,7 @@ impl super::SceneRenderer {
             self.capture_feature_inputs(inputs, world, &mut Default::default())
         });
         let time = self.look_clock;
+        let water = self.lights.water();
         let super::SceneRenderer {
             features,
             draws,
@@ -1000,6 +1003,7 @@ impl super::SceneRenderer {
                     layouts,
                     textures,
                     motion_hold,
+                    water,
                 },
             };
             feature.prepare(&mut cx, world, inputs);
