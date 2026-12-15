@@ -135,6 +135,7 @@ impl SkyRenderer {
                 let inv_vp = mat4_inverse(&vp);
 
                 let p = &self.params;
+                let space = p.space.rows();
                 let uniforms = SkyUniformsGpu {
                     inv_view_proj: inv_vp,
                     sun_dir: sun.direction,
@@ -157,6 +158,20 @@ impl SkyRenderer {
                     cloud_drift_x: p.cloud_drift_x,
                     cloud_drift_y: p.cloud_drift_y,
                     time: (time % 100_000.0) as f32,
+                    star_params: space[0],
+                    star_tint: space[1],
+                    nebula_color: space[2],
+                    nebula_color_b: space[3],
+                    nebula_offset: space[4],
+                    galaxy_color: space[5],
+                    galaxy_axis: space[6],
+                    planet_dir: space[7],
+                    planet_axis: space[8],
+                    planet_color: space[9],
+                    planet_band_color: space[10],
+                    planet_atmosphere: space[11],
+                    planet_ring_color: space[12],
+                    planet_ring: space[13],
                 };
                 queue.write_buffer_counted(ub, 0, bytemuck::cast_slice(&[uniforms]));
 
