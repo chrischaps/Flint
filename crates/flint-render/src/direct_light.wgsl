@@ -33,14 +33,17 @@ fn direct_light(
     for (var i = 0u; i < lights.directional_count; i = i + 1u) {
         let light = lights.directional_lights[i];
         let L = normalize(light.direction);
-        // Under the scene's water, what the water above left of it, and
-        // the first's caustics
-        let radiance = light.color * light.intensity * water_sun(world_pos, L, i == 0u);
+        // The first directional light is shadowed by the cascades
+        var sf = 1.0;
+        if (i == 0u) {
+            sf = shadow_factor(world_pos, view_depth, geo_normal);
+        }
+        // Under the scene's water, what the water above left of it and
+        // its caustics, which fade through the penumbra with the light
+        let radiance = light.color * light.intensity * water_sun(world_pos, L, sf);
         var contribution = evaluate_light(N, V, L, radiance, albedo, f0, metallic, roughness, n_dot_v, wrap, oren);
 
-        // Apply shadow from cascaded shadow maps to the first directional light
         if (i == 0u) {
-            let sf = shadow_factor(world_pos, view_depth, geo_normal);
             contribution = contribution * sf;
         }
 
