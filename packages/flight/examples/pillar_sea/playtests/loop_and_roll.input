@@ -1,0 +1,15 @@
+# A loop and a roll over the Pillar Sea (#2346), on the keys, so the stick
+# is exactly 1: the craft gathers its cruise speed for two seconds, pulls
+# up (W) for four, which at 90 degrees a second is a whole loop, flies on,
+# then rolls right (E) for two, which at 180 degrees a second is a whole
+# roll, and flies on through the gates. playtests/referee.rhai holds where
+# it ends to the model's own sum.
+#
+# Each line is at .01 past a frame of 1/60 s, so a press and its release
+# land 240 and 120 frames apart whatever the sum of the frame times rounds
+# to.
+
+2.01   down  KeyW
+6.01   up    KeyW
+8.01   down  KeyE
+10.01  up    KeyE

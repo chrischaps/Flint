@@ -62,6 +62,7 @@
     ["watercolor", "standard"],
     ["ai", "feature"],
     ["cave", "feature"],
+    ["flight", "feature"],
     ["living", "feature"],
     ["music", "feature"],
     ["rig-2d", "feature"],

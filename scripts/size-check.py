@@ -102,9 +102,10 @@ AREAS = [
     ("tests", ("tests/", "crates/flint-cli/tests/golden/"), 50 * MB),  # and packages/<name>/goldens/ (#1745)
     ("showcase_game", ("showcase_game/",), 18 * MB),  # 16.2 (#984: its own YBot)
     # 16.1; 20.5 at #1303 (on a CRLF disk); 23.1 at #1599 as git stores it;
-    # 25.2 at #1842; 28.0 at #2080, raised to 31 by Chris (ADR 0122). All
+    # 25.2 at #1842; 28.0 at #2080, raised to 31 by Chris (ADR 0122); 31.2 at
+    # #2346 (main 31.09 before it), raised to 32 by Chris. All
     # source: crates, schemas, styles, scripts, tools
-    ("engine", ("",), 31 * MB),
+    ("engine", ("",), 32 * MB),
 ]
 
 BINARY = {

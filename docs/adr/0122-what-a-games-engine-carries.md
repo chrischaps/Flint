@@ -376,3 +376,20 @@ counted by `--report`, apart from the engine's, and the tree's 107 MB budget
 holds it with the rest. Where a package's pages and images should live as
 packages mature (the book's repository, the package's own) is a separate
 question, #2258.
+
+### The engine area raised to 32 MB (#2346, 2026-12-14)
+
+The engine area passed its 31 MB on main before the flight package: 31.086 MB
+at 709c9e08 by `size-check.py`'s own count, and main's `rustfmt` job was red on
+it. The flight package (#2346) adds 0.153 MB: its crate and tests (80 KB), the
+example scene (35 KB, 44 pillars and three gates written out), the book page
+(10 KB), its schemas and its `surface.txt`. That puts the branch at 31.18 MB.
+
+| | Measured (709c9e08 + #2346) | Budget before | Budget after |
+|---|---|---|---|
+| the engine proper | 31.18 MB | 31 MB | **32 MB** |
+| the whole tree | 101.8 MB | 107 MB | 107 MB |
+
+Chris decided to raise it (2026-12-14). The step is smaller than the rule's
+tenth, so the next crossing comes sooner and asks again; the tree's 107 MB
+budget is still the tripwire for bulk.

@@ -44,9 +44,9 @@ default = ["packages", "sound", "gamepad", "frame-history"]
 # package-sync:features
 packages = [
     "animation", "ascii", "audio", "cave", "contour", "debug-hud", "display-bloom",
-    "first-person", "flipbook", "grass", "invert", "kuwahara", "living", "music", "ocean",
-    "palette-style", "panels", "particles", "pencil", "physics", "procgen", "reality",
-    "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
+    "first-person", "flight", "flipbook", "grass", "invert", "kuwahara", "living", "music",
+    "ocean", "palette-style", "panels", "particles", "pencil", "physics", "procgen",
+    "reality", "rig", "rig-2d", "sprite", "terrain", "user-styles", "vehicle", "watercolor",
 ]
 packages-gamepad = []
 packages-sound = ["flint-audio?/device", "flint-music?/device"]
@@ -58,6 +58,7 @@ contour = ["dep:flint-contour", "flint-contour?/player"]
 debug-hud = ["dep:flint-debug-ui", "flint-debug-ui?/player", "flint-living?/debug-hud"]
 display-bloom = ["dep:flint-display-bloom", "flint-display-bloom?/player"]
 first-person = ["physics", "dep:flint-first-person", "flint-first-person?/player"]
+flight = ["physics", "dep:flint-flight", "flint-flight?/player"]
 flipbook = ["animation", "sprite", "dep:flint-flipbook", "flint-flipbook?/player"]
 grass = ["dep:flint-grass", "flint-grass?/player"]
 invert = ["dep:flint-invert", "flint-invert?/player"]
@@ -158,6 +159,7 @@ flint-contour = { workspace = true, optional = true }
 flint-debug-ui = { workspace = true, optional = true }
 flint-display-bloom = { workspace = true, optional = true }
 flint-first-person = { workspace = true, optional = true }
+flint-flight = { path = "../../packages/flight/crates/flint-flight", optional = true }
 flint-flipbook = { workspace = true, optional = true }
 flint-grass = { workspace = true, optional = true }
 flint-invert = { workspace = true, optional = true }
