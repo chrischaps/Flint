@@ -1,4 +1,4 @@
-//! Embeds the engine's schema TOML for the web entry (`src/bin/flint_web.rs`).
+//! Embeds the engine's schema TOML for the web entry (`src/web_host.rs`, which every web launcher runs).
 //!
 //! A browser can't list a directory over HTTP, so the web player carries
 //! `schemas/components`, `schemas/archetypes` and `schemas/scene` (the

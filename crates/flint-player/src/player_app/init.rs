@@ -274,7 +274,7 @@ impl PlayerApp {
     /// Take the scene file's player settings: audio preload, input config,
     /// skybox, ambient and shading levers, camera, post-processing, living
     /// props and wooze. Every entry (`main.rs`, `flint play`, the web's
-    /// `flint_web.rs`, Android) calls it after `new`, and a transition calls
+    /// `web_host.rs`, Android) calls it after `new`, and a transition calls
     /// it for the scene it enters (#723). Each setting is replaced from the
     /// file, so a block the scene doesn't author means the defaults, never
     /// what the last scene had.

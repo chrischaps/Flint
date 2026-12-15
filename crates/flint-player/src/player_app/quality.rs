@@ -137,7 +137,7 @@ mod tests {
     use flint_ecs::FlintWorld;
 
     /// The web page's `?quality=` and `--quality` both land in
-    /// `quality_overrides` (flint_web.rs, player_args.rs): the distance
+    /// `quality_overrides` (web_host.rs, player_args.rs): the distance
     /// levers ride it like any other key (#1149), over their aliases
     #[test]
     fn the_quality_string_reaches_the_distance_levers() {

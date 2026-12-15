@@ -523,6 +523,155 @@ fn a_game_inside_the_engine_folder_is_refused() {
     assert!(text.contains("inside the engine's folder"), "{text}");
 }
 
+/// A stand-in web player in `dir`: a page, a wasm, and a `player.json`
+/// whose `built_in` is `built_in` (none: no `player.json`, a stock page).
+fn stand_in_player(dir: &Path, built_in: Option<serde_json::Value>) -> PathBuf {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("index.html"), "<!doctype html>").unwrap();
+    std::fs::write(dir.join("player_bg.wasm"), [0u8, 97, 115, 109]).unwrap();
+    if let Some(built_in) = built_in {
+        let facts = serde_json::json!({
+            "format": "flint-web-player",
+            "packages": ["engine", "physics", "toy"],
+            "every_package": true,
+            "lacks": [],
+            "features": [],
+            "built_in": built_in,
+        });
+        std::fs::write(dir.join("player.json"), facts.to_string()).unwrap();
+    }
+    dir.to_path_buf()
+}
+
+/// #2197's plan: `flint build --web` of a game taking `toy` from a git
+/// repository fetches and writes it out as the desktop build does, then
+/// plans the game's web launcher (`launch/<id>.web/`) with toy's player
+/// part alone, trunk run there with flint-player's features in its
+/// manifest, and names toy by version and source (`built_in`). The dry run
+/// writes nothing into the engine. `flint export web` then holds a player
+/// to the game's toy: a stock page and one with another toy are refused,
+/// naming both, and one built with it is taken, the folder's `games.json`
+/// recording what the game took.
+#[test]
+fn the_web_build_takes_a_sourced_package_into_a_launcher_of_the_games() {
+    let status = engine_status();
+    let dir = scratch("web_launcher");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = game(
+        &dir,
+        &format!("toy = {{ version = \"*\", git = \"{url}\" }}"),
+    );
+
+    let (o, doc) = plan(&game, &cache, &["--web"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(doc["web"], true);
+    assert_eq!(
+        doc["built_in"],
+        serde_json::json!([{ "name": "toy", "version": "0.2.0", "source": url }]),
+        "{doc:#}"
+    );
+    assert!(lines(&doc).contains("toy 0.2.0 from"), "{doc:#}");
+    let launcher = &doc["launcher"];
+    assert_eq!(launcher["crate"], "flint-web-launch-game", "{doc:#}");
+    assert!(
+        launcher["dir"]
+            .as_str()
+            .unwrap()
+            .ends_with("launch/game.web"),
+        "{doc:#}"
+    );
+    let crates = launcher["crates"].as_array().unwrap();
+    assert_eq!(crates.len(), 1, "{doc:#}");
+    assert_eq!(crates[0]["name"], "flint-toy");
+    assert_eq!(crates[0]["package"], "toy");
+    assert_eq!(crates[0]["features"], serde_json::json!(["player"]));
+    assert!(
+        crates[0]["path"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+            .ends_with(".flint/packages/toy-0.2.0/crates/flint-toy"),
+        "{doc:#}"
+    );
+    let argv: Vec<&str> = doc["argv"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert!(!argv.contains(&"--no-default-features"), "{argv:?}");
+    assert!(
+        doc["dir"].as_str().unwrap().ends_with("launch/game.web"),
+        "trunk runs in the launcher: {doc:#}"
+    );
+    assert!(doc["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p == "toy"));
+    assert!(game
+        .join(".flint/packages/toy-0.2.0/package.toml")
+        .is_file());
+    assert!(
+        game.join("flint.lock").is_file(),
+        "the lock, as the desktop build writes it"
+    );
+    assert_eq!(engine_status(), status, "the engine's tree is as it was");
+
+    // A stock page holds no toy; another toy is another toy
+    let out = dir.join("site");
+    let export = |player: &Path| {
+        flint(
+            &game,
+            &cache,
+            &[
+                "--json",
+                "export",
+                "web",
+                ".",
+                "--player",
+                player.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ],
+        )
+    };
+    let o = export(&stand_in_player(&dir.join("stock"), None));
+    assert!(!o.status.success(), "{}", said(&o));
+    let why = said(&o);
+    assert!(
+        why.contains(&format!("takes toy 0.2.0 from {url}, and it holds none")),
+        "{why}"
+    );
+    assert!(!out.join("games.json").exists());
+    let older = serde_json::json!([{ "name": "toy", "version": "0.1.0", "source": url }]);
+    let o = export(&stand_in_player(&dir.join("older"), Some(older)));
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(
+        said(&o).contains(&format!("and it holds toy 0.1.0 from {url}")),
+        "{}",
+        said(&o)
+    );
+
+    // The player built with it is taken, and the folder says what it took
+    let built = doc["built_in"].clone();
+    let o = export(&stand_in_player(&dir.join("built"), Some(built.clone())));
+    assert!(o.status.success(), "{}", said(&o));
+    let answer: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(answer["player_built_in"], built, "{answer:#}");
+    let facts: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("player.json")).unwrap()).unwrap();
+    assert_eq!(facts["built_in"], built);
+    let listing: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("games.json")).unwrap()).unwrap();
+    assert_eq!(listing["games"][0]["built_in"], built, "{listing:#}");
+    assert_eq!(engine_status(), status, "the engine's tree is as it was");
+}
+
 /// The real build (#2171's last box): the toy game with `toy` from a git
 /// repository builds into a flint and a player that have the toy (its
 /// command answers, its playtest passes), a second build compiles nothing
@@ -617,6 +766,83 @@ fn a_fetched_package_builds_and_plays() {
     assert_eq!(toy["version"], "0.2.0", "{toy}");
     assert_eq!(toy["source"].as_str(), Some(url.as_str()), "{toy}");
     let _ = std::fs::remove_dir_all(&target);
+}
+
+/// #2197's done-when, for real: the toy game with `toy` from a git
+/// repository builds `--web` (trunk, in the game's web launcher), the
+/// launcher parked out of the workspace after and the engine's `Cargo.lock`
+/// as it was, and `flint export web` of it writes a `player.json` naming
+/// toy's version and source, and a `games.json` entry saying the game took
+/// it. A release wasm build: minutes, and a few GB in the engine's target.
+/// That the page plays the spring is seen in a browser (the PR says how).
+#[test]
+#[ignore]
+fn a_fetched_package_builds_for_the_web() {
+    let status = engine_status();
+    let dir = scratch("real_web");
+    let remote = dir.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    let url = toy_remote(&remote);
+    let cache = dir.join("cache");
+    let game = dir.join("toy-game");
+    copy_dir(&repo().join("tests/fixtures/packages/toy-game"), &game);
+    let schemas = repo().join("schemas").to_string_lossy().replace('\\', "/");
+    let manifest = std::fs::read_to_string(game.join("flint.toml"))
+        .unwrap()
+        .replace("../../../../schemas", &schemas);
+    std::fs::write(
+        game.join("flint.toml"),
+        format!("{manifest}\n[packages]\ntoy = {{ version = \"*\", git = \"{url}\" }}\n"),
+    )
+    .unwrap();
+    let lock = std::fs::read(repo().join("Cargo.lock")).unwrap();
+
+    let o = flint(&game, &cache, &["--json", "build", "--web"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["built"], true, "{doc:#}");
+    let dist = repo().join(doc["dist"].as_str().unwrap());
+    let dist = if dist.is_dir() {
+        dist
+    } else {
+        Path::new(doc["dist"].as_str().unwrap()).to_path_buf()
+    };
+    let facts: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dist.join("player.json")).unwrap()).unwrap();
+    let toy = serde_json::json!([{ "name": "toy", "version": "0.2.0", "source": url }]);
+    assert_eq!(facts["built_in"], toy, "{facts:#}");
+    let page = std::fs::read_to_string(dist.join("index.html")).unwrap();
+    assert!(page.contains("flint-web-toy-game"), "the launcher's wasm");
+    assert!(dist.join("flint_audio_worklet.wasm").is_file());
+    assert_eq!(
+        std::fs::read(repo().join("Cargo.lock")).unwrap(),
+        lock,
+        "the lock as it was"
+    );
+    assert!(!repo().join("launch/toy-game.web").exists(), "parked");
+    assert_eq!(engine_status(), status, "the engine's tree is as it was");
+
+    let site = dir.join("site");
+    let o = flint(
+        &game,
+        &cache,
+        &[
+            "--json",
+            "export",
+            "web",
+            ".",
+            "--out",
+            site.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", said(&o));
+    let facts: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(site.join("player.json")).unwrap()).unwrap();
+    assert_eq!(facts["built_in"], toy, "{facts:#}");
+    let listing: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(site.join("games.json")).unwrap()).unwrap();
+    assert_eq!(listing["games"][0]["built_in"], toy, "{listing:#}");
+    assert!(site.join("games/toy-game").is_dir());
 }
 
 /// The engine checkout's `git status`, to hold it unchanged by a case.
@@ -1158,6 +1384,23 @@ fn a_game_package_on_a_replaced_crate_is_pointed_at_the_copy() {
             .unwrap()
             .ends_with(".flint/packages/toy-0.1.0/crates/flint-toy"),
         "{toy_line}"
+    );
+    // So does the web launcher's (#2197), so the page links one physics too
+    let (o, web) = plan(&game, &cache, &["--web"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let web_toy = web["launcher"]["crates"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{web:#}"))
+        .iter()
+        .find(|c| c["name"] == "flint-toy")
+        .unwrap_or_else(|| panic!("{web:#}"));
+    assert!(
+        web_toy["path"]
+            .as_str()
+            .unwrap()
+            .replace('\\', "/")
+            .ends_with(".flint/packages/toy-0.1.0/crates/flint-toy"),
+        "{web_toy}"
     );
     // The record says what it is; nothing else reads the copy
     let record = std::fs::read_to_string(game.join(".flint/packages/sources.toml")).unwrap();
