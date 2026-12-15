@@ -1,4 +1,0 @@
-### A `flight` package: a six-axis craft and its chase camera (#2346)
-**Package.** flight
-**What changed.** A new feature package, `flight`, which requires `physics`. A dynamic body with a `flight_controller` flies with six degrees of freedom: the package sets its velocity and spin each fixed step from `flight_input` (stick, throttle, strafe, boost), which the player's actions `pitch`, `yaw`, `roll`, `thrust`, `strafe`, `boost` and the pointer fill, or a script fills when `pilot = "script"`. `flight_state` reports speed, axes, rates and contacts. A `flight_camera` follows the craft from behind along its own axes, without flipping at the top of a loop, and is drawn between steps. Scripts get `flight_steer_toward(entity, x, y, z)` and `flight_velocity(entity)`. Example: `packages/flight/examples/pillar_sea/`.
-**What to do.** Nothing, unless you want a craft: add `flight = "*"` to `[packages]` in `flint.toml` and run `flint build`.
