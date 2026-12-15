@@ -1,0 +1,4 @@
+### `flint package used` names rhythm for a charted session, and `--write` writes its source line (#2223)
+**Package.** engine
+**What changed.** A scene whose `music_session` sets `chart` (or another field music's schema marks `package = "rhythm"`) is now a use of rhythm, which the engine no longer carries: `flint package used` lists it with the field as its use and where it lives, its `[packages]` line is `rhythm = { version = "^0.1", git = "https://github.com/chrischaps/flint-rhythm" }` instead of `"*"`, and the JSON entry carries `outside: { git, version }` (its `tier` is null). `--write` writes that line, and replaces a `rhythm = "*"` line already there, keeping its comment (JSON `replaced`). Before, the scan named music alone, and a game that took its `--write` still failed `flint check`.
+**What to do.** In a game with a charted session, run `flint package used --write`, then `flint build`.
