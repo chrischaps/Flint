@@ -94,6 +94,8 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     // A capture builds what it draws before it draws it: no frame to keep
     // from stopping
     quiet("prepare_look"),
+    // A capture loads no models after the scene's: nothing to read ahead
+    quiet("preload_prefab"),
     noted(
         "set_time_scale",
         "the capture's clock is its own fixed step",
@@ -234,6 +236,15 @@ impl HeadlessGame {
     /// every package this build has is in.
     pub fn set_packages(&mut self, packages: Option<flint_core::package::InUse>) {
         self.core.packages = packages;
+    }
+
+    /// The registry the scene was made with: a prefab a script spawns
+    /// (`spawn_prefab`, #2347) takes its archetype and schema defaults from
+    /// it, as the scene's own entities did. Set it before
+    /// [`start_scripts`](Self::start_scripts); without it a spawned
+    /// prefab's entities hold only what their files write.
+    pub fn set_schemas(&mut self, schemas: std::sync::Arc<flint_schema::SchemaRegistry>) {
+        self.core.script.set_schemas(schemas);
     }
 
     /// What the last step's HUD draws: `on_draw_ui`'s draw calls, then the

@@ -180,6 +180,10 @@ pub trait ScriptHost {
     fn replace_state(&mut self, name: String) {
         self.unsupported("replace_state");
     }
+    /// `preload_prefab`: load the models `prefab`'s entities draw (#2347).
+    fn preload_prefab(&mut self, name: String, prefab: std::sync::Arc<flint_scene::PrefabFile>) {
+        self.unsupported("preload_prefab");
+    }
     fn load_chunk(&mut self, path: String, offset_x: f64, offset_y: f64, chunk_id: String) {
         self.unsupported("load_chunk");
     }
@@ -259,6 +263,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
             chunk_id,
         } => host.load_chunk(path, offset_x, offset_y, chunk_id),
         C::UnloadChunk { chunk_id } => host.unload_chunk(chunk_id),
+        C::PreloadPrefab { name, prefab } => host.preload_prefab(name, prefab),
     }
 }
 
@@ -305,6 +310,7 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::PopState => "pop_state",
         C::ReplaceState { .. } => "replace_state",
         C::LoadChunk { .. } => "load_chunk",
+        C::PreloadPrefab { .. } => "preload_prefab",
         C::UnloadChunk { .. } => "unload_chunk",
     })
 }

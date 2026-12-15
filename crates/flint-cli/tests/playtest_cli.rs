@@ -2245,3 +2245,101 @@ fn a_blasts_overlaps_come_in_name_order_on_every_run() {
         assert_eq!(blast_run(run), first, "{run}");
     }
 }
+
+/// #2347: a script spawns a prefab at run time. `first` is dropped on the
+/// floor at the first frame, its body falling from its first step and
+/// resting on the ground, its own script's `on_init` and `on_update`
+/// counted on it; then a crate every 0.1 s from 0.5 s, each despawned ten
+/// spawns later (`crate#k` takes `crate#(k-10)` away), so ten live at once
+/// whatever the count spawned, each one's `on_init` counted in the store.
+/// Two runs say the same bytes.
+#[test]
+fn a_spawned_prefab_falls_runs_its_script_and_goes_with_its_despawn() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("playtest_cli")
+        .join("spawn-prefab");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::create_dir_all(dir.join("prefabs")).unwrap();
+    std::fs::write(
+        dir.join("game.scene.toml"),
+        "[scene]\nname = \"Spawns\"\n\n\
+         [entities.ground]\n[entities.ground.transform]\nposition = [0.0, 0.0, 0.0]\n\
+         [entities.ground.rigidbody]\nbody_type = \"static\"\n\
+         [entities.ground.collider]\nshape = \"box\"\nsize = [20.0, 1.0, 20.0]\n\n\
+         [entities.director]\n[entities.director.spawner]\nspawned = 0\nnext = 0.5\n\
+         [entities.director.script]\nsource = \"spawner.rhai\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("prefabs/crate.prefab.toml"),
+        "[prefab]\nname = \"crate\"\n\n\
+         [entities.body]\n[entities.body.transform]\nposition = [0.0, 0.0, 0.0]\n\
+         [entities.body.rigidbody]\nbody_type = \"dynamic\"\n\
+         [entities.body.collider]\nshape = \"box\"\nsize = [1.0, 1.0, 1.0]\n\
+         [entities.body.script]\nsource = \"crate.rhai\"\n\
+         [entities.body.probe]\ninits = 0\nupdates = 0\n\n\
+         [entities.lid]\nparent = \"body\"\n\
+         [entities.lid.transform]\nposition = [0.0, 0.6, 0.0]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/crate.rhai"),
+        "fn on_init() {\n\
+         \x20   set_field(self_entity(), \"probe\", \"inits\", 1);\n\
+         \x20   persist_set(\"inits\", (persist_get(\"inits\") ?? 0) + 1);\n\
+         }\n\
+         fn on_update() {\n\
+         \x20   let me = self_entity();\n\
+         \x20   set_field(me, \"probe\", \"updates\", get_field(me, \"probe\", \"updates\") + 1);\n\
+         }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/spawner.rhai"),
+        "fn on_init() { preload_prefab(\"crate\"); }\n\
+         fn on_update() {\n\
+         \x20   let me = self_entity();\n\
+         \x20   if get_entity(\"first\") == -1 && total_time() < 0.5 {\n\
+         \x20       spawn_prefab(\"crate\", #{ position: [0.0, 5.0, 0.0], name: \"first\" });\n\
+         \x20   }\n\
+         \x20   let next = get_field(me, \"spawner\", \"next\");\n\
+         \x20   if total_time() >= next {\n\
+         \x20       let k = get_field(me, \"spawner\", \"spawned\") + 1;\n\
+         \x20       let id = spawn_prefab(\"crate\", (k % 9) - 4.0, 5.0, 3.0);\n\
+         \x20       test_assert(entity_name(id) == \"crate#\" + k, \"named in order\");\n\
+         \x20       if k > 10 { despawn_entity(get_entity(\"crate#\" + (k - 10))); }\n\
+         \x20       set_field(me, \"spawner\", \"spawned\", k);\n\
+         \x20       set_field(me, \"spawner\", \"next\", next + 0.1);\n\
+         \x20   }\n\
+         }\n",
+    )
+    .unwrap();
+    // The crate's half height is 0.5 on the ground's top at 0.5: it rests
+    // at 1. By 3.4 s, `first` and 29 spawns or so have run `on_init`.
+    std::fs::write(
+        dir.join("game.input.txt"),
+        "0.1 expect first transform.position.y < 4.99\n\
+         0.1 expect first_lid transform.position.y > 0.59\n\
+         2.5 expect first transform.position.y > 0.95\n\
+         2.5 expect first transform.position.y < 1.05\n\
+         2.5 expect first probe.inits == 1\n\
+         2.5 expect first probe.updates > 100\n\
+         3.4 expect 11 entities where probe.updates >= 0\n\
+         3.4 expect no entities where transform.position.y < 0\n\
+         3.4 expect persist inits >= 25\n",
+    )
+    .unwrap();
+    let (out, d) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert!(out.status.success(), "{d:#}");
+    let checks = d["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 9, "{d:#}");
+    assert!(checks.iter().all(|c| c["passed"] == true), "{d:#}");
+    assert_eq!(
+        d["script_errors"].as_array().map_or(0, Vec::len),
+        0,
+        "{d:#}"
+    );
+    let (again, _) = playtest(&dir, &["--exit-after", "3.5"]);
+    assert_eq!(out.stdout, again.stdout, "two runs say the same bytes");
+}

@@ -232,7 +232,9 @@ impl ScriptEngine {
     pub(crate) fn lend(&mut self, world: &mut FlintWorld) -> WorldScope {
         let scope = WorldScope::new(&self.ctx, world);
         for entity in self.in_order(|s| s.top_level_pending) {
-            self.enter(entity);
+            if !self.enter(entity) {
+                continue;
+            }
             let script = self.scripts.get_mut(&entity).unwrap();
             script.top_level_pending = false;
             if let Err(e) = self
@@ -454,6 +456,12 @@ impl ScriptEngine {
         };
         let speaker = script.speaker(entity);
         let mut c = crate::lock_or_recover(&self.ctx);
+        // An entity despawned earlier in this batch (a script despawned a
+        // spawned prefab, #2347) is called no more; its script is
+        // forgotten at the next update
+        if c.try_world().is_some_and(|world| !world.contains(entity)) {
+            return false;
+        }
         c.current_entity = entity;
         c.speaker = speaker;
         true
@@ -522,6 +530,7 @@ impl ScriptEngine {
         c.clip_stack.clear();
         c.ui_system.clear();
         c.camera_rig.clear();
+        c.prefabs.clear();
     }
 }
 

@@ -187,6 +187,10 @@ impl ScriptHost for PlayerApp {
     fn unload_chunk(&mut self, chunk_id: String) {
         PlayerApp::unload_chunk(self, &chunk_id);
     }
+
+    fn preload_prefab(&mut self, name: String, prefab: std::sync::Arc<flint_scene::PrefabFile>) {
+        PlayerApp::preload_prefab(self, &name, &prefab);
+    }
 }
 
 /// Put the camera where a script's `set_camera_*` calls asked (#697), as the

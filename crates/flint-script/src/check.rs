@@ -507,6 +507,8 @@ pub const LOADS_A_FILE: &[(&str, &str)] = &[
     ("load_data", "path"),
     ("load_scene", "path"),
     ("load_chunk", "path"),
+    ("spawn_prefab", "prefab"),
+    ("preload_prefab", "prefab"),
 ];
 
 /// What a string literal a script passes names, by the parameter it fills.

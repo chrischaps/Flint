@@ -151,6 +151,8 @@ pub(super) fn run_stages(
     }
 
     let mut stages = Vec::with_capacity(count);
+    // One registry for every cell's spawned prefabs (#2347)
+    let schemas = std::sync::Arc::new(registry.clone());
     for (index, (((world, scene_file), config), &(column, row))) in
         scenes.into_iter().zip(configs).zip(&cells).enumerate()
     {
@@ -169,6 +171,7 @@ pub(super) fn run_stages(
                 timeline: timeline.clone(),
                 resolve_procgen: false,
                 packages: registry.packages().cloned(),
+                schemas: schemas.clone(),
             },
         )?);
     }

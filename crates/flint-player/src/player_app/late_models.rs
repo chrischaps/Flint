@@ -116,27 +116,36 @@ impl PlayerApp {
         let gpu = context.as_ref().map(|c| (&c.device, &c.queue));
         let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
         if let (Some(renderer), Some((device, queue))) = (renderer.as_mut(), gpu) {
-            self.load_models_of(&ids, renderer, device, queue);
+            let mut world = std::mem::take(&mut self.core.world);
+            let loaded = self.load_models_of(&mut world, &ids, renderer, device, queue);
+            self.core.world = world;
+            // What the models brought (a skinned one's skeleton, clips) to
+            // the subsystems: the animation package's (#1620), before the
+            // frame's animation sees them
+            self.core
+                .subsystems
+                .late_models(&mut self.core.world, &loaded);
         }
         self.render_context = context;
         self.scene_renderer = renderer;
         self.late_models.skip_to(&self.core.world);
     }
 
-    /// [`load_late_models`](Self::load_late_models)' load of `ids`, as
-    /// `stage_scene` loads a scene's: the catalog, then procgen, then the
-    /// file (#32), then their skeletons and node clips.
+    /// [`load_late_models`](Self::load_late_models)' load of `ids` in
+    /// `world` (the game's, or a preload's scratch world), as `stage_scene`
+    /// loads a scene's: the catalog, then procgen, then the file (#32).
     fn load_models_of(
         &mut self,
+        world: &mut FlintWorld,
         ids: &[EntityId],
         renderer: &mut SceneRenderer,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) {
+    ) -> ModelLoadResult {
         let mut config = build_model_load_config_of(
             &self.core.project,
             &self.core.scene_path,
-            &self.core.world,
+            world,
             ids,
             self.assets.of(&self.core.project),
         );
@@ -156,7 +165,7 @@ impl PlayerApp {
         for &maker in &makers {
             maker.spawned(
                 &mut flint_package::assets::MakeCtx {
-                    world: &mut self.core.world,
+                    world: &mut *world,
                     scene_path: &self.core.scene_path,
                     tables: &self.scene.tables,
                     config: &config,
@@ -178,9 +187,9 @@ impl PlayerApp {
             self.core.resources.insert(made);
         }
 
-        let wanted = model_loader::model_assets_of(&self.core.world, ids);
+        let wanted = model_loader::model_assets_of(world, ids);
         let loaded = model_loader::load_models_of(
-            &mut self.core.world,
+            world,
             ids,
             renderer,
             device,
@@ -193,12 +202,44 @@ impl PlayerApp {
                 self.late_models.missing.insert(asset);
             }
         }
+        loaded
+    }
 
-        // What the models brought (a skinned one's skeleton, clips) to the
-        // subsystems: the animation package's (#1620), before the frame's
-        // animation sees them
-        self.core
-            .subsystems
-            .late_models(&mut self.core.world, &loaded);
+    /// A script's `preload_prefab` (#2347): the prefab laid out in a world
+    /// of its own and its models loaded as a spawn's would be (the cache, an
+    /// expansion's import, a made mesh), so the first `spawn_prefab` of it
+    /// finds them ready and only copies. The scratch world goes with what
+    /// it spawned; nothing reaches the game's world or its subsystems. A
+    /// host with no renderer has nothing to read ahead.
+    pub(super) fn preload_prefab(&mut self, name: &str, prefab: &flint_scene::PrefabFile) {
+        if self.scene_renderer.is_none() {
+            return;
+        }
+        let registry = self
+            .schemas
+            .held_or_read(&self.schema_dirs.dirs, self.schema_dirs.packages.as_ref());
+        let mut scratch = FlintWorld::new();
+        let placement = flint_scene::Placement::default();
+        let ids = match flint_scene::spawn_prefab(&mut scratch, prefab, name, &placement, &registry)
+        {
+            Ok(spawned) => spawned.entities,
+            Err(e) => {
+                tracing::warn!(target: "script", "preload_prefab(\"{name}\"): {e}");
+                return;
+            }
+        };
+        let ids = self.late_models.wanting_assets(&scratch, &ids);
+        if ids.is_empty() {
+            return;
+        }
+        let context = self.render_context.take();
+        let mut renderer = self.scene_renderer.take();
+        let gpu = context.as_ref().map(|c| (&c.device, &c.queue));
+        let gpu = gpu.or(self.windowless_gpu().map(|g| (&g.device, &g.queue)));
+        if let (Some(renderer), Some((device, queue))) = (renderer.as_mut(), gpu) {
+            self.load_models_of(&mut scratch, &ids, renderer, device, queue);
+        }
+        self.render_context = context;
+        self.scene_renderer = renderer;
     }
 }

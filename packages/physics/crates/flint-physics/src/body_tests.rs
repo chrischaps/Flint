@@ -398,3 +398,30 @@ fn a_package_s_own_damping_stays_until_the_field_is_written() {
     steps(&mut sys, &mut world, 1);
     assert_eq!(body(&sys, id).linear_damping(), 0.2);
 }
+
+// ----------------------------------------------------------------------
+// #2347: an entity a script despawns takes its body out of Rapier at the
+// next step, with no host told
+// ----------------------------------------------------------------------
+
+#[test]
+fn a_despawned_crates_body_leaves_the_world_at_the_next_step() {
+    let mut world = FlintWorld::new();
+    let mut sys = PhysicsSystem::new();
+    spawn(&mut world, "floor", FLOOR);
+    let gone = spawn(&mut world, "crate", &crate_at(0.0, ""));
+    sys.initialize(&mut world).unwrap();
+    steps(&mut sys, &mut world, 30);
+    let bodies = sys.physics_world.rigid_body_set.len();
+
+    world.despawn(gone).unwrap();
+    steps(&mut sys, &mut world, 1);
+    assert_eq!(sys.physics_world.rigid_body_set.len(), bodies - 1);
+    assert!(!sys.sync.body_map.contains_key(&gone));
+
+    // A ball dropped where the crate stood lands on the floor, not on it
+    let id = spawn(&mut world, "ball", &ball(0.0, ""));
+    steps(&mut sys, &mut world, 240);
+    let y = pos(&world, id)[1];
+    assert!((y - 0.25).abs() < 0.02, "on the floor: {y}");
+}
