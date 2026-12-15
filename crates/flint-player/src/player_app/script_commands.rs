@@ -192,7 +192,9 @@ impl ScriptHost for PlayerApp {
 /// Put the camera where a script's `set_camera_*` calls asked (#697), as the
 /// player's frame and a headless capture both do: each field asked for, and
 /// the roll, which rebuilds the up vector from the view basis each frame it
-/// is asked for. With none asked the up vector is world up again (the
+/// is asked for, about world up or the up a script named (`set_camera_up`:
+/// a camera that looks straight up or flies inverted, where world up is no
+/// reference). With neither asked the up vector is world up again (the
 /// requests last a frame: without the reset a roll would stick after a
 /// script stops asking, e.g. hot-reload into a compile error).
 pub fn apply_camera_overrides(camera: &mut flint_render::Camera, cam: &CameraOverrides) {
@@ -211,34 +213,41 @@ pub fn apply_camera_overrides(camera: &mut flint_render::Camera, cam: &CameraOve
     if let Some(height) = cam.ortho_height {
         camera.ortho_height = height;
     }
-    match cam.roll {
-        Some(roll) => {
-            let forward = FlintVec3::new(
-                camera.target.x - camera.position.x,
-                camera.target.y - camera.position.y,
-                camera.target.z - camera.position.z,
-            )
-            .normalized();
-            let right = forward.cross(&FlintVec3::UP);
-            let right_len = (right.dot(&right)).sqrt();
-            if right_len > 1e-4 {
-                let right = FlintVec3::new(
-                    right.x / right_len,
-                    right.y / right_len,
-                    right.z / right_len,
-                );
-                let base_up = right.cross(&forward);
-                let (sin_r, cos_r) = roll.sin_cos();
-                camera.up = FlintVec3::new(
-                    base_up.x * cos_r + right.x * sin_r,
-                    base_up.y * cos_r + right.y * sin_r,
-                    base_up.z * cos_r + right.z * sin_r,
-                );
-            }
-            // Degenerate (looking straight up/down): keep the previous up.
-        }
-        None => camera.up = FlintVec3::UP,
+    // The direction the roll is measured from: the up a script named
+    // (`set_camera_up`), else the world's. With neither asked the up vector
+    // is the world's again.
+    let reference = cam
+        .up
+        .map(|u| FlintVec3::new(u[0], u[1], u[2]).normalized());
+    if cam.roll.is_none() && reference.is_none() {
+        camera.up = FlintVec3::UP;
+        return;
     }
+    let roll = cam.roll.unwrap_or(0.0);
+    let reference = reference.unwrap_or(FlintVec3::UP);
+    let forward = FlintVec3::new(
+        camera.target.x - camera.position.x,
+        camera.target.y - camera.position.y,
+        camera.target.z - camera.position.z,
+    )
+    .normalized();
+    let right = forward.cross(&reference);
+    let right_len = (right.dot(&right)).sqrt();
+    if right_len > 1e-4 {
+        let right = FlintVec3::new(
+            right.x / right_len,
+            right.y / right_len,
+            right.z / right_len,
+        );
+        let base_up = right.cross(&forward);
+        let (sin_r, cos_r) = roll.sin_cos();
+        camera.up = FlintVec3::new(
+            base_up.x * cos_r + right.x * sin_r,
+            base_up.y * cos_r + right.y * sin_r,
+            base_up.z * cos_r + right.z * sin_r,
+        );
+    }
+    // Degenerate (looking along the reference up): keep the previous up.
 }
 
 /// A script's `rumble()` in the player, with the pads its own (#748).
@@ -284,5 +293,91 @@ mod rumble_tests {
             assert_eq!(app.pad_rumble.playing(), 0);
         }
         app.poll_gamepad_events();
+    }
+}
+
+/// A script's `set_camera_up` (a cockpit's or a chase camera's own up).
+#[cfg(test)]
+mod camera_up_tests {
+    use super::apply_camera_overrides;
+    use flint_core::Vec3 as FlintVec3;
+    use flint_script::context::CameraOverrides;
+
+    fn camera_looking(target: [f32; 3]) -> flint_render::Camera {
+        let mut camera = flint_render::Camera::default();
+        camera.position = FlintVec3::new(0.0, 0.0, 0.0);
+        camera.target = FlintVec3::new(target[0], target[1], target[2]);
+        camera
+    }
+
+    fn close(a: FlintVec3, b: [f32; 3]) -> bool {
+        (a.x - b[0]).abs() < 1e-5 && (a.y - b[1]).abs() < 1e-5 && (a.z - b[2]).abs() < 1e-5
+    }
+
+    /// Looking straight up, world up is no reference (a roll there kept
+    /// whatever up the camera last had); the up a script names is.
+    #[test]
+    fn a_named_up_holds_the_frame_looking_straight_up() {
+        let mut camera = camera_looking([0.0, 10.0, 0.0]);
+        let cam = CameraOverrides {
+            up: Some([0.0, 0.0, 2.0]),
+            ..Default::default()
+        };
+        apply_camera_overrides(&mut camera, &cam);
+        assert!(close(camera.up, [0.0, 0.0, 1.0]), "{:?}", camera.up);
+    }
+
+    /// Inverted flight: the top of the frame points at the ground.
+    #[test]
+    fn a_named_up_may_point_down() {
+        let mut camera = camera_looking([0.0, 0.0, -10.0]);
+        let cam = CameraOverrides {
+            up: Some([0.0, -1.0, 0.0]),
+            ..Default::default()
+        };
+        apply_camera_overrides(&mut camera, &cam);
+        assert!(close(camera.up, [0.0, -1.0, 0.0]), "{:?}", camera.up);
+    }
+
+    /// A named up that leans along the view is squared to it, and a roll is
+    /// measured from it.
+    #[test]
+    fn a_roll_is_measured_from_the_named_up() {
+        let mut camera = camera_looking([0.0, 0.0, -10.0]);
+        let leaning = CameraOverrides {
+            up: Some([1.0, 0.0, -1.0]),
+            ..Default::default()
+        };
+        apply_camera_overrides(&mut camera, &leaning);
+        assert!(close(camera.up, [1.0, 0.0, 0.0]), "{:?}", camera.up);
+
+        // Up is +X, so the frame's right is +Y... no: right is forward
+        // cross up, (0, 0, -1) x (1, 0, 0) = (0, -1, 0); a quarter roll
+        // turns the top of the frame onto it
+        let rolled = CameraOverrides {
+            up: Some([1.0, 0.0, 0.0]),
+            roll: Some(std::f32::consts::FRAC_PI_2),
+            ..Default::default()
+        };
+        apply_camera_overrides(&mut camera, &rolled);
+        assert!(close(camera.up, [0.0, -1.0, 0.0]), "{:?}", camera.up);
+    }
+
+    /// With neither asked the camera is level again, and a roll alone is
+    /// about world up, as it was before a script could name an up.
+    #[test]
+    fn no_up_and_no_roll_is_world_up_again() {
+        let mut camera = camera_looking([0.0, 0.0, -10.0]);
+        camera.up = FlintVec3::new(1.0, 0.0, 0.0);
+        apply_camera_overrides(&mut camera, &CameraOverrides::default());
+        assert!(close(camera.up, [0.0, 1.0, 0.0]));
+
+        let rolled = CameraOverrides {
+            roll: Some(std::f32::consts::FRAC_PI_2),
+            ..Default::default()
+        };
+        apply_camera_overrides(&mut camera, &rolled);
+        // Right is forward cross world up, (0, 0, -1) x (0, 1, 0) = (1, 0, 0)
+        assert!(close(camera.up, [1.0, 0.0, 0.0]), "{:?}", camera.up);
     }
 }
