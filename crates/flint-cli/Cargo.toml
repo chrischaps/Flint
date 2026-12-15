@@ -214,6 +214,9 @@ hound = { workspace = true }
 # The engine a script's sound plays on, with no device: the check's test that
 # a sound passes exactly when the engine finds it (#975).
 flint-audio = { workspace = true }
+# The session a scene's suite plays in, with no device: the check's test that
+# a suite's stem passes exactly when the session takes it (#2222)
+flint-music = { workspace = true, features = ["player"] }
 # `tests/gen_validate_cli.rs` reads what `flint gen` wrote with it: here as
 # well, so the test builds without the procgen package (#1543) and
 # `cargo tree -e normal` shows none

@@ -993,24 +993,95 @@ const RHYTHM_LINE: &str =
     "rhythm = { version = \"^0.1\", git = \"https://github.com/chrischaps/flint-rhythm\" }";
 
 /// A `music_session` that sets `chart` writes a field the rhythm package
-/// reads (#1581), and rhythm left the engine (#2175): the scan names the
-/// music it plays on and no package the engine doesn't carry.
+/// reads (#1581), and rhythm left the engine (#2175): its schema marks the
+/// field `package = "rhythm"`, so the scan names rhythm with the field as
+/// its use and where it lives, and its line is the source line, never
+/// `"*"` (#2223). A session with no chart names music alone.
 #[test]
-fn package_used_names_music_for_a_music_session_with_a_chart() {
+fn package_used_names_rhythm_and_its_source_line_for_a_music_session_with_a_chart() {
     let game = music_game("used_chart", CHARTED);
     let doc = json(&flint(&game, &["package", "used", "--json"]));
     // It plays on the audio package's mixer, which comes with it (#1619)
-    assert_eq!(used_names(&doc), ["audio", "music"], "{doc:#}");
+    assert_eq!(used_names(&doc), ["audio", "music", "rhythm"], "{doc:#}");
     assert_eq!(
         doc["lines"],
-        serde_json::json!(["audio = \"*\"", "music = \"*\""])
+        serde_json::json!(["audio = \"*\"", "music = \"*\"", RHYTHM_LINE])
     );
+    let rhythm = &doc["packages"][2];
+    assert_eq!(
+        rhythm["uses"],
+        serde_json::json!([{
+            "file": "scenes/main.scene.toml",
+            "kind": "field",
+            "item": "music_session.chart",
+        }]),
+        "{rhythm:#}"
+    );
+    assert_eq!(
+        rhythm["outside"],
+        serde_json::json!({
+            "git": "https://github.com/chrischaps/flint-rhythm",
+            "version": "^0.1",
+        })
+    );
+    assert!(rhythm["tier"].is_null(), "{rhythm:#}");
+    assert!(doc["packages"][1]["outside"].is_null(), "{doc:#}");
+    let text = stdout(&flint(&game, &["package", "used"]));
+    assert!(text.contains(RHYTHM_LINE), "{text}");
+    assert!(
+        text.contains("not in this engine: it lives at https://github.com/chrischaps/flint-rhythm"),
+        "{text}"
+    );
+
     let plain = music_game(
         "used_no_chart",
         "manifest = \"music/tempo_change.suite.toml\"",
     );
     let doc = json(&flint(&plain, &["package", "used", "--json"]));
     assert_eq!(used_names(&doc), ["audio", "music"], "{doc:#}");
+}
+
+/// #2223's done-when: in a game with a charted session and only `music`
+/// listed, `--write` writes rhythm's source line, after which `flint check`
+/// names no unlisted package; a `rhythm = "*"` line already there (one
+/// `bad-manifest`, #2175) is replaced by it, its comment kept.
+#[test]
+fn package_used_write_writes_rhythms_source_line() {
+    let game = music_game("used_write_chart", CHARTED);
+    set_packages(&game, "music = \"*\"\n");
+    let o = flint(&game, &["package", "used", "--write"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let toml = std::fs::read_to_string(game.join("flint.toml")).unwrap();
+    assert!(toml.contains(&format!("\n{RHYTHM_LINE}\n")), "{toml}");
+    assert!(!toml.contains("rhythm = \"*\""), "{toml}");
+    let doc = json(&flint(&game, &["check", "--json"]));
+    assert!(with_code(&doc, "unlisted-package").is_empty(), "{doc:#}");
+    // What is left is the fetch, which `flint build` does
+    let fetch: Vec<_> = with_code(&doc, "bad-manifest")
+        .into_iter()
+        .filter(|d| d["field"] == "packages.rhythm")
+        .collect();
+    assert_eq!(fetch.len(), 1, "{doc:#}");
+    assert!(
+        fetch[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("flint build"),
+        "{doc:#}"
+    );
+
+    set_packages(&game, "music = \"*\"\nrhythm = \"*\"   # the chart's\n");
+    let o = flint(&game, &["--json", "package", "used", "--write"]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(json(&o)["replaced"], serde_json::json!(["rhythm"]));
+    let toml = std::fs::read_to_string(game.join("flint.toml")).unwrap();
+    assert!(
+        toml.contains(&format!("{RHYTHM_LINE}   # the chart's")),
+        "{toml}"
+    );
+    assert!(!toml.contains("rhythm = \"*\""), "{toml}");
+    let text = stdout(&flint(&game, &["package", "used", "--write"]));
+    assert!(!text.contains("replaced"), "{text}");
 }
 
 /// #2175's done-when: an engine-only flint given a chart scene names the

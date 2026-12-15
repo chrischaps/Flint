@@ -1,0 +1,71 @@
+# A held point's trees (#2268): Hold's range (`hold_forest.terrain.toml`)
+# with a stand of pines round the far point, (1300, 768) on the east tile,
+# 1,100 m from the camera parked on the west tile. Pines past 354 m of the
+# camera are cards with no entity, so before #2268 a body there met no
+# trunk. The script (`scripts/hold_forest.rhai`) holds the far point and,
+# beside it, the middle tile's checkpoint, where nothing grows; once the
+# far point's ground is in it throws a ball at the trunk nearest the
+# point, which stops it.
+#
+#   flint playtest tests/fixtures/scenes/terrain/hold_forest.scene.toml
+
+[scene]
+name = "Hold Forest"
+version = "1.0"
+description = "A held point's trees are entities a kilometre from the camera, and a ball thrown at one stops at its trunk (#2268)"
+
+[camera]
+position = [200.0, 60.0, 768.0]
+target = [400.0, 20.0, 768.0]
+fov = 60.0
+far = 3000.0
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.35, 0.6, -0.7]
+color = [1.0, 0.94, 0.84]
+intensity = 3.0
+
+[entities.forest_0_1]
+archetype = "terrain"
+[entities.forest_0_1.transform]
+position = [0, 0, 0]
+[entities.forest_0_1.terrain]
+spec = "hold_forest.terrain.toml"
+tile = [0, 1]
+load_radius = 100.0
+
+[entities.forest_1_1]
+archetype = "terrain"
+[entities.forest_1_1.transform]
+position = [0, 0, 0]
+[entities.forest_1_1.terrain]
+spec = "hold_forest.terrain.toml"
+tile = [1, 1]
+load_radius = 100.0
+
+[entities.forest_2_1]
+archetype = "terrain"
+[entities.forest_2_1.transform]
+position = [0, 0, 0]
+[entities.forest_2_1.terrain]
+spec = "hold_forest.terrain.toml"
+tile = [2, 1]
+load_radius = 100.0
+
+# A ball with no weight, over the west tile: the script throws it at a
+# trunk of the far stand
+[entities.ball]
+[entities.ball.transform]
+position = [240.0, 60.0, 768.0]
+[entities.ball.rigidbody]
+body_type = "dynamic"
+gravity_scale = 0.0
+[entities.ball.collider]
+shape = "sphere"
+size = [0.4, 0.4, 0.4]
+
+[entities.keeper]
+[entities.keeper.script]
+source = "hold_forest.rhai"

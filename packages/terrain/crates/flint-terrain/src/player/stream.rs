@@ -34,7 +34,8 @@
 //!    ([`HeldPoint`], `terrain_hold`) is wanted and kept as one within the
 //!    camera's radius is, and comes first in the bake queue, nearest its
 //!    point first; [`Streamer::ready_at`] is whether a point's ground is
-//!    in.
+//!    in. Its trees' patches within the hold's radius are spawned as the
+//!    camera's within reach are (#2268), so a body there meets the trunks.
 //!
 //! Steps 2 to 5 share [`FRAME_BUDGET_MS`] a frame. Two things skip the
 //! budget: the tile the camera stands on, which is finished in the frame
@@ -651,8 +652,9 @@ impl Streamer {
     }
 
     /// The trees of every tile in, by patch (#1974): those of patches the
-    /// camera has left behind to `leaving`, those within reach spawned,
-    /// nearest first. A patch already within reach (or with no reach, on
+    /// camera and every hold have left behind to `leaving`, those within
+    /// reach of the camera or a hold's radius (#2268) spawned, nearest
+    /// first. A patch already within reach (or with no reach, on
     /// the tile underfoot) is spawned whole; the rest within `budget_ms`,
     /// each tree charged [`TREE_AFTER_MS`] for what the frame pays for it
     /// after this stage.
@@ -672,6 +674,7 @@ impl Streamer {
                     (eye.x, eye.z),
                     scale,
                     underfoot,
+                    &self.holds,
                     &mut self.leaving,
                     &mut wanted,
                 );
