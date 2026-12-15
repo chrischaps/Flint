@@ -292,6 +292,10 @@ pub(super) fn render_still(
         .map(DebugViewRun::lines)
         .unwrap_or_default();
 
+    // The load is up; its last stage is the first draw (#1092), which
+    // begins with the world read into the draw lists: the player's first
+    // frame reads it there too, and 80,000 entities take a second (#2383)
+    load_report::bring_up_done();
     // The frame's inputs, and the world read into the draw lists (#739);
     // the particles lent to their package's render feature (#1738)
     {
@@ -354,8 +358,6 @@ pub(super) fn render_still(
         });
     }
 
-    // The load is up; its last stage is the first draw (#1092)
-    load_report::bring_up_done();
     // Draw and write the still or sheet; under --watch again on this same
     // renderer for each save of a user style's sources (#432). A redraw
     // sets the first column's config too: the last draw left the last's.
