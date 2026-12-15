@@ -832,11 +832,20 @@ impl Cx<'_> {
                 "load_data" => "data",
                 "load_scene" => "scene",
                 "load_chunk" => "chunk",
+                "spawn_prefab" | "preload_prefab" => "prefab",
                 _ => "file",
             };
             let found = match &l.found {
                 Some(p) => self.found(p),
                 None if kind == "module" => Value::Null,
+                // A prefab by name, as the player's spawn finds it (#2347)
+                None if kind == "prefab" => {
+                    let dir = path.parent().unwrap_or(Path::new("."));
+                    match self.project.resolve(AssetKind::Prefabs, &l.path, dir) {
+                        Ok(found) => self.found(&found),
+                        Err(_) => Value::Null,
+                    }
+                }
                 None => self.found(&self.root.join(&l.path)),
             };
             reaches.push(json!({

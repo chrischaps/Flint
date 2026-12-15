@@ -1,7 +1,7 @@
 //! The `physics` and `physics_2d` modules through a script (flint-script's
 //! tests until #1617): rays with and without physics lent, layer masks, a
-//! collider moved to another layer, and the gate a run without the module
-//! enabled meets.
+//! collider moved to another layer, a capture's project layers (#2342), and
+//! the gate a run without the module enabled meets.
 
 use super::module::{PHYSICS, PHYSICS_2D};
 use super::nav_module::NAV;
@@ -524,6 +524,77 @@ fn a_shape_querys_unknown_layer_is_an_error_in_raycasts_words() {
     );
     assert!(others[1].contains("`radius` is a size"), "{}", others[1]);
     assert!(others[2].contains("`ignore` is an entity"), "{}", others[2]);
+}
+
+/// #2342: a capture's scene, entered through the package's builder as
+/// `flint render --scripts` enters it, for a project that declares `rock`.
+/// A ray whose mask names it meets nothing (no physics is stepped) and is no
+/// error; a name the project doesn't declare still is, in play's words.
+#[test]
+fn in_a_capture_a_ray_may_name_the_projects_layers() {
+    let mut system = system(true);
+    let mut world = FlintWorld::new();
+    let mut resources = lent(PhysicsSystem::new());
+    // The project as a game's manifest declares it
+    let root = std::env::temp_dir().join(format!("flint-2342-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(
+        root.join("flint.toml"),
+        "[project]\n[project.physics]\nlayers = [\"rock\"]\n",
+    )
+    .unwrap();
+    let project = flint_core::project::Project::at(&root).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!(project.physics_layers, ["rock"]);
+    let (tables, styles) = (
+        toml::Table::new(),
+        flint_render::stylize::StyleRegistry::empty(),
+    );
+    let capture = flint_package::Capture {
+        moment: false,
+        scripts: true,
+    };
+    let registry = flint_package::Registry::default();
+    let built = super::subsystem::for_scene(&mut flint_package::SceneCtx {
+        world: &mut world,
+        scene_path: "capture.scene.toml",
+        tables: &tables,
+        project: &project,
+        styles: &styles,
+        post: None,
+        script: &mut system,
+        renderer: None,
+        gpu: None,
+        pads: None,
+        capture: Some(&capture),
+        packages: None,
+        model_config: None,
+        models: None,
+        resources: &mut resources,
+        preload_audio: false,
+        registry: &registry,
+    });
+    assert!(built.is_some(), "every scene has the subsystem");
+    let (mut sm, mut store) = (GameStateMachine::new(), PersistentStore::new());
+    let _scope = system.state_scope(&mut sm, &mut store, &resources);
+    let (got, err) = system.with_world(&mut world, |rhai| {
+        let got: rhai::Array = rhai
+            .eval(
+                r#"[type_of(raycast(0, 0, 0, 1, 0, 0, 50, ["rock"])),
+                    type_of(raycast(0, 0, 0, 1, 0, 0, 50, "rock")),
+                    collision_layers()]"#,
+            )
+            .unwrap();
+        let err = rhai
+            .eval::<rhai::Dynamic>(r#"raycast(0, 0, 0, 1, 0, 0, 50, ["rok"])"#)
+            .unwrap_err()
+            .to_string();
+        (got.iter().map(|v| v.to_string()).collect::<Vec<_>>(), err)
+    });
+    assert_eq!(got, ["()", "()", r#"["default", "rock"]"#]);
+    assert!(err.contains("`rok` is not a collision layer"), "{err}");
+    assert!(err.contains("did you mean `rock`?"), "{err}");
+    assert!(system.drain_commands().is_empty());
 }
 
 /// With no physics lent (a capture), the queries only ask, so they answer

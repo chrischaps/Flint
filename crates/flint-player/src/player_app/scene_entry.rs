@@ -458,6 +458,12 @@ impl PlayerApp {
         self.core
             .script
             .set_current_scene(&self.core.scene_path, &self.core.project);
+        // The registry the scene was made with, which a prefab a script
+        // spawns is made with too (#2347)
+        let schemas = self
+            .schemas
+            .held_or_read(&self.schema_dirs.dirs, self.schema_dirs.packages.as_ref());
+        self.core.script.set_schemas(schemas);
         // The looks the scene can see (read once, above) and the one it
         // draws with, for on_init's list_looks() and get_look() (#497)
         self.publish_looks(looks);

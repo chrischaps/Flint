@@ -374,6 +374,7 @@ impl ReplayHost {
                 // meshes) and a render doesn't: draw as the writer drew
                 resolve_procgen: description.written_by.as_deref() == Some("flint-player"),
                 packages: registry.packages().cloned(),
+                schemas: std::sync::Arc::new(registry.clone()),
             },
         )?;
 

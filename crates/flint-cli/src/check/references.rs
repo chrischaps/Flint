@@ -305,12 +305,30 @@ const PLAYS_A_SOUND: &[(&str, usize)] = &[
 /// the sound's place counts (`"bell"`, not `"bell_" + n`); a call in a
 /// comment counts too, as [`rhai_refs`] counts a comment's literal.
 pub(crate) fn rhai_sounds(source: &str) -> Vec<String> {
+    literal_args(source, "play_sound", PLAYS_A_SOUND)
+}
+
+/// The functions that spawn or preload a prefab a script names (#2347).
+const NAMES_A_PREFAB: &[(&str, usize)] = &[("spawn_prefab", 0), ("preload_prefab", 0)];
+
+/// The prefabs a script spawns or preloads by a string literal:
+/// `spawn_prefab("bolt", ..)` is `prefabs/bolt.prefab.toml` by the
+/// project's search, as a scene's `[prefabs]` template is found.
+pub(crate) fn rhai_prefabs(source: &str) -> Vec<String> {
+    let mut out = literal_args(source, "spawn_prefab", NAMES_A_PREFAB);
+    out.extend(literal_args(source, "preload_prefab", NAMES_A_PREFAB));
+    out
+}
+
+/// The plain string literals each call of a `table` function (all of whose
+/// names start with `stem`) passes in the argument the table names.
+fn literal_args(source: &str, stem: &str, table: &[(&str, usize)]) -> Vec<String> {
     let bytes = source.as_bytes();
     let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(at) = source[from..].find("play_sound").map(|i| from + i) {
-        from = at + "play_sound".len();
+    while let Some(at) = source[from..].find(stem).map(|i| from + i) {
+        from = at + stem.len();
         // A whole name, called as a function (not `obj.play_sound(..)`)
         let before = at.checked_sub(1).map(|i| bytes[i]);
         if before.is_some_and(|b| is_ident(b) || b == b'.') {
@@ -319,10 +337,7 @@ pub(crate) fn rhai_sounds(source: &str) -> Vec<String> {
         let name_end = (from..bytes.len())
             .find(|&i| !is_ident(bytes[i]))
             .unwrap_or(bytes.len());
-        let Some(&(_, wanted)) = PLAYS_A_SOUND
-            .iter()
-            .find(|(f, _)| *f == &source[at..name_end])
-        else {
+        let Some(&(_, wanted)) = table.iter().find(|(f, _)| *f == &source[at..name_end]) else {
             continue;
         };
         let rest = source[name_end..].trim_start();
@@ -428,6 +443,36 @@ fn missing_sound(name: &str, scopes: &[AssetScope]) -> Option<Diagnostic> {
     )
 }
 
+/// A prefab a script spawns or preloads that none of `scopes` (each scene
+/// that may run the script) finds (#2347): the player's `spawn_prefab`
+/// asks the same search from the scene it runs in, and fails the call.
+fn missing_prefab(name: &str, scopes: &[AssetScope]) -> Option<Diagnostic> {
+    let mut tried: Vec<PathBuf> = Vec::new();
+    for scope in scopes {
+        let resolution = scope.explain(AssetKind::Prefabs, name);
+        if resolution.found.is_some() {
+            return None;
+        }
+        for path in resolution.tried {
+            if !tried.contains(&path) {
+                tried.push(path);
+            }
+        }
+    }
+    Some(
+        Diagnostic::error(
+            codes::MISSING_FILE,
+            format!("this script spawns the prefab `{name}`, which no scene finds"),
+        )
+        .tried(tried)
+        .hint(
+            "a prefab a script spawns is found as a scene's [prefabs] template is: \
+             `prefabs/<name>.prefab.toml` beside the scene or in a folder above it, up to the \
+             project root; `flint asset where prefabs <name> --scene <scene>` shows the search",
+        ),
+    )
+}
+
 pub(super) fn parent_of(path: &str) -> String {
     path.rsplit_once('/')
         .map(|(dir, _)| dir.to_string())
@@ -521,8 +566,20 @@ pub(super) fn check(
             };
             let source = String::from_utf8_lossy(&bytes);
             played.extend(rhai_sounds(&source));
+            // The prefabs it spawns (#2347), by the scenes' search
+            let spawned: BTreeSet<String> = rhai_prefabs(&source).into_iter().collect();
+            let scopes = match sound_scopes.as_slice() {
+                [] => vec![AssetScope::for_scene(&shown.with_extension("scene.toml"))],
+                scopes => scopes.to_vec(),
+            };
+            for name in &spawned {
+                if let Some(d) = missing_prefab(name, &scopes) {
+                    found.push(d.file(&shown));
+                }
+            }
             rhai_refs(&source)
                 .into_iter()
+                .filter(|name| !spawned.contains(name))
                 .chain(played.iter().cloned())
                 .map(|name| Reference {
                     name,
@@ -1069,5 +1126,73 @@ path = \"rock_color.png\"
                 assert_eq!(passed, plays, "the check on `{name}`");
             }
         });
+    }
+
+    /// #2347: the prefab `spawn_prefab` or `preload_prefab` is given as a
+    /// plain literal, and nothing else
+    #[test]
+    fn a_spawned_prefab_is_its_literal() {
+        let src = r#"
+            spawn_prefab("bolt");
+            spawn_prefab("mine", 1.0, 2.0, 3.0);
+            spawn_prefab ( "ship", #{ name: "lead", parent: me } );
+            preload_prefab("crate");
+            spawn_prefab(kind);
+            spawn_prefab("rock_" + n);
+            my_spawn_prefab("not_this");
+        "#;
+        assert_eq!(rhai_prefabs(src), ["bolt", "mine", "ship", "crate"]);
+    }
+
+    /// #2347: a prefab a script spawns is looked for as the player looks
+    /// for it, from each scene that runs the script, and one no scene finds
+    /// is named with every path tried
+    #[test]
+    fn a_spawned_prefab_no_scene_finds_is_named() {
+        let mut source = MemorySource::new();
+        source.insert("flint.toml", "[project]\nid = \"bolts\"\n");
+        source.insert(
+            "levels/a.scene.toml",
+            "[entities.gun.script]\nsource = \"gun.rhai\"\n",
+        );
+        source.insert(
+            "scripts/gun.rhai",
+            "fn on_init() { preload_prefab(\"bolt\"); }\n\
+             fn on_update() { spawn_prefab(\"bolt\"); spawn_prefab(\"cannon\", 0.0, 1.0, 0.0); }\n",
+        );
+        source.insert("prefabs/bolt.prefab.toml", "[prefab]\nname = \"bolt\"\n");
+        let keys: BTreeSet<String> = [
+            "levels/a.scene.toml",
+            "scripts/gun.rhai",
+            "prefabs/bolt.prefab.toml",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let subject = Subject::packed(keys.iter().cloned().collect(), Schemas::Listed(Vec::new()));
+        let subject = Subject {
+            scenes: Vec::new(),
+            ..subject
+        };
+        let found = vfs::scoped(Arc::new(source), || {
+            check(&subject, &keys, &BTreeMap::new())
+        });
+        assert_eq!(found.len(), 1, "{found:?}");
+        let d = &found[0];
+        assert_eq!(d.code, codes::MISSING_FILE);
+        assert!(d.message.contains("`cannon`"), "{}", d.message);
+        let tried: Vec<String> = d
+            .tried
+            .iter()
+            .map(|p| flint_core::project::shown(p))
+            .collect();
+        assert!(
+            tried.contains(&"levels/prefabs/cannon.prefab.toml".to_string()),
+            "{tried:?}"
+        );
+        assert!(
+            tried.contains(&"prefabs/cannon.prefab.toml".to_string()),
+            "{tried:?}"
+        );
     }
 }

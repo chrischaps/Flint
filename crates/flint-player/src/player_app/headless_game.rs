@@ -94,6 +94,8 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     // A capture builds what it draws before it draws it: no frame to keep
     // from stopping
     quiet("prepare_look"),
+    // A capture loads no models after the scene's: nothing to read ahead
+    quiet("preload_prefab"),
     noted(
         "set_time_scale",
         "the capture's clock is its own fixed step",
@@ -107,10 +109,6 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
         "a still draws a package's view with --debug-mode <view>",
     ),
     noted("save_living_preset", "a capture writes no files"),
-    noted(
-        "save_screenshot",
-        "a capture is the picture: `flint render --output` writes it",
-    ),
     noted("commit_living", "a capture writes no files"),
     noted("compare_living", "the A/B view is the player's window"),
     noted("flip_living", "the A/B view is the player's window"),
@@ -124,6 +122,10 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     noted("load_chunk", "a capture draws the scene as it loaded"),
     noted("unload_chunk", "a capture draws the scene as it loaded"),
     noted("quit_game", "a capture ends at its last frame"),
+    noted(
+        "save_screenshot",
+        "a capture's picture is its --output; the player keeps the player's",
+    ),
     noted("set_velocity_2d", "physics doesn't step in a capture"),
     noted("set_velocity", "physics doesn't step in a capture"),
     noted("set_angular_velocity", "physics doesn't step in a capture"),
@@ -238,6 +240,15 @@ impl HeadlessGame {
     /// every package this build has is in.
     pub fn set_packages(&mut self, packages: Option<flint_core::package::InUse>) {
         self.core.packages = packages;
+    }
+
+    /// The registry the scene was made with: a prefab a script spawns
+    /// (`spawn_prefab`, #2347) takes its archetype and schema defaults from
+    /// it, as the scene's own entities did. Set it before
+    /// [`start_scripts`](Self::start_scripts); without it a spawned
+    /// prefab's entities hold only what their files write.
+    pub fn set_schemas(&mut self, schemas: std::sync::Arc<flint_schema::SchemaRegistry>) {
+        self.core.script.set_schemas(schemas);
     }
 
     /// What the last step's HUD draws: `on_draw_ui`'s draw calls, then the

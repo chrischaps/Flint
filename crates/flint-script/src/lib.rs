@@ -28,6 +28,7 @@ pub mod host;
 mod layout_tests;
 pub mod module;
 pub mod module_resolver;
+pub mod prefabs;
 pub mod projector;
 pub mod random;
 #[cfg(not(target_arch = "wasm32"))]
@@ -357,6 +358,20 @@ impl ScriptSystem {
         }
         if c.project.as_ref() != Some(project) {
             c.project = Some(project.clone());
+        }
+    }
+
+    /// The schemas the scene was loaded with, for `spawn_prefab` to lay
+    /// each archetype's and component's defaults from, as the load did
+    /// (#2347). A host hands them over at each scene's entry.
+    pub fn set_schemas(&mut self, schemas: std::sync::Arc<flint_schema::SchemaRegistry>) {
+        let mut c = crate::lock_or_recover(&self.engine.ctx);
+        if !c
+            .schemas
+            .as_ref()
+            .is_some_and(|held| std::sync::Arc::ptr_eq(held, &schemas))
+        {
+            c.schemas = Some(schemas);
         }
     }
 
@@ -911,10 +926,12 @@ impl RuntimeSystem for ScriptSystem {
         }
         self.engine.step_done("[hot reload]", began);
 
-        // Discover any new script entities
+        // Discover any new script entities, and forget the scripts of
+        // entities despawned since (a spawned prefab's, #2347)
         let began = self.engine.step_began();
         {
             flint_core::scope!("script::discover");
+            self.sync.forget_despawned(world, &mut self.engine);
             self.sync.discover_and_load(world, &mut self.engine);
         }
 

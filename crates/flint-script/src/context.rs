@@ -249,15 +249,6 @@ pub enum ScriptCommand {
         view: &'static str,
         on: bool,
     },
-    /// `save_screenshot(name[, #{ui}])` (#2349): the next frame shown,
-    /// saved as `file` (a PNG's plain name, checked at the call) in the
-    /// folder the host keeps the player's pictures in; `ui` false leaves
-    /// out what the HUD pass draws. The host fires `screenshot_saved` once
-    /// the file is written, or `screenshot_failed`.
-    SaveScreenshot {
-        file: String,
-        ui: bool,
-    },
     /// A function of a module an optional feature owns (#698): Living
     /// Props' knobs, the wooze field, the A/B. The subsystem that declared
     /// the module takes it (`crate::module`); the core names none of them.
@@ -270,12 +261,28 @@ pub enum ScriptCommand {
     /// flushes its saves and exits with code 0; on the web the page lets go
     /// of full screen and the pointer and goes back to its doorway, if any.
     QuitGame,
+    /// `save_screenshot(name[, opts])` (#2349): the next frame presented,
+    /// as a PNG in the player's pictures folder. `name` passed
+    /// `flint_runtime::picture::picture_name` (no `.png`); `ui` false
+    /// leaves the HUD and UI documents out. The host answers with a
+    /// `screenshot_saved` or `screenshot_failed` event.
+    SaveScreenshot {
+        name: String,
+        ui: bool,
+    },
     PushState {
         name: String,
     },
     PopState,
     ReplaceState {
         name: String,
+    },
+    /// `preload_prefab(name)`: load what the prefab's entities draw (its
+    /// models) now, so its first `spawn_prefab` doesn't wait on the disk
+    /// (#2347). The template is already read.
+    PreloadPrefab {
+        name: String,
+        prefab: Arc<flint_scene::PrefabFile>,
     },
     LoadChunk {
         path: String,
@@ -770,6 +777,15 @@ pub struct ScriptCallContext {
     /// Parsed data files (TOML or JSON) as the script values `load_data`
     /// hands back, keyed by resolved path
     pub data_cache: std::collections::HashMap<String, rhai::Dynamic>,
+    /// The schemas the scene was loaded with: `spawn_prefab` lays each
+    /// archetype's and component's defaults from them, as the load did
+    /// (#2347). The host hands them over at each scene's entry
+    /// (`ScriptSystem::set_schemas`); with none, a prefab gets only what
+    /// its file writes.
+    pub schemas: Option<Arc<flint_schema::SchemaRegistry>>,
+    /// The prefab templates scripts read this scene, and the instance
+    /// names handed out (#2347). Cleared with the scene.
+    pub prefabs: crate::prefabs::Prefabs,
     /// The game's ground, for `screen_to_heightfield` and `ground_height`
     /// (ADR 0095). Set through `Projector::set_ground`; survives `clear()`.
     pub ground: Option<Arc<flint_geometry::ground::GroundField>>,
@@ -906,6 +922,8 @@ impl ScriptCallContext {
             project: None,
             ui_system: UiSystem::new(),
             data_cache: std::collections::HashMap::new(),
+            schemas: None,
+            prefabs: Default::default(),
             ground: None,
             ray_scene: Arc::default(),
             style_reader: None,

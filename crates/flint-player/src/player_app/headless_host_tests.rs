@@ -328,6 +328,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         },
         C::ReloadScene,
         C::QuitGame,
+        C::SaveScreenshot {
+            name: s("skein"),
+            ui: true,
+        },
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },
@@ -358,6 +362,10 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             chunk_id: s("a"),
         },
         C::UnloadChunk { chunk_id: s("a") },
+        C::PreloadPrefab {
+            name: s("bolt"),
+            prefab: std::sync::Arc::new(toml::from_str("[prefab]\nname = \"bolt\"").unwrap()),
+        },
         C::SetCamera {
             camera: CameraOverrides {
                 fov: Some(50.0),
@@ -384,10 +392,6 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::ShowDebugView {
             view: "physics",
             on: true,
-        },
-        C::SaveScreenshot {
-            file: "skein.png".into(),
-            ui: true,
         },
         C::SetTouchControls { enabled: false },
         C::SetLodScales {

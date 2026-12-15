@@ -124,11 +124,6 @@ pub trait ScriptHost {
     fn show_debug_view(&mut self, view: &'static str, on: bool) {
         self.unsupported("show_debug_view");
     }
-    /// `save_screenshot(name[, opts])` (#2349): the next frame shown, as
-    /// the PNG `file` in the player's pictures folder, with the HUD or not.
-    fn save_screenshot(&mut self, file: String, ui: bool) {
-        self.unsupported("save_screenshot");
-    }
 
     // ── The frame: camera, post-processing, render settings ──
     fn set_camera(&mut self, camera: CameraOverrides) {
@@ -176,6 +171,10 @@ pub trait ScriptHost {
     fn quit_game(&mut self) {
         self.unsupported("quit_game");
     }
+    /// `save_screenshot` (#2349): the next frame as the player's picture.
+    fn save_screenshot(&mut self, name: String, ui: bool) {
+        self.unsupported("save_screenshot");
+    }
     fn push_state(&mut self, name: String) {
         self.unsupported("push_state");
     }
@@ -184,6 +183,10 @@ pub trait ScriptHost {
     }
     fn replace_state(&mut self, name: String) {
         self.unsupported("replace_state");
+    }
+    /// `preload_prefab`: load the models `prefab`'s entities draw (#2347).
+    fn preload_prefab(&mut self, name: String, prefab: std::sync::Arc<flint_scene::PrefabFile>) {
+        self.unsupported("preload_prefab");
     }
     fn load_chunk(&mut self, path: String, offset_x: f64, offset_y: f64, chunk_id: String) {
         self.unsupported("load_chunk");
@@ -239,7 +242,6 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::SetLook { name, seconds } => host.set_look(name, seconds),
         C::PrepareLook { name } => host.prepare_look(name),
         C::ShowDebugView { view, on } => host.show_debug_view(view, on),
-        C::SaveScreenshot { file, ui } => host.save_screenshot(file, ui),
         C::SetCamera { camera } => host.set_camera(camera),
         C::SetPostProcess { post } => host.set_post_process(post),
         C::SetRenderMode { mode, params } => host.set_render_mode(mode, params),
@@ -255,6 +257,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::LoadScene { path } => host.load_scene(path),
         C::ReloadScene => host.reload_scene(),
         C::QuitGame => host.quit_game(),
+        C::SaveScreenshot { name, ui } => host.save_screenshot(name, ui),
         C::PushState { name } => host.push_state(name),
         C::PopState => host.pop_state(),
         C::ReplaceState { name } => host.replace_state(name),
@@ -265,6 +268,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
             chunk_id,
         } => host.load_chunk(path, offset_x, offset_y, chunk_id),
         C::UnloadChunk { chunk_id } => host.unload_chunk(chunk_id),
+        C::PreloadPrefab { name, prefab } => host.preload_prefab(name, prefab),
     }
 }
 
@@ -295,7 +299,6 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::SetLook { .. } => "set_look",
         C::PrepareLook { .. } => "prepare_look",
         C::ShowDebugView { .. } => "show_debug_view",
-        C::SaveScreenshot { .. } => "save_screenshot",
         C::SetCamera { .. } => "set_camera_*",
         C::SetPostProcess { .. } => "set_post",
         C::SetRenderMode { .. } => "set_render_mode",
@@ -308,10 +311,12 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::LoadScene { .. } => "load_scene",
         C::ReloadScene => "reload_scene",
         C::QuitGame => "quit_game",
+        C::SaveScreenshot { .. } => "save_screenshot",
         C::PushState { .. } => "push_state",
         C::PopState => "pop_state",
         C::ReplaceState { .. } => "replace_state",
         C::LoadChunk { .. } => "load_chunk",
+        C::PreloadPrefab { .. } => "preload_prefab",
         C::UnloadChunk { .. } => "unload_chunk",
     })
 }

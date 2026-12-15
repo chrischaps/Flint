@@ -168,6 +168,11 @@ pub struct LaunchOptions {
     /// `--save-dir`: keep this run's saves in this folder
     /// (`<dir>/<slot>.toml`) and read no other (#726).
     pub save_dir: Option<std::path::PathBuf>,
+    /// Where a script's `save_screenshot` and the `screenshot` action keep
+    /// their pictures (#2349), over every other rule
+    /// (`PlayerApp::pictures_dir`): a playtest's `--pictures-dir`, a test's
+    /// folder. `None`: the player's pictures folder.
+    pub pictures_dir: Option<std::path::PathBuf>,
     /// State from outside the process for scripts' `expression()` and
     /// `on_expression` (`--expression-timeline`, `--expression-listen`;
     /// Flint#518). `None` when neither was given.
@@ -242,6 +247,7 @@ impl Default for LaunchOptions {
             style_time: None,
             motion_hold: None,
             save_dir: None,
+            pictures_dir: None,
             expression_feed: None,
             strict_scripts: false,
             saves_in_memory: false,
@@ -292,6 +298,7 @@ impl std::fmt::Debug for LaunchOptions {
             style_time,
             motion_hold,
             save_dir,
+            pictures_dir,
             expression_feed,
             strict_scripts,
             saves_in_memory,
@@ -333,6 +340,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("style_time", style_time)
             .field("motion_hold", motion_hold)
             .field("save_dir", save_dir)
+            .field("pictures_dir", pictures_dir)
             .field("expression_feed", &expression_feed.is_some())
             .field("strict_scripts", strict_scripts)
             .field("saves_in_memory", saves_in_memory)
@@ -663,9 +671,6 @@ pub(super) struct Saves {
     /// The OS user directory saves and input rebinds go under
     /// (`user_files::config_dir`), a field so a test can name another.
     pub(crate) user_config_dir: Option<std::path::PathBuf>,
-    /// The OS pictures folder screenshots go under (#2349,
-    /// `user_files::picture_dir`), a field so a test can name another.
-    pub(crate) user_picture_dir: Option<std::path::PathBuf>,
     /// What the run's first load found (a playtest's report says it).
     pub(super) loaded: Option<flint_runtime::Loaded>,
     /// The player's own bus volumes' file and its write (#1217).
@@ -680,7 +685,6 @@ impl Default for Saves {
             debounce: SaveDebounce::default(),
             error: None,
             user_config_dir: crate::user_files::config_dir(),
-            user_picture_dir: crate::user_files::picture_dir(),
             loaded: None,
             audio: Default::default(),
             panel_opacity: Default::default(),

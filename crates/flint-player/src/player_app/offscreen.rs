@@ -238,18 +238,17 @@ impl PlayerApp {
             };
             self.core.subsystems.post_encode(&mut ctx);
         }
-        // A script's or the `screenshot` action's pictures (#2349), copied
-        // in this encoder as the window's are: before the HUD pass for one
-        // that asked for no UI, after it for the rest
+        // A player's picture (#2349) through the window's own calls:
+        // without the HUD before it, with it after
         #[cfg(not(target_arch = "wasm32"))]
-        let shots = !self.frame_grabs.idle();
+        let grab = !self.frame_grabs.idle();
         #[cfg(not(target_arch = "wasm32"))]
         let at = super::frame_grab::GrabClock {
             game_time: self.core.clock.total_time,
             stepped: self.core.clock.frame_step.is_some(),
         };
         #[cfg(not(target_arch = "wasm32"))]
-        if shots {
+        if grab {
             self.frame_grabs
                 .before_hud(&gpu.device, &mut encoder, &gpu.color_texture, true, at);
         }
@@ -261,7 +260,7 @@ impl PlayerApp {
         });
         self.render_hud(&hud_view, &mut encoder);
         #[cfg(not(target_arch = "wasm32"))]
-        if shots {
+        if grab {
             let place = super::frame_grab::GrabPlace {
                 capture_dir: None,
                 scene_path: &self.core.scene_path,
@@ -279,13 +278,13 @@ impl PlayerApp {
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.frame_submitted();
         }
-        // On a stepped clock the frame waits for its pictures, so their
-        // event is heard on the next frame, every run
         #[cfg(not(target_arch = "wasm32"))]
-        if shots {
-            self.frame_grabs.wait_for_shots(&gpu.device);
-            self.deliver_screenshots();
+        if grab {
+            self.frame_grabs.submitted();
+            self.frame_grabs.poll(&gpu.device);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hear_pictures();
 
         self.capture.last_frame_time = Some(self.core.run_time());
         let flagged = self.capture_path_due();
@@ -326,6 +325,6 @@ impl PlayerApp {
         let pixels = pixels
             .as_ref()
             .map_err(|e| format!("read-back of {} failed: {e}", path.display()))?;
-        self.save_frame_png(pixels.clone(), gpu.width, gpu.height, path)
+        self.save_screenshot(pixels.clone(), gpu.width, gpu.height, path)
     }
 }

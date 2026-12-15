@@ -1,48 +1,65 @@
-//! The name of a picture a game keeps for its player (#2349): a script
-//! names a file, never a path, and the host decides the folder.
+//! A picture the player keeps (#2349): the names a script's
+//! `save_screenshot` and the built-in `screenshot` action share with the
+//! player that writes the file.
+//!
+//! A script names a picture, never a path, as it names a save slot: the
+//! player decides the folder (its pictures folder under the game's id), so
+//! a game can't write anywhere else on the player's machine.
 
-/// The longest name a picture may be given, in bytes.
-pub const MAX_PICTURE_NAME: usize = 96;
+/// The built-in action that saves a picture with the HUD in: F12 unless a
+/// game's or the player's input config binds it otherwise (`bindings = []`
+/// turns it off).
+pub const SCREENSHOT_ACTION: &str = "screenshot";
+/// The key [`SCREENSHOT_ACTION`] is on in the built-in input config.
+pub const SCREENSHOT_KEY: &str = "F12";
+/// The event scripts' `on_event` hear once a picture is written:
+/// `#{ path, name, width, height }`.
+pub const SCREENSHOT_SAVED: &str = "screenshot_saved";
+/// The event scripts' `on_event` hear when a picture couldn't be written:
+/// `#{ name, error }`.
+pub const SCREENSHOT_FAILED: &str = "screenshot_failed";
+/// The longest name a picture may be given, without `.png`.
+pub const MAX_PICTURE_NAME: usize = 64;
 
-/// `name` as a PNG's file name in the player's pictures folder: a plain
-/// name (no folders, no leading dot, nothing a file system refuses, none of
-/// Windows' device names), `.png` added when it has no extension. Why it
-/// can't be one otherwise.
-pub fn picture_file_name(name: &str) -> Result<String, String> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err("an empty file name".into());
-    }
-    if name.len() > MAX_PICTURE_NAME {
-        return Err(format!(
-            "`{name}`: a file name of at most {MAX_PICTURE_NAME} bytes"
-        ));
-    }
-    let refused = |c: char| {
-        matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+/// `name` as a picture's file name, without its `.png` (which may be given
+/// or left off): 1 to 64 of letters, digits, `_`, `-` and spaces, starting
+/// with a letter or a digit, and none of the names Windows keeps for
+/// devices. No dot, so no folder can be reached and no other kind of file
+/// written.
+pub fn picture_name(name: &str) -> Result<String, String> {
+    let given = name.trim();
+    let stem = match given.len().checked_sub(4) {
+        Some(at) if given.is_char_boundary(at) && given[at..].eq_ignore_ascii_case(".png") => {
+            &given[..at]
+        }
+        _ => given,
     };
-    if name.starts_with('.') || name.ends_with(['.', ' ']) || name.chars().any(refused) {
-        return Err(format!(
-            "`{name}`: a plain file name, written in the player's pictures folder (no folders, no leading dot)"
-        ));
+    let bad = |why: &str| Err(format!("'{name}' can't name a picture: {why}"));
+    if stem.is_empty() {
+        return bad("it is empty");
     }
-    let (stem, extension) = match name.rsplit_once('.') {
-        Some((stem, extension)) => (stem, Some(extension)),
-        None => (name, None),
+    if stem.len() > MAX_PICTURE_NAME {
+        return bad("it is longer than 64 characters");
+    }
+    if !stem
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' '))
+    {
+        return bad("a picture is named with letters, digits, _, - and spaces (the player picks its folder)");
+    }
+    if !stem.starts_with(|c: char| c.is_ascii_alphanumeric()) || stem.ends_with(' ') {
+        return bad("it must start with a letter or a digit and not end with a space");
+    }
+    let lower = stem.to_ascii_lowercase();
+    let device = |prefix: &str| {
+        lower
+            .strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n != "0" && n.chars().all(|c| c.is_ascii_digit()))
     };
-    let first = stem.split('.').next().unwrap_or_default().to_lowercase();
-    let device = ["con", "prn", "aux", "nul"].contains(&first.as_str())
-        || (first.len() == 4
-            && (first.starts_with("com") || first.starts_with("lpt"))
-            && first.ends_with(|c: char| c.is_ascii_digit()));
-    if device {
-        return Err(format!("`{name}`: the name is reserved"));
+    if ["con", "prn", "aux", "nul"].contains(&lower.as_str()) || device("com") || device("lpt") {
+        return bad("the name is reserved");
     }
-    match extension {
-        None => Ok(format!("{name}.png")),
-        Some(e) if e.eq_ignore_ascii_case("png") => Ok(name.to_string()),
-        Some(e) => Err(format!("`{name}`: a screenshot is a PNG, not .{e}")),
-    }
+    Ok(stem.to_string())
 }
 
 #[cfg(test)]
@@ -50,31 +67,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_picture_is_a_plain_png_name() {
-        assert_eq!(picture_file_name("skein").unwrap(), "skein.png");
+    fn a_picture_is_named_plainly_and_png_is_optional() {
+        assert_eq!(picture_name("skein").as_deref(), Ok("skein"));
+        assert_eq!(picture_name("Skein.PNG").as_deref(), Ok("Skein"));
+        assert_eq!(picture_name(" run 3 - won ").as_deref(), Ok("run 3 - won"));
         assert_eq!(
-            picture_file_name(" Last Sortie.PNG ").unwrap(),
-            "Last Sortie.PNG"
-        );
-        assert_eq!(
-            picture_file_name("run 3.final").unwrap_err(),
-            "`run 3.final`: a screenshot is a PNG, not .final"
+            picture_name(&"a".repeat(64)).as_deref(),
+            Ok("a".repeat(64).as_str())
         );
         for bad in [
             "",
-            "  ",
+            ".png",
             "../skein",
-            "shots/skein",
-            "C:skein",
-            ".hidden",
-            "a\\b",
-            "skein.",
+            "C:\\skein",
+            "a/b",
+            "skein.jpg",
+            "_x",
+            "-x",
             "nul",
-            "COM1.png",
-            "a\tb",
+            "COM3",
+            "lpt1.png",
+            "trail .png",
+            "ünïcode",
         ] {
-            assert!(picture_file_name(bad).is_err(), "{bad:?}");
+            let err = picture_name(bad).unwrap_err();
+            assert!(err.contains("can't name a picture"), "{bad}: {err}");
         }
-        assert!(picture_file_name(&"x".repeat(MAX_PICTURE_NAME + 1)).is_err());
+        assert!(picture_name(&"a".repeat(65)).is_err());
+        // com0 and com10 are no devices
+        assert!(picture_name("com0").is_ok());
+        assert!(picture_name("com10").is_ok());
     }
 }

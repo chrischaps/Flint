@@ -104,7 +104,7 @@ pub fn old_persist_path(project: &Project, scene_path: &str) -> Option<PathBuf> 
 /// The root in-project saves are written under, on the desktop: the
 /// project's.
 #[cfg(not(target_os = "android"))]
-fn save_root(project: &Project, scene_path: &str) -> PathBuf {
+pub(super) fn save_root(project: &Project, scene_path: &str) -> PathBuf {
     project.root_for(scene_dir(scene_path))
 }
 
@@ -116,7 +116,7 @@ fn save_root(project: &Project, scene_path: &str) -> PathBuf {
 /// by walking up from the scene; if the scene somehow lives elsewhere the
 /// desktop rule applies.
 #[cfg(target_os = "android")]
-fn save_root(project: &Project, scene_path: &str) -> PathBuf {
+pub(super) fn save_root(project: &Project, scene_path: &str) -> PathBuf {
     if let Some(files_dir) = Path::new(scene_path)
         .ancestors()
         .find(|p| p.file_name().is_some_and(|n| n == "files"))

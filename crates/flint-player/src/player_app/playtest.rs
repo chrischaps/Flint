@@ -169,6 +169,10 @@ pub struct PlaytestOptions {
     pub screenshot: Option<PathBuf>,
     pub screenshot_at: f64,
     pub screenshot_every: Option<f64>,
+    /// Where a script's `save_screenshot` and the `screenshot` action keep
+    /// their pictures (#2349); `None` is `flint-playtest-pictures` under the
+    /// temp folder, never the player's own pictures folder.
+    pub pictures_dir: Option<PathBuf>,
     /// Start from this save file (#1193): its text is the default slot's,
     /// loaded as the player loads a save (its version, the scripts'
     /// `on_persist_migrate`, a file that doesn't parse), and the file is
@@ -205,6 +209,7 @@ impl PlaytestOptions {
             screenshot: None,
             screenshot_at: 0.0,
             screenshot_every: None,
+            pictures_dir: None,
             save_from: None,
             stage: None,
             post_sets: Vec::new(),
@@ -603,6 +608,13 @@ pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     let launch = &mut app.launch;
     launch.saves_in_memory = true;
     launch.save_seed = save_seed;
+    // A playtest keeps its pictures out of the player's own folder (#2349)
+    launch.pictures_dir = Some(
+        options
+            .pictures_dir
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("flint-playtest-pictures")),
+    );
     // The screen scripts see is in points; the frame stays its pixels
     launch.headless_screen = Some(screen_points(options.screen, ppp.unwrap_or(1.0)));
     launch.window_size = (options.screen.0 as u32, options.screen.1 as u32);
@@ -634,11 +646,6 @@ pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
     app.set_schemas(registry, schema_dirs);
     // Every named event, for the input script's `event` lines
     app.core.event_log = Some(Vec::new());
-    // A script's screenshots (#2349) go in the project's `screenshots/`
-    // (`saves_in_memory`), over what an earlier run left: two runs leave
-    // the same files and say the same paths
-    #[cfg(not(target_arch = "wasm32"))]
-    app.frame_grabs.replace_old_shots(true);
     // A rendered run (#1191): a renderer on an offscreen target before the
     // scene enters, so its models, styles and fonts load onto it
     if options.render {
@@ -774,11 +781,14 @@ fn target_size(options: &PlaytestOptions) -> (u32, u32) {
 
 /// The run is over: its offscreen target, if it drew on one, goes back for
 /// the next run once the player that drew into it is gone.
-#[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-fn finish(mut app: PlayerApp) {
-    // The frame writer's thread, if a screenshot started one (#2349)
+fn finish(app: PlayerApp) {
+    // A picture asked for on the last frame hears why it was never taken
     #[cfg(not(target_arch = "wasm32"))]
-    app.finish_frame_grabs();
+    let app = {
+        let mut app = app;
+        app.finish_frame_grabs();
+        app
+    };
     let gpu = app.offscreen();
     drop(app);
     if let Some(gpu) = gpu {

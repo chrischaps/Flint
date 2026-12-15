@@ -33,10 +33,12 @@ pub fn config_dir() -> Option<PathBuf> {
     }
 }
 
-/// The directory the player's pictures go under (#2349):
-/// `dirs::picture_dir()` on the desktop, none on the web.
-pub fn picture_dir() -> Option<PathBuf> {
-    #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+/// The OS's folder for the person's pictures (#2349): `dirs::picture_dir()`
+/// (`%USERPROFILE%\Pictures`, `~/Pictures`, XDG's), `None` where there is
+/// none (the web, Android, a Linux with no XDG pictures folder). In this
+/// crate's unit tests, a folder under the temp directory.
+pub fn pictures_dir() -> Option<PathBuf> {
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android"), not(test)))]
     {
         dirs::picture_dir()
     }
@@ -44,7 +46,7 @@ pub fn picture_dir() -> Option<PathBuf> {
     {
         Some(std::env::temp_dir().join(format!("flint-test-pictures-{}", std::process::id())))
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", all(target_os = "android", not(test))))]
     {
         None
     }

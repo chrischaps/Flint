@@ -1,7 +1,6 @@
 # {{name}}'s input layer. The engine's built-in actions sit under it:
 # move_forward / move_backward / move_left / move_right (WASD), jump (Space),
-# interact (E), sprint (Left Shift), fire and screenshot (F12: the frame as a
-# PNG in the player's pictures folder). An action named here replaces
+# interact (E), sprint (Left Shift) and fire. An action named here replaces
 # the built-in of the same name; a new name adds one. Scripts read them with
 # is_action_pressed("name"), is_action_just_pressed("name") and
 # action_value("name").

@@ -300,20 +300,20 @@ impl PlayerApp {
             .subsystems
             .take_times(|took| perf.record_subsystems(super::perf::Phase::Render, took));
 
-        // A screenshot that asked for no UI (#2349) copies the frame here,
-        // before the HUD pass, in the same encoder
+        // A picture asked for without the HUD (#2349): the frame as the
+        // scene left it, copied before the HUD pass
         #[cfg(not(target_arch = "wasm32"))]
         if grab.is_some() {
-            let at = super::frame_grab::GrabClock {
-                game_time: self.core.clock.total_time,
-                stepped: self.core.clock.frame_step.is_some(),
-            };
+            flint_core::scope!("frame_grab");
             self.frame_grabs.before_hud(
                 &context.device,
                 &mut encoder,
                 &output.texture,
                 context.surface_copyable,
-                at,
+                super::frame_grab::GrabClock {
+                    game_time: self.core.clock.total_time,
+                    stepped: self.core.clock.frame_step.is_some(),
+                },
             );
         }
 
@@ -436,6 +436,9 @@ impl PlayerApp {
             }
         }
         self.say_frame_captures();
+        // Pictures written since, as scripts' events (#2349)
+        #[cfg(not(target_arch = "wasm32"))]
+        self.hear_pictures();
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.
@@ -675,12 +678,12 @@ impl PlayerApp {
         let pixels = context
             .read_surface_rgba(texture)
             .map_err(|e| format!("read-back of {} failed: {e}", path.display()))?;
-        self.save_frame_png(pixels, texture.width(), texture.height(), path)
+        self.save_screenshot(pixels, texture.width(), texture.height(), path)
     }
 
     /// Save a frame's RGBA pixels as a PNG at `path`, its folder made: the
     /// window's screenshots and a rendered playtest's (#1191).
-    pub(super) fn save_frame_png(
+    pub(super) fn save_screenshot(
         &self,
         pixels: Vec<u8>,
         width: u32,
@@ -820,13 +823,12 @@ impl PlayerApp {
             }
         }
 
-        // The `screenshot` action, and the screenshots written since the
-        // last frame as events for this frame's scripts (#2349)
-        self.screenshot_frame();
-
         // The game's frame (ADR 0117 decision 4): the stages, with this
         // window's part in them (`impl FrameHost for PlayerApp` below)
         super::game_core::step(self);
+
+        // The built-in `screenshot` action (#2349): this frame, HUD in
+        self.screenshot_key();
 
         // Script audio/cursor frame overrides, then per-frame input clear
         {

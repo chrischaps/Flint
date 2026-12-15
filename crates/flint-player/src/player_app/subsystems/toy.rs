@@ -43,8 +43,7 @@ pub(crate) static PACKAGE: crate::packages::Part = crate::packages::Part {
 };
 
 /// Its debug key (#717): F10 says how many frames it has heard, in a scene
-/// with a toy; anywhere else F10 is the game's. (F12 until #2349 made it
-/// the built-in `screenshot` action's.)
+/// with a toy; anywhere else F10 is the game's.
 pub(crate) const DEBUG_KEYS: flint_runtime::DebugKeyGroup = flint_runtime::DebugKeyGroup {
     owner: "toy",
     when: "a scene with a [toy] table",

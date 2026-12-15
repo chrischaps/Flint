@@ -106,16 +106,35 @@ fn fbm(p: vec2<f32>) -> f32 {
 
 // ── Space: stars all round, nebulae, a galaxy's band, a planet ───────────
 
+// A lattice corner's value, hashed from its integer coordinates (PCG3D,
+// Jarzynski and Olano 2020). The float hash3 above reads `corner * 0.1031`,
+// and a compiler may round that once for one cell and twice for its
+// neighbour (`i * 0.1031 + 0.1031`): one ulp in, up to 0.09 out at the
+// higher octaves, and the noise steps at every lattice face, a seam the
+// nebula's warp draws as a hairline (#2344). Integers are exact from every
+// side.
+fn hash3i(c: vec3<i32>) -> f32 {
+    var v = bitcast<vec3<u32>>(c) * 1664525u + 1013904223u;
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return f32(v.x >> 8u) * (1.0 / 16777216.0);
+}
+
 // 3D value noise on the view direction: seamless over the whole sphere,
 // with no pole to pinch at.
 fn value_noise3(p: vec3<f32>) -> f32 {
-    let i = floor(p);
+    let i = vec3<i32>(floor(p));
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
-    let x00 = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
-    let x10 = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
-    let x01 = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
-    let x11 = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    let x00 = mix(hash3i(i), hash3i(i + vec3<i32>(1, 0, 0)), u.x);
+    let x10 = mix(hash3i(i + vec3<i32>(0, 1, 0)), hash3i(i + vec3<i32>(1, 1, 0)), u.x);
+    let x01 = mix(hash3i(i + vec3<i32>(0, 0, 1)), hash3i(i + vec3<i32>(1, 0, 1)), u.x);
+    let x11 = mix(hash3i(i + vec3<i32>(0, 1, 1)), hash3i(i + vec3<i32>(1, 1, 1)), u.x);
     return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
 }
 
@@ -195,6 +214,23 @@ fn nebula(dir: vec3<f32>) -> vec3<f32> {
     return tone * (density * density * (1.0 - 0.65 * lanes) * sky.nebula_color.a);
 }
 
+// How much of the light the ring stops at `rho` planet radii from the
+// centre: 0 outside it. Ringlets, a wide gap two thirds out, soft edges.
+// The ring and its shadow on the planet both read it, so they agree.
+fn ring_density(rho: f32) -> f32 {
+    let inner = sky.planet_ring.x;
+    let outer = sky.planet_ring.y;
+    if (rho <= inner || rho >= outer) {
+        return 0.0;
+    }
+    let u = (rho - inner) / max(outer - inner, 1e-5);
+    let grain = 0.45 + 0.55 * value_noise(vec2<f32>(rho * 38.0, 1.0));
+    let coarse = 0.55 + 0.45 * value_noise(vec2<f32>(rho * 7.0, 5.0));
+    let gap = 1.0 - 0.85 * (1.0 - smoothstep(0.0, 0.035, abs(u - 0.64)));
+    let ends = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.90, 1.0, u));
+    return grain * coarse * gap * ends;
+}
+
 struct PlanetHit {
     color: vec3<f32>,   // what the planet and its ring show
     cover: f32,         // how much of the sky behind they hide
@@ -241,7 +277,20 @@ fn planet(dir: vec3<f32>) -> PlanetHit {
         let albedo = mix(sky.planet_color.rgb, sky.planet_band_color.rgb,
             smoothstep(0.32, 0.68, band) * sky.planet_band_color.a);
         // A soft terminator, and the limb darker than the centre
-        let lit = smoothstep(-0.06, 0.55, ndl);
+        var lit = smoothstep(-0.06, 0.55, ndl);
+        // The ring's shadow: follow the sunlight back from this point to
+        // the ring's plane and ask how much the ring stops there
+        if (sky.planet_ring_color.a > 0.0) {
+            let across = dot(sun, axis);
+            if (abs(across) > 1e-4) {
+                let p = n * r;
+                let s = -dot(p, axis) / across;
+                if (s > 0.0) {
+                    let shade = ring_density(length(p + sun * s) / r);
+                    lit *= 1.0 - 0.92 * shade * sky.planet_ring_color.a;
+                }
+            }
+        }
         let limb = mix(0.45, 1.0, sqrt(mu));
         var surface = albedo * sunlight * (lit * limb);
         // Its air: a rim that glows on the lit side and a little past it
@@ -266,16 +315,9 @@ fn planet(dir: vec3<f32>) -> PlanetHit {
             if (t_ring > 0.0 && (t_ring < t_planet || disc < 1.0)) {
                 let q = dir * t_ring - c;
                 let rho = length(q) / max(r, 1e-5);
-                let inner = sky.planet_ring.x;
-                let outer = sky.planet_ring.y;
-                if (rho > inner && rho < outer) {
-                    let u = (rho - inner) / max(outer - inner, 1e-5);
-                    // Ringlets, a wide gap two thirds out, soft edges
-                    let grain = 0.45 + 0.55 * value_noise(vec2<f32>(rho * 38.0, 1.0));
-                    let coarse = 0.55 + 0.45 * value_noise(vec2<f32>(rho * 7.0, 5.0));
-                    let gap = 1.0 - 0.85 * (1.0 - smoothstep(0.0, 0.035, abs(u - 0.64)));
-                    let ends = smoothstep(0.0, 0.06, u) * (1.0 - smoothstep(0.90, 1.0, u));
-                    var alpha = sky.planet_ring_color.a * grain * coarse * gap * ends;
+                let density = ring_density(rho);
+                if (density > 0.0) {
+                    var alpha = sky.planet_ring_color.a * density;
                     // In the planet's shadow?
                     let toward = dot(q, sun);
                     let off = dot(q, q) - toward * toward;

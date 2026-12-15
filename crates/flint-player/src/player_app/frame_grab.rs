@@ -1,15 +1,8 @@
 //! The presented frame, as a picture (#583): what the window showed, scene
 //! and HUD, read back without the frame ever waiting for it.
 //!
-//! Three things ask for one:
+//! Two things ask for one:
 //!
-//! - **A script's `save_screenshot(name)`, or the built-in `screenshot`
-//!   action** (F12; #2349): the next frame shown, written to the folder the
-//!   player's pictures are kept in (`screenshot.rs` decides it) under a
-//!   name never written over (`skein.png`, then `skein-2.png`). The frame
-//!   thread hears what became of it ([`FrameGrabs::take_shot_results`]) and
-//!   fires `screenshot_saved` or `screenshot_failed`. `ui: false` copies the
-//!   frame before the HUD pass ([`FrameGrabs::before_hud`]).
 //! - **A client of `--expression-listen`** sends a line with a `capture`
 //!   key, `{"capture": "look.png", "id": 7}` (or `"capture": true` for a
 //!   name from the scene and the game time). The next frame presented is
@@ -36,10 +29,17 @@
 //! rather than hold one up, and a capture line waits for the next frame.
 //! Native only: the web player writes no files and has no socket.
 //!
+//! A third asker is the game (#2349, `pictures.rs`): a script's
+//! `save_screenshot` and the `screenshot` action keep the frame as the
+//! player's picture, in the player's pictures folder, and the writer says
+//! back what it wrote, which scripts hear as an event. A picture asked for
+//! with `ui: false` is copied before the HUD pass ([`FrameGrabs::before_hud`]).
+//!
 //! The `.flintframe` frame capture (#1086, `frame_capture.rs`) is the
 //! debugger's: every pass's image and what a replay needs. This is the
 //! viewer's: the one image the person saw.
 
+use super::pictures::{free_path, PictureAsk, PictureDone, Saved};
 use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::Write;
@@ -158,32 +158,6 @@ pub fn file_name(name: &str) -> Result<String, String> {
     }
 }
 
-/// A screenshot asked for by a script or the `screenshot` action (#2349),
-/// waiting for the next frame.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShotAsk {
-    /// The folder the player's pictures are kept in
-    pub dir: PathBuf,
-    /// A PNG's plain file name (`flint_runtime::picture_file_name`)
-    pub file: String,
-    /// Whether the HUD pass is in the picture
-    pub ui: bool,
-}
-
-/// What became of a screenshot, back on the frame thread.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ShotDone {
-    /// The name asked for, `.png` and all
-    pub file: String,
-    /// The file written, absolute: the name asked for, or the first of
-    /// `-2`, `-3`... that was free. Else why there is none.
-    pub result: Result<PathBuf, String>,
-    pub width: u32,
-    pub height: u32,
-    /// Game time after the frame's tick
-    pub game_time: f64,
-}
-
 /// When a frame was shown, for its file and its line.
 #[derive(Debug, Clone, Copy)]
 pub struct GrabClock {
@@ -258,8 +232,13 @@ enum Output {
         /// The recording's clock at the frame (see [`Recording::clock`])
         clock: f64,
     },
-    /// A player's screenshot (#2349)
-    Shot { dir: PathBuf, file: String },
+    /// A picture the player keeps (#2349): `<dir>/<stem>.png`, or the
+    /// first `-n` free
+    Picture {
+        dir: PathBuf,
+        stem: String,
+        name: String,
+    },
 }
 
 /// A staging buffer the size of the surface.
@@ -323,23 +302,23 @@ pub struct FrameGrabs {
     /// Why the recording stopped, or the writer failed
     failure: Option<String>,
     finished: bool,
-    /// Screenshots waiting for a frame (#2349)
-    shots: Vec<ShotAsk>,
-    /// Screenshots copied and not yet heard of from the writer
-    shots_out: usize,
-    /// Screenshots that failed on the frame thread
-    shot_results: Vec<ShotDone>,
-    /// The writer's word on each screenshot, and the end it sends on
-    shots_done: Option<(Sender<ShotDone>, Receiver<ShotDone>)>,
-    /// Whether a screenshot replaces a file an earlier run left (a
-    /// playtest keeps nothing between runs, so two leave the same files);
-    /// a name this run already wrote still counts up
-    shots_replace: bool,
+    /// Pictures asked for (#2349), waiting for a frame
+    pictures: Vec<PictureAsk>,
+    /// Pictures copied and not yet heard of from the writer
+    pictures_out: usize,
+    /// Pictures that failed on the frame thread, for the next
+    /// [`Self::take_pictures_done`]
+    done_here: Vec<PictureDone>,
+    /// A picture was copied on a stepped clock: the frame waits for it, so
+    /// its event lands on the same frame every run
+    wait_pictures: bool,
 }
 
 struct Writer {
     jobs: Sender<Job>,
     back: Receiver<Staging>,
+    /// The pictures written, or why not
+    done: Receiver<PictureDone>,
     thread: std::thread::JoinHandle<Written>,
 }
 
@@ -376,77 +355,55 @@ impl FrameGrabs {
     /// frame skips every grab call.
     pub fn idle(&self) -> bool {
         self.asks.is_empty()
+            && self.pictures.is_empty()
             && self.record.is_none()
             && self.in_flight.is_empty()
-            && self.shots.is_empty()
     }
 
-    /// A screenshot for the next frame shown (#2349).
-    pub fn ask_shot(&mut self, ask: ShotAsk) {
-        self.shots.push(ask);
-    }
-
-    /// Screenshots replace what an earlier run left (a playtest's).
-    pub fn replace_old_shots(&mut self, replace: bool) {
-        self.shots_replace = replace;
-    }
-
-    /// Whether a screenshot is asked for or on its way to the disk.
-    pub fn shots_pending(&self) -> bool {
-        !self.shots.is_empty() || self.shots_out > 0 || !self.shot_results.is_empty()
-    }
-
-    /// What became of the screenshots since the last call: written, or
-    /// why not. Empty, and one branch, while none is out.
-    pub fn take_shot_results(&mut self) -> Vec<ShotDone> {
-        let mut done = std::mem::take(&mut self.shot_results);
-        if self.shots_out > 0 {
-            if let Some((_, back)) = &self.shots_done {
-                done.extend(back.try_iter());
-            }
-            self.shots_out = self.shots_out.saturating_sub(done.len());
+    /// A picture the player keeps (#2349), taken from the next frame.
+    pub fn ask_picture(&mut self, ask: PictureAsk) {
+        if self.finished {
+            self.done_here.push(PictureDone {
+                name: ask.name,
+                result: Err("the player is closing".into()),
+            });
+        } else {
+            self.pictures.push(ask);
         }
-        done
     }
 
-    /// Wait for every screenshot copied so far to be on the disk: a
-    /// stepped run's (a rendered playtest), where waiting costs nothing and
-    /// the event then fires on the same frame every run.
-    pub fn wait_for_shots(&mut self, device: &wgpu::Device) {
-        if self.shots_out == 0 {
-            return;
-        }
-        self.submitted();
-        let _ = flint_render::wait_for_gpu(device);
-        self.hand_over_ready();
-        let mut heard = Vec::new();
-        if let Some((_, back)) = &self.shots_done {
-            while heard.len() < self.shots_out {
-                match back.recv_timeout(Duration::from_secs(30)) {
-                    Ok(done) => heard.push(done),
-                    Err(_) => break,
+    /// The pictures the writer finished since the last call, and those
+    /// refused on the frame thread. On a stepped clock, after a frame that
+    /// copied one, it waits for the GPU and the writer first.
+    pub fn take_pictures_done(&mut self, device: &wgpu::Device) -> Vec<PictureDone> {
+        if std::mem::take(&mut self.wait_pictures) && self.pictures_out > 0 {
+            self.submitted();
+            let _ = flint_render::wait_for_gpu(device);
+            self.hand_over_ready();
+            while self.pictures_out > 0 {
+                match self.writer.as_ref().map(|w| w.done.recv()) {
+                    Some(Ok(done)) => {
+                        self.pictures_out -= 1;
+                        self.done_here.push(done);
+                    }
+                    _ => break,
                 }
             }
         }
-        self.shots_out -= heard.len();
-        self.shot_results.extend(heard);
+        if self.pictures_out > 0 {
+            if let Some(writer) = &self.writer {
+                for done in writer.done.try_iter() {
+                    self.pictures_out -= 1;
+                    self.done_here.push(done);
+                }
+            }
+        }
+        std::mem::take(&mut self.done_here)
     }
 
-    /// A screenshot that never reached the writer.
-    fn fail_shot(&mut self, file: String, why: &str, game_time: f64) {
-        tracing::warn!(target: "player", "[screenshot] {file}: {why}");
-        self.shot_results.push(ShotDone {
-            file,
-            result: Err(why.into()),
-            width: 0,
-            height: 0,
-            game_time,
-        });
-    }
-
-    /// Before the HUD pass: copy `texture`, the scene alone, for the
-    /// screenshots that asked for no UI (#2349). The same encoder as the
-    /// frame's, so it costs the frame one copy.
+    /// Before the HUD pass: copy the frame for each picture asked for with
+    /// `ui: false` (#2349), so the HUD, the UI documents and the debug
+    /// panels are left out. `texture` is the frame as the scene left it.
     pub fn before_hud(
         &mut self,
         device: &wgpu::Device,
@@ -455,103 +412,48 @@ impl FrameGrabs {
         copyable: bool,
         at: GrabClock,
     ) {
-        if self.finished || !self.shots.iter().any(|s| !s.ui) {
+        if self.finished || self.pictures.iter().all(|p| p.ui) {
             return;
         }
-        let (bare, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.shots)
+        let (bare, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pictures)
             .into_iter()
-            .partition(|s| !s.ui);
-        self.shots = rest;
-        if let Err(back) = self.copy_shots(device, encoder, texture, copyable, at, bare) {
-            // Every buffer is out: they wait for the next frame
-            self.shots.extend(back);
-        }
-    }
-
-    /// Copy `texture` for `shots` alone. `Err` hands them back when every
-    /// staging buffer is out.
-    fn copy_shots(
-        &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
-        copyable: bool,
-        at: GrabClock,
-        shots: Vec<ShotAsk>,
-    ) -> Result<(), Vec<ShotAsk>> {
-        if shots.is_empty() {
-            return Ok(());
-        }
+            .partition(|p| !p.ui);
+        self.pictures = kept;
         if !copyable {
-            for shot in shots {
-                self.fail_shot(shot.file, NOT_COPYABLE, at.game_time);
-            }
-            return Ok(());
+            self.refuse_pictures(bare, SURFACE_NOT_COPYABLE);
+            return;
         }
-        let Some(staging) = self.staging(device, texture.width(), texture.height()) else {
-            return Err(shots);
+        let facts = Facts {
+            frame: self.frames,
+            game_time: at.game_time,
+            wall: 0.0,
+            unix_ms: unix_ms(),
         };
-        let now = web_time::Instant::now();
-        let wall = now
-            .duration_since(*self.wall_start.get_or_insert(now))
-            .as_secs_f64();
-        self.shots_out += shots.len();
-        let outputs = shots
-            .into_iter()
-            .map(|s| Output::Shot {
-                dir: s.dir,
-                file: s.file,
-            })
-            .collect();
-        self.copy_out(encoder, texture, staging, at, wall, outputs);
-        Ok(())
+        let outputs = bare.into_iter().map(picture_output).collect();
+        if let Err(outputs) = self.copy_frame(device, encoder, texture, facts, outputs) {
+            // Every buffer is out: they wait for the next frame
+            self.pictures
+                .extend(outputs.into_iter().filter_map(|o| match o {
+                    Output::Picture { dir, stem, name } => Some(PictureAsk {
+                        dir,
+                        stem,
+                        name,
+                        ui: false,
+                    }),
+                    _ => None,
+                }));
+        } else if at.stepped {
+            self.wait_pictures = true;
+        }
     }
 
-    /// One copy of `texture` into `staging`, on its way back with `outputs`.
-    fn copy_out(
-        &mut self,
-        encoder: &mut wgpu::CommandEncoder,
-        texture: &wgpu::Texture,
-        staging: Staging,
-        at: GrabClock,
-        wall: f64,
-        outputs: Vec<Output>,
-    ) {
-        let (width, height) = (texture.width(), texture.height());
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &staging.buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(staging.padded_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.in_flight.push_back(InFlight {
-            staging,
-            format: texture.format(),
-            mapped: Arc::new(AtomicU8::new(0)),
-            asked: false,
-            facts: Facts {
-                frame: self.frames,
-                game_time: at.game_time,
-                wall,
-                unix_ms: unix_ms(),
-            },
-            outputs,
-        });
+    /// Pictures that can't be taken, with why, for scripts' events.
+    fn refuse_pictures(&mut self, pictures: Vec<PictureAsk>, why: &str) {
+        self.done_here
+            .extend(pictures.into_iter().map(|p| PictureDone {
+                name: p.name,
+                result: Err(why.to_string()),
+            }));
     }
 
     /// Before the frame's one submission, after the HUD: copy `texture`
@@ -566,16 +468,9 @@ impl FrameGrabs {
         at: GrabClock,
         place: &GrabPlace<'_>,
     ) {
-        // The screenshots with the HUD in (#2349): those without it were
-        // copied before it (`before_hud`)
-        let shots: Vec<ShotAsk> = match self.finished {
-            true => Vec::new(),
-            false => std::mem::take(&mut self.shots),
-        };
-        if self.finished || (self.asks.is_empty() && self.record.is_none()) {
-            if let Err(back) = self.copy_shots(device, encoder, texture, copyable, at, shots) {
-                self.shots = back;
-            }
+        if self.finished
+            || (self.asks.is_empty() && self.record.is_none() && self.pictures.is_empty())
+        {
             return;
         }
         self.frames += 1;
@@ -587,17 +482,13 @@ impl FrameGrabs {
             let clock = r.clock(at, now);
             r.due(clock).then_some(clock)
         });
-        if self.asks.is_empty() && record_due.is_none() {
-            if let Err(back) = self.copy_shots(device, encoder, texture, copyable, at, shots) {
-                self.shots = back;
-            }
+        if self.asks.is_empty() && record_due.is_none() && self.pictures.is_empty() {
             return;
         }
         if !copyable {
-            let why = NOT_COPYABLE;
-            for shot in shots {
-                self.fail_shot(shot.file, why, at.game_time);
-            }
+            let why = SURFACE_NOT_COPYABLE;
+            let pictures = std::mem::take(&mut self.pictures);
+            self.refuse_pictures(pictures, why);
             let asks = std::mem::take(&mut self.asks);
             if !asks.is_empty() {
                 self.send(Job::Refuse(asks, why.into()));
@@ -610,9 +501,8 @@ impl FrameGrabs {
         }
         let (width, height) = (texture.width(), texture.height());
         let Some(staging) = self.staging(device, width, height) else {
-            // Every buffer is out: a capture line and a screenshot wait for
-            // the next frame, the recording passes this one over
-            self.shots = shots;
+            // Every buffer is out: a capture line waits for the next frame,
+            // the recording passes this one over
             if record_due.is_some() {
                 if let Some(r) = &mut self.record {
                     r.skipped += 1;
@@ -649,12 +539,81 @@ impl FrameGrabs {
             r.taken += 1;
             outputs.push(Output::Record { n: r.taken, clock });
         }
-        self.shots_out += shots.len();
-        outputs.extend(shots.into_iter().map(|s| Output::Shot {
-            dir: s.dir,
-            file: s.file,
-        }));
-        self.copy_out(encoder, texture, staging, at, wall, outputs);
+        let pictures = std::mem::take(&mut self.pictures);
+        if at.stepped && !pictures.is_empty() {
+            self.wait_pictures = true;
+        }
+        outputs.extend(pictures.into_iter().map(picture_output));
+        let facts = Facts {
+            frame: self.frames,
+            game_time: at.game_time,
+            wall,
+            unix_ms: unix_ms(),
+        };
+        self.copy_into(staging, encoder, texture, facts, outputs);
+    }
+
+    /// Copy `texture` into a staging buffer for `outputs`, or hand them
+    /// back when every buffer is out.
+    fn copy_frame(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        facts: Facts,
+        outputs: Vec<Output>,
+    ) -> Result<(), Vec<Output>> {
+        match self.staging(device, texture.width(), texture.height()) {
+            Some(staging) => {
+                self.copy_into(staging, encoder, texture, facts, outputs);
+                Ok(())
+            }
+            None => Err(outputs),
+        }
+    }
+
+    fn copy_into(
+        &mut self,
+        staging: Staging,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        facts: Facts,
+        outputs: Vec<Output>,
+    ) {
+        let (width, height) = (staging.width, staging.height);
+        self.pictures_out += outputs
+            .iter()
+            .filter(|o| matches!(o, Output::Picture { .. }))
+            .count();
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging.buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(staging.padded_row),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.in_flight.push_back(InFlight {
+            staging,
+            format: texture.format(),
+            mapped: Arc::new(AtomicU8::new(0)),
+            asked: false,
+            facts,
+            outputs,
+        });
     }
 
     /// After the submission: ask for the new copies' maps.
@@ -692,26 +651,23 @@ impl FrameGrabs {
                 _ => {
                     let grab = self.in_flight.pop_front().expect("the front");
                     self.made -= 1;
-                    let mut lost = Vec::new();
-                    let asks = grab
-                        .outputs
-                        .into_iter()
-                        .filter_map(|o| match o {
-                            Output::Ask { id, reply, .. } => Some(CaptureAsk {
+                    let mut asks = Vec::new();
+                    for output in grab.outputs {
+                        match output {
+                            Output::Ask { id, reply, .. } => asks.push(CaptureAsk {
                                 id,
                                 name: AskName::Auto,
                                 reply,
                             }),
-                            Output::Record { .. } => None,
-                            Output::Shot { file, .. } => {
-                                lost.push(file);
-                                None
+                            Output::Picture { name, .. } => {
+                                self.pictures_out -= 1;
+                                self.done_here.push(PictureDone {
+                                    name,
+                                    result: Err("the frame's read-back failed".into()),
+                                });
                             }
-                        })
-                        .collect::<Vec<_>>();
-                    self.shots_out -= lost.len();
-                    for file in lost {
-                        self.fail_shot(file, "the frame's read-back failed", grab.facts.game_time);
+                            Output::Record { .. } => {}
+                        }
                     }
                     tracing::warn!(target: "player", "[capture] a frame's read-back failed");
                     if !asks.is_empty() {
@@ -748,14 +704,9 @@ impl FrameGrabs {
     }
 
     fn join_writer(&mut self) {
-        for shot in std::mem::take(&mut self.shots) {
-            tracing::warn!(
-                target: "player",
-                "[screenshot] {}: the player closed before the next frame",
-                shot.file
-            );
-        }
-        // Capture lines that never got a frame hear why
+        // Pictures and capture lines that never got a frame hear why
+        let pictures = std::mem::take(&mut self.pictures);
+        self.refuse_pictures(pictures, "the player closed before the next frame");
         let asks = std::mem::take(&mut self.asks);
         if !asks.is_empty() {
             self.send(Job::Refuse(
@@ -833,15 +784,7 @@ impl FrameGrabs {
 
     fn send(&mut self, job: Job) {
         let record = self.record.as_ref().map(|r| (r.dir.clone(), r.fps));
-        let done = self.shots_done.get_or_insert_with(mpsc::channel).0.clone();
-        let shots = ShotWriter {
-            done,
-            replace: self.shots_replace,
-            written: Vec::new(),
-        };
-        let writer = self
-            .writer
-            .get_or_insert_with(|| Writer::start(record, shots));
+        let writer = self.writer.get_or_insert_with(|| Writer::start(record));
         if writer.jobs.send(job).is_err() {
             self.failure
                 .get_or_insert_with(|| "the frame writer stopped".into());
@@ -849,85 +792,52 @@ impl FrameGrabs {
     }
 }
 
-/// Why a frame can't be read back at all.
-const NOT_COPYABLE: &str =
-    "the window's surface can't be copied on this adapter (no COPY_SRC, or it presents HDR)";
-
-/// The writer's share of the screenshots (#2349): where it says what
-/// became of each, and the names this run has written.
-struct ShotWriter {
-    done: Sender<ShotDone>,
-    replace: bool,
-    written: Vec<PathBuf>,
-}
-
-impl ShotWriter {
-    /// Write `png` as `file` in `dir`, or under the first of `-2`, `-3`...
-    /// that is free: a picture is never written over, except that a run
-    /// told to `replace` takes the names an earlier run left (never one of
-    /// its own). The file written, absolute.
-    #[allow(clippy::disallowed_methods)] // the player's own pictures folder, never a game's file
-    fn write(&mut self, dir: &Path, file: &str, png: &[u8]) -> Result<PathBuf, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
-        let (stem, extension) = file.rsplit_once('.').unwrap_or((file, "png"));
-        for n in 1..=MAX_SAME_NAME {
-            let path = match n {
-                1 => dir.join(file),
-                n => dir.join(format!("{stem}-{n}.{extension}")),
-            };
-            let path = std::path::absolute(&path).unwrap_or(path);
-            if self.written.contains(&path) {
-                continue;
-            }
-            let written = if self.replace {
-                flint_runtime::atomic_file::write_with(&path, |f| f.write_all(png))
-            } else {
-                // `create_new` takes the name or says it is taken, in one
-                // step: two players saving at once never share a file
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&path)
-                {
-                    Ok(mut f) => f.write_all(png).and_then(|()| f.flush()).inspect_err(|_| {
-                        let _ = std::fs::remove_file(&path);
-                    }),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => Err(e),
-                }
-            };
-            written.map_err(|e| format!("can't write {}: {e}", path.display()))?;
-            self.written.push(path.clone());
-            return Ok(path);
-        }
-        Err(format!(
-            "{MAX_SAME_NAME} pictures named {file} are in {} already",
-            dir.display()
-        ))
-    }
-}
-
-/// The most pictures of one name a folder is searched past.
-const MAX_SAME_NAME: u32 = 9999;
-
 impl Writer {
-    fn start(record: Option<(PathBuf, f64)>, shots: ShotWriter) -> Self {
+    fn start(record: Option<(PathBuf, f64)>) -> Self {
         let (jobs, inbox) = mpsc::channel::<Job>();
         let (give_back, back) = mpsc::channel::<Staging>();
+        let (say_done, done) = mpsc::channel::<PictureDone>();
         let thread = std::thread::Builder::new()
             .name("frame-grab-writer".into())
-            .spawn(move || write_all(inbox, give_back, record, shots))
+            .spawn(move || write_all(inbox, give_back, say_done, record))
             .expect("the frame writer's thread starts");
-        Self { jobs, back, thread }
+        Self {
+            jobs,
+            back,
+            done,
+            thread,
+        }
     }
+}
+
+/// Why nothing can be copied from a window whose surface isn't `COPY_SRC`.
+const SURFACE_NOT_COPYABLE: &str =
+    "the window's surface can't be copied on this adapter (no COPY_SRC; HDR output is one such)";
+
+fn picture_output(ask: PictureAsk) -> Output {
+    Output::Picture {
+        dir: ask.dir,
+        stem: ask.stem,
+        name: ask.name,
+    }
+}
+
+/// Write a picture whole in `dir` under the first free name (#2349).
+/// Returns its absolute path.
+fn write_picture(dir: &Path, stem: &str, png: &[u8]) -> Result<PathBuf, String> {
+    #[allow(clippy::disallowed_methods)]
+    // the player's own pictures folder, made on the writer thread
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("can't make the folder {}: {e}", dir.display()))?;
+    write_capture(&free_path(dir, stem), png)
 }
 
 /// The writer thread: every job in order, then `frames.ffconcat`.
 fn write_all(
     inbox: Receiver<Job>,
     give_back: Sender<Staging>,
+    say_done: Sender<PictureDone>,
     record: Option<(PathBuf, f64)>,
-    mut shots: ShotWriter,
 ) -> Written {
     let mut written = Written::default();
     let mut log = record
@@ -947,7 +857,13 @@ fn write_all(
                 let (w, h) = (grab.staging.width, grab.staging.height);
                 let rgb = read_rgb(&grab.staging, grab.format);
                 let _ = give_back.send(grab.staging);
-                let png = encode_png(&rgb, w, h);
+                // A picture alone is kept: it's worth the smaller file. A
+                // recording's frame is encoded fast, to keep up
+                let kept = grab
+                    .outputs
+                    .iter()
+                    .all(|o| matches!(o, Output::Picture { .. }));
+                let png = encode_png(&rgb, w, h, kept);
                 for output in grab.outputs {
                     match output {
                         Output::Ask {
@@ -993,6 +909,18 @@ fn write_all(
                                 }
                             }
                         }
+                        Output::Picture { dir, stem, name } => {
+                            let result = png
+                                .as_ref()
+                                .map_err(String::clone)
+                                .and_then(|bytes| write_picture(&dir, &stem, bytes))
+                                .map(|path| Saved {
+                                    path,
+                                    width: w,
+                                    height: h,
+                                });
+                            let _ = say_done.send(PictureDone { name, result });
+                        }
                         Output::Record { n, clock } => {
                             let Some(log) = log.as_mut().filter(|l| l.failure.is_none()) else {
                                 continue;
@@ -1005,30 +933,6 @@ fn write_all(
                                 }
                                 Err(why) => log.fail(why.clone()),
                             }
-                        }
-                        Output::Shot { dir, file } => {
-                            let result = png
-                                .as_ref()
-                                .map_err(String::clone)
-                                .and_then(|bytes| shots.write(&dir, &file, bytes));
-                            match &result {
-                                Ok(path) => tracing::info!(
-                                    target: "player",
-                                    "[screenshot] {} ({w}x{h} at t={:.3} s)",
-                                    path.display(),
-                                    grab.facts.game_time
-                                ),
-                                Err(why) => {
-                                    tracing::warn!(target: "player", "[screenshot] {file}: {why}")
-                                }
-                            }
-                            let _ = shots.done.send(ShotDone {
-                                file,
-                                result,
-                                width: w,
-                                height: h,
-                                game_time: grab.facts.game_time,
-                            });
                         }
                     }
                 }
@@ -1202,12 +1106,18 @@ fn read_rgb(staging: &Staging, format: wgpu::TextureFormat) -> Vec<u8> {
 }
 
 /// A PNG of `rgb`, fast compression: the writer keeps up with a recording
-/// before it saves bytes.
-fn encode_png(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+/// before it saves bytes. A picture the player keeps (`kept`) takes the
+/// default compression.
+fn encode_png(rgb: &[u8], width: u32, height: u32, kept: bool) -> Result<Vec<u8>, String> {
     use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
     let mut out = Vec::with_capacity(rgb.len() / 3);
-    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Adaptive)
+    let compression = if kept {
+        CompressionType::Default
+    } else {
+        CompressionType::Fast
+    };
+    PngEncoder::new_with_quality(&mut out, compression, FilterType::Adaptive)
         .write_image(rgb, width, height, image::ExtendedColorType::Rgb8)
         .map_err(|e| format!("the frame's PNG couldn't be encoded: {e}"))?;
     Ok(out)
@@ -1287,59 +1197,6 @@ impl super::PlayerApp {
 #[allow(clippy::disallowed_methods)] // makes and reads back a recording folder
 mod tests {
     use super::*;
-
-    /// A picture is never written over (#2349): a name taken gets `-2`,
-    /// `-3`. A run told to replace takes the names an earlier run left,
-    /// never one of its own.
-    #[test]
-    fn a_screenshot_takes_the_next_free_name() {
-        let dir = std::env::temp_dir().join(format!("flint-shots-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let (done, _heard) = mpsc::channel();
-        let mut keeps = ShotWriter {
-            done: done.clone(),
-            replace: false,
-            written: Vec::new(),
-        };
-        let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();
-        assert_eq!(
-            name(keeps.write(&dir, "skein.png", b"one").unwrap()),
-            "skein.png"
-        );
-        assert_eq!(
-            name(keeps.write(&dir, "skein.png", b"two").unwrap()),
-            "skein-2.png"
-        );
-        // Another run of the game: the folder is as the last left it
-        let mut later = ShotWriter {
-            done: done.clone(),
-            replace: false,
-            written: Vec::new(),
-        };
-        let third = later.write(&dir, "skein.png", b"three").unwrap();
-        assert!(third.is_absolute());
-        assert_eq!(name(third), "skein-3.png");
-        assert_eq!(std::fs::read(dir.join("skein.png")).unwrap(), b"one");
-        assert_eq!(std::fs::read(dir.join("skein-2.png")).unwrap(), b"two");
-
-        // A playtest: over what an earlier run left, then counting up
-        let mut playtest = ShotWriter {
-            done,
-            replace: true,
-            written: Vec::new(),
-        };
-        assert_eq!(
-            name(playtest.write(&dir, "skein.png", b"four").unwrap()),
-            "skein.png"
-        );
-        assert_eq!(
-            name(playtest.write(&dir, "skein.png", b"five").unwrap()),
-            "skein-2.png"
-        );
-        assert_eq!(std::fs::read(dir.join("skein.png")).unwrap(), b"four");
-        assert_eq!(std::fs::read(dir.join("skein-3.png")).unwrap(), b"three");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     fn line(text: &str) -> Map<String, Value> {
         serde_json::from_str(text).unwrap()

@@ -219,6 +219,29 @@ impl ScriptSync {
         Ok(path)
     }
 
+    /// Forget the scripts of entities no longer in `world` (#2347): a
+    /// spawned prefab's script is despawned with its entity, and without
+    /// this its instance stayed in the table, called every frame for an
+    /// entity that is gone, one more for every bolt fired.
+    pub fn forget_despawned(&mut self, world: &FlintWorld, engine: &mut ScriptEngine) {
+        if self.discovered.iter().all(|id| world.contains(*id)) {
+            return;
+        }
+        let gone: Vec<EntityId> = self
+            .discovered
+            .iter()
+            .copied()
+            .filter(|id| !world.contains(*id))
+            .collect();
+        for id in &gone {
+            self.discovered.remove(id);
+            self.located.remove(id);
+            self.failed_at_load.remove(id);
+            engine.scripts.remove(id);
+        }
+        self.to_reload.retain(|(id, _)| !gone.contains(id));
+    }
+
     /// Discover entities with `script` component and compile their scripts
     pub fn discover_and_load(&mut self, world: &FlintWorld, engine: &mut ScriptEngine) {
         if self.search.is_none() {

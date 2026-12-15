@@ -125,6 +125,16 @@ name = "under-water"
 scene = "tests/fixtures/scenes/underwater.scene.toml"
 args = ["--no-grid", "--time", "0.75"]
 
+# Not a style either: the sky seen from space (#2344). Stars all round, a
+# nebula, a galaxy's band and a ringed planet whose day side, like the
+# moon's in front of it, faces the sun; the planet shades its ring and the
+# ring lays its shadow across the day side. Every other sky case leaves
+# these fields unset, and they hold the sky as it was.
+[[case]]
+name = "space-sky"
+scene = "tests/fixtures/scenes/space_sky.scene.toml"
+args = ["--no-grid"]
+
 # Tron on a ground plane (#1181) is the reality package's since #1971:
 # packages/reality/goldens/reality.goldens.toml
 # --- packages' cases ----------------------------------------------------------

@@ -24,7 +24,7 @@ mod input;
 pub mod pad;
 pub mod pad_read;
 pub mod persist;
-mod picture;
+pub mod picture;
 pub mod response;
 pub mod rumble;
 pub mod state;
@@ -48,7 +48,6 @@ pub use persist::{
     check_slot_name, CorruptSave, Loaded, PersistentStore, SaveBackend, SaveDebounce, SaveText,
     DEFAULT_SLOT,
 };
-pub use picture::{picture_file_name, MAX_PICTURE_NAME};
 pub use response::{radial_deadzone, ResponseCurve};
 pub use rumble::{PadRumble, PadTarget, RumbleError, RumbleRequest, MAX_RUMBLE_SECONDS};
 pub use state::{GameState, GameStateMachine, StateConfig, StateError, SystemPolicy};
