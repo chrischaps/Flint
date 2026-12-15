@@ -31,6 +31,14 @@ impl Heightmap {
     /// Bilinear sample at normalized UV coordinates (0..1, 0..1).
     /// Returns interpolated height in [0..1].
     pub fn sample(&self, u: f32, v: f32) -> f32 {
+        self.sample_with(u, v, |_, _, h| h)
+    }
+
+    /// [`Heightmap::sample`] over the samples as `each` changes them: it
+    /// is handed each of the four the bilinear reads (column, row, height)
+    /// and answers the height to read there. What a map with something set
+    /// into it reads at one point without the whole map changed (#2304).
+    pub fn sample_with(&self, u: f32, v: f32, each: impl Fn(u32, u32, f32) -> f32) -> f32 {
         let u = u.clamp(0.0, 1.0);
         let v = v.clamp(0.0, 1.0);
 
@@ -45,10 +53,10 @@ impl Heightmap {
         let tx = fx - x0 as f32;
         let tz = fz - z0 as f32;
 
-        let h00 = self.get(x0, z0);
-        let h10 = self.get(x1, z0);
-        let h01 = self.get(x0, z1);
-        let h11 = self.get(x1, z1);
+        let h00 = each(x0, z0, self.get(x0, z0));
+        let h10 = each(x1, z0, self.get(x1, z0));
+        let h01 = each(x0, z1, self.get(x0, z1));
+        let h11 = each(x1, z1, self.get(x1, z1));
 
         let h0 = h00 * (1.0 - tx) + h10 * tx;
         let h1 = h01 * (1.0 - tx) + h11 * tx;

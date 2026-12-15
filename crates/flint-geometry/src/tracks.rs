@@ -58,6 +58,14 @@ pub const SPRAY: f32 = 1.6;
 /// texels a side, a ski's groove beaded along its length like a chain.
 pub const NARROWEST: f32 = 1.5;
 
+/// Cells along a page's side in its occupancy ([`TrackField::cells`]): 4,
+/// so a page's cells are 16 bits, 16 texels (0.8 m at the default texel) a
+/// side.
+pub const CELLS: u32 = 4;
+
+/// Texels along a cell's side.
+pub const CELL: u32 = PAGE / CELLS;
+
 /// A texel nothing has stamped: no depth, no disturbance, level.
 pub const EMPTY: [u8; 4] = [0, 0, NEUTRAL, NEUTRAL];
 
@@ -252,6 +260,9 @@ struct Page {
     dirty: Option<Rect>,
     /// The field's clock at its last stamp: the oldest goes first.
     used: u64,
+    /// Bit `cy * CELLS + cx` set where any texel of that cell of level 0
+    /// isn't [`EMPTY`] (#2274).
+    cells: u16,
 }
 
 impl Page {
@@ -262,6 +273,7 @@ impl Page {
                 .collect(),
             dirty: None,
             used,
+            cells: 0,
         }
     }
 
@@ -269,8 +281,10 @@ impl Page {
         self.dirty = Some(self.dirty.map_or(r, |d| d.union(r)));
     }
 
-    /// Levels 1 and on, made again over what changed at level 0.
+    /// Levels 1 and on, and the cells, made again over what changed at
+    /// level 0.
     fn settle(&mut self, r: Rect) {
+        self.occupy(r);
         for level in 1..LEVELS {
             let n = (PAGE >> level) as usize;
             let below = n * 2;
@@ -287,6 +301,29 @@ impl Page {
                         *o = ((sum + 2) / 4) as u8;
                     }
                     dst[y * n + x] = out;
+                }
+            }
+        }
+    }
+}
+
+impl Page {
+    /// The cells `r` touches looked at again: each set where any of its
+    /// texels holds something. A whole cell is read, so a cell is cleared
+    /// only when all of it is empty.
+    fn occupy(&mut self, r: Rect) {
+        let texels = &self.levels[0];
+        for cy in r.y0 / CELL..r.y1.div_ceil(CELL) {
+            for cx in r.x0 / CELL..r.x1.div_ceil(CELL) {
+                let full = (cy * CELL..(cy + 1) * CELL).any(|y| {
+                    let row = (y * PAGE + cx * CELL) as usize;
+                    texels[row..row + CELL as usize].iter().any(|t| *t != EMPTY)
+                });
+                let bit = 1u16 << (cy * CELLS + cx);
+                if full {
+                    self.cells |= bit;
+                } else {
+                    self.cells &= !bit;
                 }
             }
         }
@@ -576,6 +613,19 @@ impl TrackField {
             .map(Vec::as_slice)
     }
 
+    /// A page's occupancy as it stands after the last [`take_dirty`]: bit
+    /// `cy * CELLS + cx` set where any texel of that cell (`CELL` texels a
+    /// side of level 0, `cx` along x) isn't [`EMPTY`]. A coarser level's
+    /// texel is the rounded mean of the four below, so it is `EMPTY`
+    /// wherever every level-0 texel under it is: a cell clear here is clear
+    /// at every level, which lets the shader stop before reading the atlas
+    /// (#2274). 0 where no page is.
+    ///
+    /// [`take_dirty`]: Self::take_dirty
+    pub fn cells(&self, key: PageKey) -> u16 {
+        self.pages.get(&key).map_or(0, |p| p.cells)
+    }
+
     /// Whether a page is held.
     pub fn has(&self, key: PageKey) -> bool {
         self.pages.contains_key(&key)
@@ -759,6 +809,66 @@ mod tests {
             last[0][0]
         );
         assert!(last[0][0] > 0);
+    }
+
+    /// #2274: a cell clear in `cells` is clear at every level, so the
+    /// shader may stop there before reading a texel; a cell holding any
+    /// level-0 texel is set.
+    #[test]
+    fn a_pages_cells_hold_every_texel_it_draws_at_every_level() {
+        let mut f = field();
+        // A faint groove (a byte or two deep) beside a deep one, crossing
+        // a page's corner, so the mips round some cells to nothing
+        f.stamp(&Stamp::between([0.3, 0.4], [2.9, 3.0], 0.1, 0.002));
+        f.stamp(&Stamp::between([1.0, 2.5], [5.0, 2.7], 0.2, 0.3));
+        f.take_dirty();
+        let mut seen = 0;
+        for key in f.pages_over([-4.0, -4.0], [8.0, 8.0]) {
+            let cells = f.cells(key);
+            for level in 0..LEVELS {
+                let n = PAGE >> level;
+                let texels = f.level(key, level).unwrap();
+                for y in 0..n {
+                    for x in 0..n {
+                        // Level-0 texels under this one, and so its cells
+                        let (x0, y0) = ((x << level) / CELL, (y << level) / CELL);
+                        let (x1, y1) = (
+                            (((x + 1) << level) - 1) / CELL,
+                            (((y + 1) << level) - 1) / CELL,
+                        );
+                        let any = (y0..=y1)
+                            .any(|cy| (x0..=x1).any(|cx| cells & (1 << (cy * CELLS + cx)) != 0));
+                        let full = texels[(y * n + x) as usize] != EMPTY;
+                        assert!(!full || any, "{key:?} level {level} texel {x},{y}");
+                        if level == 0 {
+                            let bit = cells & (1 << (y / CELL * CELLS + x / CELL)) != 0;
+                            seen += full as usize;
+                            if full {
+                                assert!(bit);
+                            }
+                        }
+                    }
+                }
+            }
+            // A set cell holds something at level 0
+            let l0 = f.level(key, 0).unwrap();
+            for c in 0..CELLS * CELLS {
+                if cells & (1 << c) == 0 {
+                    continue;
+                }
+                let (cx, cy) = (c % CELLS, c / CELLS);
+                let any = (cy * CELL..(cy + 1) * CELL).any(|y| {
+                    (cx * CELL..(cx + 1) * CELL).any(|x| l0[(y * PAGE + x) as usize] != EMPTY)
+                });
+                assert!(any, "{key:?} cell {cx},{cy} set over nothing");
+            }
+            assert_ne!(
+                cells, 0xFFFF,
+                "{key:?}: a page with a groove across it has empty cells"
+            );
+        }
+        assert!(seen > 0);
+        assert_eq!(f.cells([40, 40]), 0, "no page");
     }
 
     #[test]

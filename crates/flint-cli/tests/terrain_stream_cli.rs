@@ -791,6 +791,66 @@ fn a_tiles_tracks_are_drawn_again_when_it_streams_back_in() {
     assert!(marked > 500, "only {marked} pixels show the tracks");
 }
 
+/// The tracks golden's slope (`packages/terrain/goldens/scenes/tracks.scene.toml`)
+/// drawn looking at `target` from 20 m, as RGB; `None` with no GPU.
+fn golden_tracks_at(name: &str, target: &str, extra: &[&str]) -> Option<image::RgbImage> {
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to draw the tracks on");
+        return None;
+    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("golden_tracks");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out_png = dir.join(format!("{name}.png"));
+    let out = Command::new(FLINT)
+        .current_dir(repo())
+        .args([
+            "render",
+            "packages/terrain/goldens/scenes/tracks.scene.toml",
+        ])
+        .args(["--scripts", "--no-grid", "--target", target])
+        .args(["--distance", "20", "--pitch", "30", "--yaw", "160"])
+        .args(["--width", "640", "--height", "360", "--output"])
+        .arg(&out_png)
+        .args(extra)
+        .output()
+        .expect("run flint");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("script error"), "{stderr}");
+    Some(image::open(&out_png).unwrap().to_rgb8())
+}
+
+/// #2274: snow with tracks somewhere on it, but none near where the camera
+/// looks, is the snow with none, to the byte. Its chunks with no page near
+/// draw through the plain stages, and a pixel of a tracked chunk that reads
+/// nothing is shaded as the plain stage shades it. Until then every pixel
+/// of a terrain with any page went through the tracked stage, and a pixel
+/// here came out a level apart. The same slope looked at down its carve
+/// shows the grooves, so its tracks were there to draw.
+#[test]
+fn snow_with_tracks_elsewhere_is_the_snow_with_none_to_the_byte() {
+    let bare = ["--set", "skiers.script.enabled=false"];
+    let Some(carve) = golden_tracks_at("carve", "10,3,-38", &[]) else {
+        return;
+    };
+    let carve_bare = golden_tracks_at("carve_bare", "10,3,-38", &bare).unwrap();
+    let marked = pixels_apart(&carve, &carve_bare);
+    assert!(marked > 500, "only {marked} pixels show the tracks");
+    let away = golden_tracks_at("away", "-40,3,-38", &[]).unwrap();
+    let away_bare = golden_tracks_at("away_bare", "-40,3,-38", &bare).unwrap();
+    let moved = away
+        .pixels()
+        .zip(away_bare.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(moved, 0, "{moved} pixels with no track near moved");
+}
+
 /// Stream Tracks' first frame as `flint playtest --render` draws it, as RGB.
 fn tracks_played(name: &str) -> image::RgbImage {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_tracks");

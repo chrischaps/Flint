@@ -596,22 +596,32 @@ fn the_cliffs_on_a_streamed_range_are_the_cliffs_drawn_whole() {
     }
 }
 
-/// Epic #1984's "together" on a range that streams: the Cliffs as a 2 x 2
-/// range with the close-out's forest rule added plant, tile by tile, the
-/// trees the Cliffs drawn whole plant beside their rock (#2280), each on
-/// one tile, at the same place; so no tile's tree stands in a piece or in
-/// the slot's way, though each tile places over its range's rock (#2279).
-/// Neither ticket's tests crossed the two.
+/// Epic #1984's "together" on a range that streams: a 2 x 2 Cliffs (#2279)
+/// with the close-out's forest rule added plants, tile by tile, the trees the Cliffs drawn whole plant beside
+/// their rock (#2280), each on one tile, at the same place and the same
+/// height, to the bit (#2304: a tile reads its range's heights carved, as
+/// the whole draws them); so no tile's tree stands in a piece or in the
+/// slot's way, though each tile places over its range's rock (#2279), and
+/// none is sunk into a bank. At the default `rock_clearance` and at 0,
+/// where a trunk stands against a face, in the bank's 0.4 m.
 #[test]
 fn a_streamed_ranges_forest_keeps_off_its_rock_as_the_whole_ones_does() {
-    let forest = "\n[[scatter]]\nname = \"forest\"\nmodel = \"pine\"\ndensity = 0.02\n\
-                  spacing = 4.0\nslope_max = 1.2\nscale = [0.8, 1.2]\n\
-                  collider = { radius = 0.25, height = 6.0 }\n";
-    let (dir, whole, tiles) = cliffs_whole_and_streamed_with(forest);
+    for clearance in ["", "rock_clearance = 0.0\n"] {
+        streamed_forest_stands_as_the_whole_ones(clearance);
+    }
+}
+
+/// The close-out's forest, its rule ending `more`, on the streamed Cliffs
+/// and the whole: the same trees, to the bit, none on the rock's ground.
+fn streamed_forest_stands_as_the_whole_ones(more: &str) {
+    let forest = format!(
+        "\n[[scatter]]\nname = \"forest\"\nmodel = \"pine\"\ndensity = 0.02\n\
+         spacing = 4.0\nslope_max = 1.2\nscale = [0.8, 1.2]\n\
+         collider = {{ radius = 0.25, height = 6.0 }}\n{more}"
+    );
+    let (dir, whole, tiles) = cliffs_whole_and_streamed_with(&forest);
     let _ = std::fs::remove_dir_all(&dir);
-    let at = |p: &crate::scatter::Placement| {
-        (p.name.clone(), p.position[0], p.position[2], p.position[1])
-    };
+    let at = |p: &crate::scatter::Placement| (p.name.clone(), p.position.map(f32::to_bits));
     let mut want: Vec<_> = crate::scatter::placed(&whole, None)
         .unwrap()
         .placements
@@ -626,36 +636,33 @@ fn a_streamed_ranges_forest_keeps_off_its_rock_as_the_whole_ones_does() {
     }
     want.sort_by(|a, b| a.0.cmp(&b.0));
     got.sort_by(|a, b| a.0.cmp(&b.0));
-    // The whole's forest beside the rock is #2280's 1,081 pines
+    // The whole's forest beside the rock is #2280's 1,081 pines (1,097 at
+    // no clearance)
     assert!(want.len() > 1000, "{}", want.len());
     assert_eq!(got.len(), want.len(), "a tree on two tiles, or on none");
     let mut most_dy = 0.0f32;
     for (g, w) in got.iter().zip(&want) {
         assert_eq!(g.0, w.0);
-        most_dy = most_dy.max((g.3 - w.3).abs());
-        assert_eq!(
-            (g.1.to_bits(), g.2.to_bits()),
-            (w.1.to_bits(), w.2.to_bits()),
-            "{} stands elsewhere on its tile",
-            g.0
-        );
+        let y = |p: &[u32; 3]| f32::from_bits(p[1]);
+        most_dy = most_dy.max((y(&g.1) - y(&w.1)).abs());
+    }
+    eprintln!(
+        "streamed cliffs forest ({more:?}): {} trees, most dy {most_dy}",
+        got.len()
+    );
+    // Where it stands, and how high: a tile's tree on its range's carved
+    // heights, as the whole's on its carved heightmap (#2304; before, a
+    // tile read the heights before the carve, 0.30 m low in a bank)
+    for (g, w) in got.iter().zip(&want) {
+        assert_eq!(g.1, w.1, "{} stands elsewhere on its tile", g.0);
     }
     // ...and none of them is in the rock: each tile's rock is the whole's,
     // so the range's keep is the whole's keep
     let rocks = tiles[0].rocks.as_ref().unwrap();
     let kept = got
         .iter()
-        .filter(|(_, x, z, _)| rocks.keeps(*x, *z, 0.0))
+        .filter(|(_, p)| rocks.keeps(f32::from_bits(p[0]), f32::from_bits(p[2]), 0.0))
         .count();
-    eprintln!(
-        "streamed cliffs forest: {} trees, most dy {most_dy}",
-        got.len()
-    );
-    // A tile stands its trees on the range's heights before the carve, the
-    // whole on its carved ones: the same where no bank reaches, and the
-    // clearance keeps trees nearly clear of the banks (1.9 cm here; with
-    // `rock_clearance = 0`, 0.30 m sunk into a bank: #2304)
-    assert!(most_dy < 0.05, "a tree {most_dy} m off the whole's height");
     assert_eq!(kept, 0, "trees on the rock's own ground");
 }
 
