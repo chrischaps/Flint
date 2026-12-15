@@ -191,6 +191,8 @@ pub mod web_page;
 #[cfg(target_arch = "wasm32")]
 mod web_perf;
 #[cfg(target_arch = "wasm32")]
+pub(crate) mod web_pictures;
+#[cfg(target_arch = "wasm32")]
 pub mod web_startup;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod world_dump;
@@ -479,6 +481,10 @@ pub struct PlayerApp {
     /// `--expression-listen`, and `--record` (`frame_grab.rs`). Never waited on.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) frame_grabs: frame_grab::FrameGrabs,
+    /// The web's pictures (#2351): the same copy, offered as a download
+    /// (`web_pictures.rs`).
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) web_pictures: web_pictures::WebPictures,
     /// How the run ends, and why it failed if it did
     outcome: state::Outcome,
     /// A windowless device for the tests that take a scene through a

@@ -126,12 +126,15 @@ fn water_surface_normal(world_pos: vec3<f32>, steepness: f32) -> vec3<f32> {
     return normalize(vec3<f32>(-g.x, 1.0, -g.z));
 }
 
-// The sun's light at `world_pos` when the scene is under water: what the
-// water above took from it on the way down, and (for the sun the cascades
-// follow) the caustics its surface throws. `L` points toward the sun. All
-// of the light where the scene has no water surface or the point is above
-// it.
-fn water_sun(world_pos: vec3<f32>, L: vec3<f32>, caustics: bool) -> vec3<f32> {
+// A sun's light at `world_pos` when the scene is under water: what the
+// water above took from it on the way down, and the caustics its surface
+// throws. `L` points toward the sun. `caustics` is how much of the net it
+// carries, 0 to 1: a sun's shadow factor where it has cascades (so the net
+// softens and fades through the penumbra instead of running sharp up to
+// the shadow's edge, #2318), 1 where it has none, 0 for a surface that is
+// the water (the ocean takes only the tint). All of the light where the
+// scene has no water surface or the point is above it.
+fn water_sun(world_pos: vec3<f32>, L: vec3<f32>, caustics: f32) -> vec3<f32> {
     if (lights.water_flags.x < 0.5) {
         return vec3<f32>(1.0);
     }
@@ -140,13 +143,14 @@ fn water_sun(world_pos: vec3<f32>, L: vec3<f32>, caustics: bool) -> vec3<f32> {
         return vec3<f32>(1.0);
     }
     var light = water_reach(depth / max(L.y, 0.2));
-    if (caustics && lights.caustics.x > 0.0) {
+    if (caustics > 0.0 && lights.caustics.x > 0.0) {
         let across = water_across(world_pos, water_axes(L));
         // Sharp under the surface, softer and fainter with depth; nothing
         // in the first hand's width, where the surface itself would be
         let deep = depth / (depth + max(lights.caustics.w, 0.01));
-        let strength = lights.caustics.x * saturate(depth * 4.0) * (1.0 - deep);
-        let net = water_caustic_net(across, lights.caustics.z, 0.05 + 0.5 * deep);
+        let lit = saturate(caustics);
+        let strength = lights.caustics.x * saturate(depth * 4.0) * (1.0 - deep) * lit;
+        let net = water_caustic_net(across, lights.caustics.z, 0.05 + 0.5 * deep + 0.5 * (1.0 - lit));
         light = light * mix(1.0, net, saturate(strength));
     }
     return light;

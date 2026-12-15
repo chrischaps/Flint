@@ -401,9 +401,10 @@ impl Expansions {
 /// A model whose mesh is already in the renderer's cache is drawn from it.
 /// One that expanded into nodes expands again for the new entity: from the
 /// import `expansions` holds, else its file is read once more and the
-/// import kept. A scene entry ([`load_models_from_world`]) reads every
-/// cached file again to see whether it expands; a chunk or a spawn, which
-/// may come every frame, reads only what [`Expansions`] says expanded.
+/// import kept. A scene entry ([`load_models_from_world`]) reads each
+/// cached file once more to see whether it expands (once a load, however
+/// many entities name it, #2383); a chunk or a spawn, which may come every
+/// frame, reads only what [`Expansions`] says expanded.
 pub fn load_models_of(
     world: &mut FlintWorld,
     ids: &[EntityId],
@@ -441,8 +442,9 @@ pub fn model_assets_of(world: &FlintWorld, ids: &[EntityId]) -> Vec<(EntityId, S
 
 /// The models of `ids`, each found, imported, expanded and uploaded. A
 /// cached mesh's file is read again, to see whether it expands, only when
-/// `recheck(asset)` says so. `expansion_cache` holds the import of each
-/// asset that expanded, by name, for the next entity of it.
+/// `recheck(asset)` says so, and at most once a call (#2383).
+/// `expansion_cache` holds the import of each asset that expanded, by
+/// name, for the next entity of it.
 #[allow(clippy::too_many_arguments)]
 fn load_models(
     world: &mut FlintWorld,
@@ -462,6 +464,12 @@ fn load_models(
     // file read again for another copy (an animated model, which keeps its
     // import) draws from that upload, not from one of its own (#1832)
     let mut uploaded = std::collections::HashSet::new();
+    // The assets whose file this call has read and found not to expand
+    // (or found no file for): the next entity of one draws from the cache
+    // with no file touched. Each copy read it again, so 81,487 scattered
+    // trees of two GLBs added 18 s to a load (#2383). Per call, so a
+    // reload still reads each file once, in case it changed (#331, #624)
+    let mut flat = std::collections::HashSet::new();
 
     // Pass 1: Collect entity-model pairs (can't mutate world while iterating)
     // Also collect whether each entity has an animator component (for animated expansion)
@@ -521,9 +529,13 @@ fn load_models(
             // --watch`) is the same case for a lone figure: the cache keeps
             // the GLB from the first load, and expanding it there made the
             // figure vanish (#331).
+            // Nor for one this call already read and found flat (#2383): an
+            // asset that expanded is in `expansion_cache` above, so what
+            // is left of the second copy on is the cache's draw
             let file = if renderer.mesh_cache().is_procedural(asset_name)
                 || renderer.feature_holds_model(asset_name)
                 || !recheck(asset_name)
+                || !flat.insert(asset_name.clone())
             {
                 None
             } else {
@@ -701,6 +713,8 @@ fn load_models(
                     node_map = Some(nmap);
                 } else {
                     renderer.load_model(device, queue, asset_name, &import_result);
+                    // Read this call: the next copy needn't read it again
+                    flat.insert(asset_name.clone());
                     was_expanded = false;
                     kept_result = None;
                     node_map = None;

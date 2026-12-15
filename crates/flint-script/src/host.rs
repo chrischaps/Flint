@@ -103,6 +103,14 @@ pub trait ScriptHost {
     fn reset_style_history(&mut self) {
         self.unsupported("reset_style_history");
     }
+    /// `set_water` and `clear_water` (#2317): the scene's water from now on.
+    fn set_water(&mut self, water: flint_scene::Water) {
+        self.unsupported("set_water");
+    }
+    /// `set_ambient` (#2317): the hemisphere ambient from now on, linear.
+    fn set_ambient(&mut self, sky: [f32; 3], ground: [f32; 3]) {
+        self.unsupported("set_ambient");
+    }
     fn set_camera_cut_detection(&mut self, enabled: bool) {
         self.unsupported("set_camera_cut_detection");
     }
@@ -232,6 +240,8 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         } => host.tween_post_style_param(style, param, target, seconds, easing),
         C::ResetPostStyle { style } => host.reset_post_style(style),
         C::ResetStyleHistory => host.reset_style_history(),
+        C::SetWater { water } => host.set_water(water),
+        C::SetAmbient { sky, ground } => host.set_ambient(sky, ground),
         C::SetCameraCutDetection { enabled } => host.set_camera_cut_detection(enabled),
         C::Rumble {
             pad,
@@ -294,6 +304,8 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::TweenPostStyleParam { .. } => "tween_post_style_param",
         C::ResetPostStyle { .. } => "reset_post_style",
         C::ResetStyleHistory => "reset_style_history",
+        C::SetWater { .. } => "set_water",
+        C::SetAmbient { .. } => "set_ambient",
         C::SetCameraCutDetection { .. } => "set_camera_cut_detection",
         C::Rumble { .. } => "rumble",
         C::SetLook { .. } => "set_look",

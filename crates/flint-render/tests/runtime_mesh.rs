@@ -2621,6 +2621,66 @@ fn copies_of_a_node_expanded_model_share_one_upload() {
     );
 }
 
+/// A model that doesn't expand is read once a load however many entities
+/// name it (#2383). Each copy after the first found the mesh cached and
+/// read the file again to see whether it expanded, then threw the answer
+/// away: 81,487 scattered trees of two 7 KB GLBs added 18 s to a load. A
+/// reload into the same renderer still reads it, once, in case it changed.
+#[test]
+fn copies_of_a_model_that_does_not_expand_read_its_file_once_a_load() {
+    use flint_core::frame_notes::{self, FrameNote, NoteKind};
+    use flint_render::model_loader::{load_models_from_world, ModelLoadConfig};
+    let gpu = gpu_or_skip!();
+    let demo = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/scenes/x.scene.toml"
+    );
+    let config = ModelLoadConfig::from_scene_path(demo);
+    let pines = |n: usize| {
+        let mut world = FlintWorld::new();
+        for i in 0..n {
+            let id = world.spawn(format!("pine_{i}")).unwrap();
+            let mut model = toml::Table::new();
+            model.insert("asset".into(), "pine".into());
+            world.set_component(id, "model", model.into()).unwrap();
+        }
+        world
+    };
+    // The model loads this thread notes: the file read, each time
+    let reads = |renderer: &mut SceneRenderer, world: &mut FlintWorld| {
+        frame_notes::listen(true);
+        let loaded = load_models_from_world(world, renderer, gpu.device, gpu.queue, &config);
+        let mut notes: Vec<FrameNote> = Vec::new();
+        let dropped = frame_notes::take(&mut notes);
+        frame_notes::listen(false);
+        let read = notes
+            .iter()
+            .filter(|n| n.kind == NoteKind::ModelLoad && n.detail.contains("pine"))
+            .count();
+        (read + dropped as usize, loaded)
+    };
+
+    let mut renderer = gpu.renderer();
+    let mut world = pines(200);
+    let (first, loaded) = reads(&mut renderer, &mut world);
+    assert_eq!(first, 1, "200 pines read pine.glb once");
+    assert!(loaded.models.iter().all(|m| !m.was_expanded));
+    assert_eq!(world.entity_count(), 200, "no pine expanded into nodes");
+    for id in world.ids_by_name() {
+        assert_eq!(
+            world.view(id, "model").opt_str("asset"),
+            Some("pine"),
+            "{id:?} keeps its model and draws it from the cache"
+        );
+    }
+    assert!(renderer.mesh_cache().contains("pine"));
+
+    // A reload: the mesh is cached, and the file is read once to see
+    // whether it changed into a model that expands (#331, #624)
+    let (again, _) = reads(&mut renderer, &mut pines(200));
+    assert_eq!(again, 1, "a reload reads pine.glb once, not once a pine");
+}
+
 /// A scene's `grass_ground` loads through `flint_grass::render::load_scene_grass_ground`,
 /// the one loader the player, `flint render` and the scene viewer share
 /// (#332: the viewer had none, so `flint edit` showed a meadow bare). Its

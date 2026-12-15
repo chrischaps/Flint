@@ -112,13 +112,24 @@ fn document() -> Option<web_sys::Document> {
 /// `?perf=1`'s Save trace button asks for): a blob behind a link clicked
 /// once, the object URL let go after.
 pub(super) fn download_text(name: &str, text: &str) -> Result<(), String> {
-    let document = document().ok_or("no document")?;
     let parts = js_sys::Array::of1(&wasm_bindgen::JsValue::from_str(text));
     let options = web_sys::BlobPropertyBag::new();
     options.set_type("application/json");
     let blob = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)
         .map_err(|e| format!("a blob of the trace: {e:?}"))?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob)
+    download_blob(name, &blob)
+}
+
+/// Offer `blob` to the viewer as a file named `name`: a trace (#1097), a
+/// picture (#2351). The object URL is let go a minute on, not at once:
+/// Firefox could lose a download whose URL went before it began.
+///
+/// A browser that asks before a download, or a sandboxed frame without
+/// `allow-downloads`, says nothing to the page: `Ok` means offered.
+pub(super) fn download_blob(name: &str, blob: &web_sys::Blob) -> Result<(), String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let document = window.document().ok_or("no document")?;
+    let url = web_sys::Url::create_object_url_with_blob(blob)
         .map_err(|e| format!("an object URL: {e:?}"))?;
     let link: web_sys::HtmlAnchorElement = document
         .create_element("a")
@@ -128,7 +139,15 @@ pub(super) fn download_text(name: &str, text: &str) -> Result<(), String> {
     link.set_href(&url);
     link.set_download(name);
     link.click();
-    let _ = web_sys::Url::revoke_object_url(&url);
+    let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 60_000)
+        .is_err()
+    {
+        // No timer: the URL lives as long as the page, a few MB at most
+    }
     Ok(())
 }
 

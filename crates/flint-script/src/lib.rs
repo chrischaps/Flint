@@ -41,7 +41,7 @@ pub mod ui;
 
 pub use context::MusicClock;
 pub use context::StateScope;
-pub use context::{CameraOverrides, FrameRequests, PostProcessOverrides};
+pub use context::{CameraOverrides, FrameRequests, PostProcessOverrides, SceneEnvironment};
 pub use context::{DrawCommand, DrawItem};
 use context::{InputSnapshot, ScriptCommand};
 pub use engine::output::FnTime;
@@ -442,6 +442,13 @@ impl ScriptSystem {
     /// for [`drain_commands`](Self::drain_commands).
     pub fn drain_before_steps(&mut self) -> Vec<ScriptCommand> {
         self.engine.drain_before_steps()
+    }
+
+    /// The scene's water and ambient as its `[environment]` says them
+    /// (#2317), for `get_water()` and `get_ambient()`: a host calls it at
+    /// each scene's entry, before its scripts start.
+    pub fn set_scene_environment(&mut self, env: Option<&flint_scene::EnvironmentDef>) {
+        crate::lock_or_recover(&self.engine.ctx).environment = SceneEnvironment::of(env);
     }
 
     /// The quality settings in force, for `get_quality()`.

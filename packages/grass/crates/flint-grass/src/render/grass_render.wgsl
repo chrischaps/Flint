@@ -12,7 +12,9 @@
 // wooze_noise.wgsl is prepended (grass_pipeline.rs), for the comb of woozy
 // grass (#252), and the lights' files (wgsl_sources.rs), local_lights.wgsl
 // among them for the lanterns (#1048). Group 0's transform and `clip_of` are
-// mesh_vertex.wgsl's (#1244).
+// mesh_vertex.wgsl's (#1244). The scene's water (#2318) reaches the blades
+// as it reaches meshes: the sun through `water_sun`, the lanterns through
+// `local_lights.wgsl`'s `water_reach`.
 
 struct GrassRenderUniforms {
     wind_direction: vec3<f32>,
@@ -408,8 +410,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0)
         let glint = pow(max(dot(face, half_way), 0.0), 40.0) * grass.gloss * (1.0 - soft) * height;
 
         // Over PI, as the ground's Lambert is: the field is as bright as
-        // the ground it grows from
-        let sunlight = sun.color * (sun.intensity * shadow / PI);
+        // the ground it grows from. Under the scene's water, what the
+        // water above left of the sun and its caustics, as on the ground
+        // (#2318; exactly 1 dry)
+        let sunlight = sun.color * water_sun(in.world_pos, light_dir, shadow)
+            * (sun.intensity * shadow / PI);
         lit += sunlight * (diffuse + through) * mix(open, 1.0, 0.4);
         sheen = sunlight * glint * 1.5;
     }

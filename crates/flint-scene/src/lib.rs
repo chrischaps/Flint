@@ -5,6 +5,7 @@
 
 mod diagnose;
 mod edit;
+mod environment;
 mod format;
 mod loader;
 pub mod patcher;
@@ -18,6 +19,7 @@ pub use diagnose::{
     AssetReference, Located, REFUSES_THE_LOAD,
 };
 pub use edit::{SceneEdit, SceneScalar};
+pub use environment::{Water, DEFAULT_AMBIENT_GROUND, DEFAULT_AMBIENT_SKY};
 pub use flint_core::diagnostic::{self, Diagnostic, Severity};
 pub use format::{
     add_legacy_style_keys, fold_legacy_style_keys, legacy_style_keys, CameraDef, EntityDef,
