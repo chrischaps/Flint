@@ -290,16 +290,9 @@ impl PlayerApp {
 
         // Skybox path, ambient and shading levers
         self.scene.skybox_path = env.and_then(|e| e.skybox.clone());
-        self.scene.ambient = env.and_then(|e| {
-            (e.ambient_sky.is_some() || e.ambient_ground.is_some()).then(|| {
-                (
-                    e.ambient_sky
-                        .unwrap_or(flint_render::LightUniforms::DEFAULT_AMBIENT_SKY),
-                    e.ambient_ground
-                        .unwrap_or(flint_render::LightUniforms::DEFAULT_AMBIENT_GROUND),
-                )
-            })
-        });
+        self.scene.ambient = env.and_then(|e| e.ambient());
+        // What scripts' get_water() and get_ambient() start from (#2317)
+        self.core.script.set_scene_environment(env);
         self.scene.diffuse_wrap = env.and_then(|e| e.diffuse_wrap);
         self.scene.oren_nayar = env.and_then(|e| e.oren_nayar);
         self.scene.sheen = env.and_then(|e| {

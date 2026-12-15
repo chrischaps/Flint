@@ -35,68 +35,33 @@ pub struct LightingLevers {
     pub sheen_strength: f32,
 }
 
-/// The water a scene is under: what `[environment]` says of it (#2313).
-/// Light that goes through it loses `absorption` of each colour a metre (a
-/// lamp's on its way to a surface, the sun's from `surface` down), and under
-/// `surface` the first sun's light carries the caustics a rippled surface
-/// throws. The default is no water: every lit shader's arithmetic comes to
-/// what it was.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Water {
-    /// What a metre of the water takes of red, green and blue (water takes
-    /// red first: about `[0.35, 0.06, 0.03]` for clear water)
-    pub absorption: [f32; 3],
-    /// The height of its surface. `None`: lamps lose light to the water,
-    /// and the sun is as it was (no depth to measure, no caustics)
-    pub surface: Option<f32>,
-    /// The caustics' strength, 0 to 1
-    pub caustics: f32,
-    /// Metres across the pattern's longest ripple
-    pub caustics_scale: f32,
-    /// How fast the pattern moves; 1 is a light breeze
-    pub caustics_speed: f32,
-    /// Metres down at which the caustics are half gone and soft
-    pub caustics_depth: f32,
-}
+/// The water a scene is under (#2313): the scene format's own type, which
+/// scripts' `set_water` hands over too (#2317).
+pub use flint_scene::Water;
 
-impl Default for Water {
-    fn default() -> Self {
-        Self {
-            absorption: [0.0; 3],
-            surface: None,
-            caustics: 0.0,
-            caustics_scale: 2.5,
-            caustics_speed: 1.0,
-            caustics_depth: 12.0,
-        }
+/// The three uniform rows `water` is in the shaders: `water`, `caustics`
+/// (its phase the clock's) and `water_flags`. The default is all zeros, as
+/// `LightUniforms::zeroed()` has them.
+fn water_rows(water: &Water, clock: f32) -> [[f32; 4]; 3] {
+    if water.is_none() {
+        return [[0.0; 4]; 3];
     }
-}
-
-impl Water {
-    /// The three uniform rows it is in the shaders: `water`, `caustics` (its
-    /// phase the clock's) and `water_flags`. The default is all zeros, as
-    /// `LightUniforms::zeroed()` has them.
-    fn rows(&self, clock: f32) -> [[f32; 4]; 3] {
-        if *self == Self::default() {
-            return [[0.0; 4]; 3];
-        }
-        let [r, g, b] = self.absorption.map(|a| a.max(0.0));
+    let [r, g, b] = water.absorption.map(|a| a.max(0.0));
+    [
+        [r, g, b, water.surface.unwrap_or(0.0)],
         [
-            [r, g, b, self.surface.unwrap_or(0.0)],
-            [
-                self.caustics.clamp(0.0, 1.0),
-                1.0 / self.caustics_scale.max(0.01),
-                clock * self.caustics_speed,
-                self.caustics_depth.max(0.01),
-            ],
-            [
-                if self.surface.is_some() { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
-                0.0,
-            ],
-        ]
-    }
+            water.caustics.clamp(0.0, 1.0),
+            1.0 / water.caustics_scale.max(0.01),
+            clock * water.caustics_speed,
+            water.caustics_depth.max(0.01),
+        ],
+        [
+            if water.surface.is_some() { 1.0 } else { 0.0 },
+            0.0,
+            0.0,
+            0.0,
+        ],
+    ]
 }
 
 /// The light uniforms, their GPU binding, and the scene's lighting levers.
@@ -387,7 +352,7 @@ impl LightState {
     /// The water's rows into the uniforms, its caustics at this frame's
     /// clock.
     fn write_water(&mut self) {
-        let [water, caustics, flags] = self.water.rows(self.clock);
+        let [water, caustics, flags] = water_rows(&self.water, self.clock);
         self.uniforms.water = water;
         self.uniforms.caustics = caustics;
         self.uniforms.water_flags = flags;
@@ -1302,7 +1267,7 @@ mod tests {
     fn no_water_is_the_zeroed_uniforms_and_the_caustics_run_on_the_clock() {
         // No water writes what `LightUniforms::zeroed()` holds, so a dry
         // scene's uniforms are the bytes they were before #2313
-        assert_eq!(Water::default().rows(123.0), [[0.0; 4]; 3]);
+        assert_eq!(water_rows(&Water::default(), 123.0), [[0.0; 4]; 3]);
         let water = Water {
             absorption: [0.35, -1.0, 0.03],
             surface: Some(2.0),
@@ -1311,7 +1276,7 @@ mod tests {
             caustics_speed: 0.5,
             caustics_depth: 6.0,
         };
-        let [rgb, caustics, flags] = water.rows(10.0);
+        let [rgb, caustics, flags] = water_rows(&water, 10.0);
         // A negative absorption would brighten light: none
         assert_eq!(rgb, [0.35, 0.0, 0.03, 2.0]);
         assert_eq!(caustics, [1.0, 0.25, 5.0, 6.0]);
@@ -1321,7 +1286,7 @@ mod tests {
             surface: None,
             ..water
         };
-        assert_eq!(lamps.rows(0.0)[2], [0.0; 4]);
+        assert_eq!(water_rows(&lamps, 0.0)[2], [0.0; 4]);
     }
 
     #[test]
