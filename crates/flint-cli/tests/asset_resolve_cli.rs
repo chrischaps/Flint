@@ -136,7 +136,11 @@ fn every_asset_field(registry: &SchemaRegistry) -> (toml::Table, BTreeSet<String
 
 #[test]
 fn every_asset_field_the_engine_declares_is_a_reference_resolve_reports() {
-    let registry = SchemaRegistry::load_from_directories(&[engine_schemas()]).unwrap();
+    // The registry the command reads with that flag: the kernel's schemas
+    // and every package's beside them (#1332), not `schemas/` alone, which
+    // lost the terrain's, particles' and audio's fields to their packages
+    // (#2218)
+    let (registry, _) = SchemaRegistry::resolve(None, &[engine_schemas()]).unwrap();
     let (scene, expected) = every_asset_field(&registry);
     // Today's engine schemas: well past the four fields resolve once read
     assert!(expected.len() >= 19, "{expected:?}");
