@@ -10,6 +10,7 @@ use web_time::Instant;
 
 use crate::debug_keys::DebugKeysConfig;
 use crate::response::{radial_deadzone, ResponseCurve};
+use crate::tilt::{TiltAxis, TiltState, DEFAULT_TILT_DEADZONE, DEFAULT_TILT_RANGE};
 use crate::touch_controls::{TouchControls, TouchControlsConfig};
 use winit::keyboard::KeyCode;
 
@@ -245,6 +246,30 @@ pub enum Binding {
     Swipe {
         direction: SwipeDirection,
     },
+    /// The device's tilt (#2404, [`crate::tilt`]): a phone leaned in the
+    /// hands. `axis = "roll"` (turned like a steering wheel, clockwise
+    /// positive) or `"pitch"` (the top tipped away, positive) for an
+    /// `axis1d` action, `"both"` (roll on x, pitch on y) for an `axis2d`
+    /// one. Degrees from the last recenter: 0 within `deadzone` of
+    /// `neutral_roll` / `neutral_pitch`, 1 at `range`, shaped by `curve`
+    /// (round for `both`, as a stick's).
+    Tilt {
+        axis: TiltAxis,
+        #[serde(default = "default_tilt_deadzone")]
+        deadzone: f32,
+        #[serde(default = "default_tilt_range")]
+        range: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        neutral_roll: f32,
+        #[serde(default, skip_serializing_if = "is_zero")]
+        neutral_pitch: f32,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert_roll: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        invert_pitch: bool,
+        #[serde(default, skip_serializing_if = "ResponseCurve::is_linear")]
+        curve: ResponseCurve,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,6 +381,18 @@ fn default_outer_deadzone() -> f32 {
 
 fn is_zero(v: &f32) -> bool {
     *v == 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn default_tilt_deadzone() -> f32 {
+    DEFAULT_TILT_DEADZONE
+}
+
+fn default_tilt_range() -> f32 {
+    DEFAULT_TILT_RANGE
 }
 
 impl InputConfig {
@@ -524,6 +561,8 @@ pub struct InputState {
     gamepad_connected: bool,
     /// The host says the device is touch-first (#660).
     touch_device: bool,
+    /// The device's tilt and its neutral (#2404).
+    tilt: TiltState,
 
     /// While set, every pad reads as idle ([`InputState::hold_gamepads`]).
     gamepads_held: bool,
@@ -572,6 +611,7 @@ impl InputState {
             last_device: InputDevice::Keyboard,
             gamepad_connected: false,
             touch_device: false,
+            tilt: TiltState::default(),
             gamepads_held: false,
             gamepad_buttons_swallowed: HashSet::new(),
         }
@@ -602,6 +642,41 @@ impl InputState {
 
     pub fn set_touch_device(&mut self, touch_first: bool) {
         self.touch_device = touch_first;
+    }
+
+    /// A reading of the device's orientation (#2404): gravity in the
+    /// screen's frame, as [`crate::tilt::screen_gravity`] makes it from a
+    /// browser's `deviceorientation`. The host calls it as readings come.
+    pub fn process_device_gravity(&mut self, gravity: [f32; 3]) {
+        self.tilt.set_gravity(gravity);
+    }
+
+    /// A stand-in for the device (an input script's `tilt`, `--tilt`): it
+    /// reads `roll` and `pitch` degrees from its neutral from now on.
+    pub fn set_tilt_angles(&mut self, roll: f32, pitch: f32) {
+        self.tilt.set_angles(roll, pitch);
+    }
+
+    /// The device as it is held now is rest (a script's `tilt_recenter()`,
+    /// the web page's Begin). Before any reading, the first one is.
+    pub fn tilt_recenter(&mut self) {
+        self.tilt.recenter();
+    }
+
+    /// The device has given its tilt: a phone that allows it, or a
+    /// stand-in. False on a desktop and after a refused permission.
+    pub fn tilt_available(&self) -> bool {
+        self.tilt.available()
+    }
+
+    /// `(roll, pitch)`, degrees from the neutral; `(0, 0)` with no device.
+    pub fn tilt_angles(&self) -> (f32, f32) {
+        self.tilt.angles()
+    }
+
+    /// The tilt as it is held, readings and neutral.
+    pub fn tilt(&self) -> &TiltState {
+        &self.tilt
     }
 
     pub fn config(&self) -> &InputConfig {
@@ -1369,6 +1444,14 @@ impl InputState {
                 let (x, y) = self.binding_vec2(binding);
                 (x * x + y * y).sqrt()
             }
+            Binding::Tilt { axis, .. } => {
+                let (x, y) = self.tilt_push(binding);
+                match axis {
+                    TiltAxis::Roll => x,
+                    TiltAxis::Pitch => y,
+                    TiltAxis::Both => (x * x + y * y).sqrt(),
+                }
+            }
             Binding::TouchZone { zone, scale } => {
                 let any_in_zone = self
                     .touches
@@ -1565,6 +1648,9 @@ impl InputState {
                 (0.0, 0.0)
             };
         }
+        if let Binding::Tilt { .. } = binding {
+            return self.tilt_push(binding);
+        }
         let Binding::GamepadStick {
             gamepad,
             deadzone,
@@ -1585,6 +1671,55 @@ impl InputState {
         let (x, y) = radial_deadzone(x, y, *deadzone, *outer, curve);
         let sign = |inverted: bool| if inverted { -1.0 } else { 1.0 };
         (x * sign(*invert_x) * scale, y * sign(*invert_y) * scale)
+    }
+
+    /// A tilt binding's push, `(roll, pitch)` each -1 to 1 (#2404): a
+    /// `roll` or `pitch` binding's other half is 0, and `both` is round,
+    /// as a stick's push.
+    fn tilt_push(&self, binding: &Binding) -> (f32, f32) {
+        let Binding::Tilt {
+            axis,
+            deadzone,
+            range,
+            neutral_roll,
+            neutral_pitch,
+            invert_roll,
+            invert_pitch,
+            curve,
+        } = binding
+        else {
+            return (0.0, 0.0);
+        };
+        let (roll, pitch) = self.tilt.angles();
+        let sign = |inverted: bool| if inverted { -1.0 } else { 1.0 };
+        let (x, y) = match axis {
+            TiltAxis::Roll => (
+                curve.signed(crate::tilt::tilt_axis_value(
+                    roll,
+                    *neutral_roll,
+                    *deadzone,
+                    *range,
+                )),
+                0.0,
+            ),
+            TiltAxis::Pitch => (
+                0.0,
+                curve.signed(crate::tilt::tilt_axis_value(
+                    pitch,
+                    *neutral_pitch,
+                    *deadzone,
+                    *range,
+                )),
+            ),
+            TiltAxis::Both => radial_deadzone(
+                (roll - neutral_roll) / range,
+                (pitch - neutral_pitch) / range,
+                deadzone / range,
+                1.0,
+                curve,
+            ),
+        };
+        (x * sign(*invert_roll), y * sign(*invert_pitch))
     }
 
     /// A stick's raw push, both axes from one pad: the pad pushed furthest
@@ -1721,6 +1856,11 @@ fn infer_action_kind_for_new_action(binding: &Binding) -> ActionKind {
         Binding::MouseDelta { .. } | Binding::MouseWheel { .. } => ActionKind::Axis1d,
         Binding::GamepadAxis { threshold, .. } if threshold.is_none() => ActionKind::Axis1d,
         Binding::GamepadStick { .. } => ActionKind::Axis2d,
+        Binding::Tilt {
+            axis: TiltAxis::Both,
+            ..
+        } => ActionKind::Axis2d,
+        Binding::Tilt { .. } => ActionKind::Axis1d,
         Binding::Key {
             vector: Some(_), ..
         } => ActionKind::Axis2d,
@@ -1855,6 +1995,31 @@ fn validate_binding(binding: &Binding, action_name: &str) -> Result<()> {
         Binding::Swipe { .. } => {
             // SwipeDirection is validated by serde deserialization
         }
+        Binding::Tilt {
+            deadzone,
+            range,
+            neutral_roll,
+            neutral_pitch,
+            curve,
+            ..
+        } => {
+            if !deadzone.is_finite() || *deadzone < 0.0 {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has a tilt deadzone of {deadzone} degrees, expected 0 or more"
+                )));
+            }
+            if !range.is_finite() || *range <= *deadzone || *range > 180.0 {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has a tilt range of {range} degrees, expected more than its deadzone ({deadzone}) and at most 180"
+                )));
+            }
+            if !neutral_roll.is_finite() || !neutral_pitch.is_finite() {
+                return Err(FlintError::RuntimeError(format!(
+                    "action '{action_name}' has a non-finite tilt neutral"
+                )));
+            }
+            check_curve(curve, action_name)?;
+        }
     }
     Ok(())
 }
@@ -1881,6 +2046,7 @@ fn check_curve(curve: &ResponseCurve, action_name: &str) -> Result<()> {
 fn validate_binding_kind(kind: ActionKind, binding: &Binding, action_name: &str) -> Result<()> {
     let directed = match binding {
         Binding::GamepadStick { .. } => true,
+        Binding::Tilt { axis, .. } => *axis == TiltAxis::Both,
         Binding::Key { vector, .. } => vector.is_some(),
         _ => false,
     };
@@ -1891,13 +2057,13 @@ fn validate_binding_kind(kind: ActionKind, binding: &Binding, action_name: &str)
             "action '{action_name}' is axis2d: key {label} needs the direction it pushes, vector = [x, y]"
         ),
         (ActionKind::Axis2d, false, false) => format!(
-            "action '{action_name}' is axis2d, which gamepad_stick bindings and keys with a vector drive; got {label}"
+            "action '{action_name}' is axis2d, which gamepad_stick bindings, tilt with axis = \"both\" and keys with a vector drive; got {label}"
         ),
         (ActionKind::Button | ActionKind::Axis1d, true, true) => format!(
             "action '{action_name}' gives key {label} a vector; give the action kind = \"axis2d\" and read it with action_vec2"
         ),
         (ActionKind::Button | ActionKind::Axis1d, true, false) => format!(
-            "action '{action_name}' binds a stick ({label}); give it kind = \"axis2d\" and read it with action_vec2"
+            "action '{action_name}' binds a stick ({label}); give it kind = \"axis2d\" and read it with action_vec2, or bind one axis (tilt's \"roll\" or \"pitch\")"
         ),
         _ => return Ok(()),
     };
@@ -1943,6 +2109,11 @@ pub fn binding_label(binding: &Binding) -> String {
         }
         Binding::TouchZone { zone, .. } => format!("Touch:{zone}"),
         Binding::Swipe { direction } => format!("Swipe:{direction:?}"),
+        Binding::Tilt { axis, .. } => match axis {
+            TiltAxis::Both => "Tilt".into(),
+            TiltAxis::Roll => "Tilt:roll".into(),
+            TiltAxis::Pitch => "Tilt:pitch".into(),
+        },
     }
 }
 

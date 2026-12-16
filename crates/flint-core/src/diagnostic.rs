@@ -138,6 +138,10 @@ pub mod codes {
     /// `animator.layers` on an entity whose clip is of a kind that composes
     /// none (a flipbook's): the base clip plays alone (#1671).
     pub const LAYERS_NOT_COMPOSED: &str = "layers-not-composed";
+    /// A joint a skinned model's skeleton hasn't, named where a joint is
+    /// asked for by its glTF name (`skeleton.joint_rotations`, which a
+    /// script's `set_joint_rotation` writes, #2362): it isn't turned.
+    pub const UNKNOWN_JOINT: &str = "unknown-joint";
 
     // What `flint check` adds (#687): the project around the scene.
 
@@ -596,6 +600,11 @@ pub mod codes {
             LAYERS_NOT_COMPOSED,
             Severity::Warning,
             "an animator's layers on a clip of a kind that composes none",
+        ),
+        (
+            UNKNOWN_JOINT,
+            Severity::Warning,
+            "a joint name a skinned model's skeleton hasn't, which turns nothing",
         ),
     ];
 }

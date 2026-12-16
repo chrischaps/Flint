@@ -357,6 +357,7 @@ fn encode_and_offer(
                 .and_then(|blob| super::web_page::download_blob(&file, blob))
                 .map(|()| Saved {
                     path: PathBuf::from(&file),
+                    uri: None,
                     width,
                     height,
                 });

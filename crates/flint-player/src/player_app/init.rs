@@ -212,6 +212,7 @@ impl PlayerApp {
             android_gamepad: AndroidGamepadTracker::new(),
             #[cfg(target_os = "android")]
             android_axis_reader: None,
+            picture_store: None,
             extensions: Vec::new(),
             #[cfg(target_arch = "wasm32")]
             pending_render: Default::default(),

@@ -165,6 +165,36 @@ pub(crate) fn register(api: &mut ScriptApi) {
     .returns(Bool, "")
     .run(|call, ()| call.ctx_ref().input.touch_device);
 
+    // ── Tilt (#2404) ──
+    m.func(
+        "tilt_available",
+        "Whether the device gives its tilt: a phone that allows motion (an iPhone asks on Begin), or a --tilt stand-in. False on a desktop.",
+    )
+    .returns(Bool, "")
+    .run(|call, ()| call.ctx_ref().input.tilt_available);
+
+    m.func(
+        "tilt_roll",
+        "Degrees the device is turned like a steering wheel from its rest, clockwise positive; 0 without tilt.",
+    )
+    .returns(Num, "")
+    .run(|call, ()| call.ctx_ref().input.tilt.0);
+
+    m.func(
+        "tilt_pitch",
+        "Degrees the device's top is tipped away from the player from its rest (toward is negative); 0 without tilt.",
+    )
+    .returns(Num, "")
+    .run(|call, ()| call.ctx_ref().input.tilt.1);
+
+    m.func(
+        "tilt_recenter",
+        "Make the device as it is held now its rest, from the end of this frame: tilt_roll(), tilt_pitch() and tilt bindings read 0 there.",
+    )
+    .run(|call, ()| {
+        call.ctx().requests.tilt_recenter = true;
+    });
+
     m.func(
         "safe_area",
         "The safe-area insets in points (a notch, a rounded corner, a home bar).",

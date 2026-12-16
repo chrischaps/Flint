@@ -195,6 +195,8 @@ mod web_perf;
 pub(crate) mod web_pictures;
 #[cfg(target_arch = "wasm32")]
 pub mod web_startup;
+#[cfg(target_arch = "wasm32")]
+mod web_tilt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod world_dump;
 mod world_text;
@@ -559,6 +561,10 @@ pub struct PlayerApp {
     // Android JNI axis reader for trigger/right-stick values from GameActivity
     #[cfg(target_os = "android")]
     android_axis_reader: Option<fn() -> [f32; 4]>,
+
+    /// Where the host keeps pictures in place of a folder (#2352,
+    /// `set_picture_store`): Android's media store
+    picture_store: Option<pictures::PictureStore>,
 
     /// Game-installed hooks (`add_extension`), in the order they were added.
     extensions: Vec<Box<dyn crate::extension::PlayerExtension>>,

@@ -129,6 +129,9 @@ pub struct PlaytestOptions {
     pub schemas: Vec<String>,
     /// An input script's path.
     pub input_script: Option<String>,
+    /// The device leaned from the start, `(roll, pitch)` degrees (#2404),
+    /// as `--tilt` leans it; an input script's `tilt` lines lean it after.
+    pub tilt: Option<(f32, f32)>,
     /// The playtest's own Rhai checks (#1192), each attached to an entity
     /// it spawns in every scene (`playtest`, `playtest_2` ...): the whole
     /// script API and the `test_*` functions, with nothing in the scene.
@@ -194,6 +197,7 @@ impl PlaytestOptions {
             scene: scene.into(),
             schemas: Vec::new(),
             input_script: None,
+            tilt: None,
             test_scripts: Vec::new(),
             expression_timeline: None,
             frame_step: DEFAULT_STEP,
@@ -636,6 +640,9 @@ pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         }
     }
     app.capture.input_script = input_script;
+    if let Some((roll, pitch)) = options.tilt {
+        app.input.set_tilt_angles(roll, pitch);
+    }
     app.launch.test_scripts = options.test_scripts.clone();
     // The run's, as the player's: a subsystem from the first scene on
     app.launch.expression_feed = expression_feed;

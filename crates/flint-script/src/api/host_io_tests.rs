@@ -157,6 +157,53 @@ fn test_input_api() {
     assert!(jumped);
 }
 
+/// `save_screenshot`'s `scale` (#2353): 1 when unasked, the number asked
+/// (an int too), held to 1..4 past either end, and a value that is no
+/// number leaves the window's size.
+#[test]
+fn save_screenshot_carries_its_scale_held_to_one_to_four() {
+    let mut engine = ScriptEngine::new();
+    let mut world = FlintWorld::new();
+    let id = world.spawn("shutter").unwrap();
+    let ast = engine
+        .compile(
+            r#"
+        fn on_init() {
+            save_screenshot("plain");
+            save_screenshot("two", #{ scale: 2 });
+            save_screenshot("half_more", #{ scale: 1.5, ui: false });
+            save_screenshot("past", #{ scale: 9 });
+            save_screenshot("under", #{ scale: 0.25 });
+            save_screenshot("word", #{ scale: "big" });
+        }
+    "#,
+        )
+        .unwrap();
+    engine.add_script(id, ast, "shutter.rhai".into());
+    engine.call_inits(&mut world);
+
+    let asked: Vec<_> = engine
+        .drain_commands()
+        .into_iter()
+        .filter_map(|c| match c {
+            ScriptCommand::SaveScreenshot { name, ui, scale } => Some((name, ui, scale)),
+            _ => None,
+        })
+        .collect();
+    let s = |n: &str| n.to_string();
+    assert_eq!(
+        asked,
+        vec![
+            (s("plain"), true, 1.0),
+            (s("two"), true, 2.0),
+            (s("half_more"), false, 1.5),
+            (s("past"), true, 4.0),
+            (s("under"), true, 1.0),
+            (s("word"), true, 1.0),
+        ]
+    );
+}
+
 /// `rumble()` asks the host for a buzz, with no music session anywhere
 /// (#748): ints or floats, every pad or one, and a zero that stops; the
 /// four-argument form gives each motor its own strength (#1900).

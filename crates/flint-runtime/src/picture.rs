@@ -26,6 +26,12 @@ pub const SPRITE_CAPTURED: &str = "sprite_captured";
 pub const SPRITE_CAPTURE_FAILED: &str = "sprite_capture_failed";
 /// The longest name a picture may be given, without `.png`.
 pub const MAX_PICTURE_NAME: usize = 64;
+/// `save_screenshot`'s `scale` (#2353): from the window's size...
+pub const MIN_PICTURE_SCALE: f32 = 1.0;
+/// ...to this many times it on each side. A 4K window's picture at 4 is
+/// 15360x8640, its HDR chain a few GB: the player holds a side to the
+/// device's largest texture, and memory is the game's to mind.
+pub const MAX_PICTURE_SCALE: f32 = 4.0;
 
 /// `name` as a picture's file name, without its `.png` (which may be given
 /// or left off): 1 to 64 of letters, digits, `_`, `-` and spaces, starting

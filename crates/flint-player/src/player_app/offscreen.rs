@@ -206,6 +206,10 @@ impl PlayerApp {
             return;
         };
         self.lay_frame_looks();
+        // A picture larger than the target (#2353), before the frame, as
+        // the window's
+        #[cfg(not(target_arch = "wasm32"))]
+        self.draw_scaled_pictures();
         let Some(renderer) = &mut self.scene_renderer else {
             return;
         };

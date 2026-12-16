@@ -8,14 +8,17 @@ use crate::context::ScriptCommand;
 use flint_core::events::TRANSITION_COMPLETE;
 
 /// The keys `save_screenshot`'s opts map takes.
-const SCREENSHOT_OPTS: [&str; 1] = ["ui"];
+const SCREENSHOT_OPTS: [&str; 2] = ["ui", "scale"];
 
 /// `save_screenshot(name[, opts])`: a bad name is a script error at the
-/// call; an opts key it doesn't take warns once and is ignored, `scale`
-/// with its own word, as it isn't drawn yet.
+/// call; an opts key it doesn't take, or a value of the wrong shape, warns
+/// once and is ignored, and a `scale` outside 1 to 4 warns once and is held
+/// to it (#2353).
 fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> CallResult<()> {
+    use flint_runtime::picture::{MAX_PICTURE_SCALE, MIN_PICTURE_SCALE};
     let name = flint_runtime::picture::picture_name(name).map_err(|e| call.error(e))?;
     let mut ui = true;
+    let mut scale = MIN_PICTURE_SCALE;
     for (key, value) in opts.into_iter().flatten() {
         let problem = match key.as_str() {
             "ui" => match value.as_bool() {
@@ -23,14 +26,36 @@ fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> Cal
                     ui = v;
                     None
                 }
-                Err(_) => Some("opts key \"ui\" should be true or false".to_string()),
+                Err(_) => Some("opts key \"ui\" should be true or false; ignored".to_string()),
             },
-            "scale" => Some(
-                "opts key \"scale\" isn't drawn yet (#2353): the picture is the window's size"
-                    .to_string(),
-            ),
+            "scale" => {
+                let asked = value
+                    .as_float()
+                    .ok()
+                    .or_else(|| value.as_int().ok().map(|i| i as rhai::FLOAT))
+                    .filter(|s| s.is_finite());
+                match asked {
+                    Some(s) => {
+                        let (min, max) = (
+                            rhai::FLOAT::from(MIN_PICTURE_SCALE),
+                            rhai::FLOAT::from(MAX_PICTURE_SCALE),
+                        );
+                        let held = s.clamp(min, max);
+                        scale = held as f32;
+                        (held != s).then(|| {
+                            format!(
+                                "opts key \"scale\" is {MIN_PICTURE_SCALE} to {MAX_PICTURE_SCALE} \
+                                 (the window's size to {MAX_PICTURE_SCALE} times it); {s} is drawn at {held}"
+                            )
+                        })
+                    }
+                    None => Some(format!(
+                        "opts key \"scale\" should be a number, {MIN_PICTURE_SCALE} to {MAX_PICTURE_SCALE}; ignored"
+                    )),
+                }
+            }
             other => Some(format!(
-                "opts key \"{other}\" is not one it takes ({})",
+                "opts key \"{other}\" is not one it takes ({}); ignored",
                 SCREENSHOT_OPTS.join(", ")
             )),
         };
@@ -40,15 +65,13 @@ fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> Cal
                 .opts_warned
                 .insert(("save_screenshot", key.to_string()))
             {
-                tracing::warn!(
-                    "save_screenshot: {message}; ignored. Warned once for this function and key"
-                );
+                tracing::warn!("save_screenshot: {message}. Warned once for this function and key");
             }
         }
     }
     call.ctx()
         .commands
-        .push(ScriptCommand::SaveScreenshot { name, ui });
+        .push(ScriptCommand::SaveScreenshot { name, ui, scale });
     Ok(())
 }
 
@@ -169,7 +192,7 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "save_screenshot",
-        "Save the next frame as a PNG of that name in the player's pictures folder (a download in a browser); opts: ui (false leaves the HUD and UI documents out).",
+        "Save the next frame as a PNG of that name in the player's pictures folder (a download in a browser); opts: ui (false leaves the HUD and UI documents out), scale (1 to 4: the frame drawn again that many times the window's size; a browser's is the canvas's).",
     )
     .arg("name", Str)
     .arg("opts", MapKind)

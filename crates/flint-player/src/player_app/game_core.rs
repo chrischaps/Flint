@@ -1375,6 +1375,10 @@ impl ScriptHost for CoreCommands<'_> {
         self.core.script_requests.touch_controls = Some(enabled);
     }
 
+    fn tilt_recenter(&mut self) {
+        self.core.script_requests.tilt_recenter = true;
+    }
+
     fn set_cursor_captured(&mut self, captured: bool) {
         self.core.script_requests.cursor_captured = Some(captured);
     }

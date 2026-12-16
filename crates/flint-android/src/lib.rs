@@ -8,6 +8,7 @@
 //! and read at runtime.
 
 mod asset_extractor;
+mod picture_store;
 
 use android_activity::input::Axis;
 use android_activity::AndroidApp;
@@ -137,6 +138,11 @@ fn android_main(app: AndroidApp) {
 
     // Register the JNI gamepad axis reader so PlayerApp can poll trigger/right-stick values
     player.set_android_axis_reader(read_gamepad_axes);
+
+    // A script's save_screenshot and the screenshot action keep their
+    // picture in the gallery, through the media store (#2352)
+    picture_store::init(&app);
+    player.set_picture_store(picture_store::keep);
 
     // The launch's options, through the call the desktop's flags and the
     // page's query take (#1142): a dev profile's, else none

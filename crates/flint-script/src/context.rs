@@ -70,6 +70,11 @@ pub struct InputSnapshot {
     /// True on a touch-first device (`pointer: coarse` page, Android) from
     /// the first frame, whatever has been touched so far (#660).
     pub touch_device: bool,
+    /// The device has given its tilt (#2404): a phone that allows it, or
+    /// a stand-in.
+    pub tilt_available: bool,
+    /// The tilt, `(roll, pitch)` degrees from its rest (#2404).
+    pub tilt: (f64, f64),
     /// Safe-area insets in points: left, top, right, bottom (#660).
     pub safe_area: [f64; 4],
     pub mouse_delta: (f64, f64),
@@ -264,11 +269,14 @@ pub enum ScriptCommand {
     /// `save_screenshot(name[, opts])` (#2349): the next frame presented,
     /// as a PNG in the player's pictures folder. `name` passed
     /// `flint_runtime::picture::picture_name` (no `.png`); `ui` false
-    /// leaves the HUD and UI documents out. The host answers with a
-    /// `screenshot_saved` or `screenshot_failed` event.
+    /// leaves the HUD and UI documents out; `scale` (1 to 4, #2353) draws
+    /// the frame again that many times the window's size, its HUD at that
+    /// many pixels a point. The host answers with a `screenshot_saved` or
+    /// `screenshot_failed` event.
     SaveScreenshot {
         name: String,
         ui: bool,
+        scale: f32,
     },
     /// `capture_to_sprite(name[, opts])` (#2354): the next frame presented,
     /// copied on the GPU into a sprite `draw_sprite(name, ..)` draws from
@@ -338,6 +346,8 @@ pub enum ScriptCommand {
     SetTouchControls {
         enabled: bool,
     },
+    /// `tilt_recenter` (#2404).
+    TiltRecenter,
     /// `set_lod_scale` / `set_draw_distance_scale` (#56).
     SetLodScales {
         lod_scale: Option<f32>,
@@ -528,6 +538,8 @@ pub struct FrameRequests {
     pub time_scale: Option<f64>,
     pub cursor_captured: Option<bool>,
     pub touch_controls: Option<bool>,
+    /// `tilt_recenter()` (#2404): the device as held is its rest.
+    pub tilt_recenter: bool,
     pub lod_scale: Option<f32>,
     pub draw_distance_scale: Option<f32>,
     /// A `set_quality` call changed `ScriptCallContext::quality`.
@@ -1168,6 +1180,9 @@ impl ScriptCallContext {
         }
         if let Some(enabled) = r.touch_controls {
             out.push(ScriptCommand::SetTouchControls { enabled });
+        }
+        if r.tilt_recenter {
+            out.push(ScriptCommand::TiltRecenter);
         }
         if r.lod_scale.is_some() || r.draw_distance_scale.is_some() {
             self.lod_scale = r.lod_scale.unwrap_or(self.lod_scale);
