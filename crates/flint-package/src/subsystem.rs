@@ -118,7 +118,11 @@ pub trait Subsystem: Any {
     /// debug panels.
     fn ui(&mut self, _ui: &mut egui::Ui) {}
 
-    /// The end of an `--exit-after` run.
+    /// The end of a run: lines for `--exit-after`'s report, which
+    /// `flint playtest` prints too and keeps in its report's `subsystems`
+    /// under [`name`](Self::name) (#2385). One line a fact, starting with
+    /// the subsystem's tag (`[sound] ...`); under
+    /// [`ReportCtx::repeatable`], only what the game's clock decides.
     fn exit_report(&self, _ctx: &ReportCtx, _report: &mut ExitReport) {}
 
     /// Why a capture (`flint render --scripts`) leaves it out, for a
