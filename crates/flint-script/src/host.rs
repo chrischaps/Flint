@@ -179,8 +179,9 @@ pub trait ScriptHost {
     fn quit_game(&mut self) {
         self.unsupported("quit_game");
     }
-    /// `save_screenshot` (#2349): the next frame as the player's picture.
-    fn save_screenshot(&mut self, name: String, ui: bool) {
+    /// `save_screenshot` (#2349): the next frame as the player's picture,
+    /// `scale` times the window's size (#2353).
+    fn save_screenshot(&mut self, name: String, ui: bool, scale: f32) {
         self.unsupported("save_screenshot");
     }
     fn push_state(&mut self, name: String) {
@@ -267,7 +268,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::LoadScene { path } => host.load_scene(path),
         C::ReloadScene => host.reload_scene(),
         C::QuitGame => host.quit_game(),
-        C::SaveScreenshot { name, ui } => host.save_screenshot(name, ui),
+        C::SaveScreenshot { name, ui, scale } => host.save_screenshot(name, ui, scale),
         C::PushState { name } => host.push_state(name),
         C::PopState => host.pop_state(),
         C::ReplaceState { name } => host.replace_state(name),

@@ -21,6 +21,25 @@ name = "Pictures"
 
 [entities.shutter.script]
 source = "shutter.rhai"
+
+[entities.ground]
+archetype = "furniture"
+[entities.ground.bounds]
+min = [-20, -0.1, -20]
+max = [20, 0, 20]
+[entities.ground.material]
+color = [0.30, 0.27, 0.22, 1.0]
+
+[entities.cube]
+archetype = "furniture"
+[entities.cube.transform]
+position = [0, 0.5, 0]
+rotation = [0, 35, 0]
+[entities.cube.bounds]
+min = [-0.5, -0.5, -0.5]
+max = [0.5, 0.5, 0.5]
+[entities.cube.material]
+color = [0.72, 0.42, 0.28, 1.0]
 "#;
 
 /// Two pictures on the first frames: one with the HUD, one without; every
@@ -55,6 +74,10 @@ const W: u32 = 320;
 const H: u32 = 180;
 
 fn project(tag: &str) -> (PathBuf, PathBuf) {
+    project_with(tag, SHUTTER)
+}
+
+fn project_with(tag: &str, shutter: &str) -> (PathBuf, PathBuf) {
     let dir = std::env::temp_dir().join(format!("flint_2349_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("scripts")).unwrap();
@@ -65,7 +88,7 @@ fn project(tag: &str) -> (PathBuf, PathBuf) {
         format!("[project]\nschemas = [\"{schemas}\"]\n"),
     )
     .unwrap();
-    std::fs::write(dir.join("scripts/shutter.rhai"), SHUTTER).unwrap();
+    std::fs::write(dir.join("scripts/shutter.rhai"), shutter).unwrap();
     std::fs::write(dir.join("keys.txt"), KEYS).unwrap();
     let scene = dir.join("pictures.scene.toml");
     std::fs::write(&scene, SCENE).unwrap();
@@ -156,6 +179,113 @@ fn a_script_and_the_key_save_pictures_the_script_hears_of() {
     );
 
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #2353: the frame shown, and the same frame drawn twice the size (and,
+/// held to 4, a scale past it), HUD in and out. Only the frame the window
+/// shows when `LARGE` is false.
+fn shutter_scaled(large: bool) -> String {
+    let large = if large {
+        r#"save_screenshot("big", #{ scale: 2 });
+        save_screenshot("big_bare", #{ scale: 2, ui: false });
+        save_screenshot("huge", #{ scale: 9 });"#
+    } else {
+        ""
+    };
+    SHUTTER.replace(
+        r#"save_screenshot("skein");
+        save_screenshot("bare", #{ ui: false });"#,
+        &format!("save_screenshot(\"skein\");\n        {large}"),
+    )
+}
+
+/// The mean of each channel over a block, for "the same frame, larger".
+fn mean(image: &image::RgbaImage, x: u32, y: u32, side: u32) -> [f64; 3] {
+    let mut sum = [0.0; 3];
+    for py in y..y + side {
+        for px in x..x + side {
+            let p = image.get_pixel(px, py);
+            for c in 0..3 {
+                sum[c] += p[c] as f64;
+            }
+        }
+    }
+    sum.map(|s| s / (side * side) as f64)
+}
+
+#[test]
+fn a_picture_drawn_twice_the_size_is_the_frame_with_its_hud_at_twice_the_pixels() {
+    let (dir, scene) = project_with("scaled", &shutter_scaled(true));
+    let Some(report) = played(&dir, &scene) else {
+        return;
+    };
+    assert!(report.passed, "the run passes: {:#?}", report.failures);
+    assert!(
+        report.script_errors.is_empty(),
+        "{:#?}",
+        report.script_errors
+    );
+    let log = &report.log;
+    let pictures = dir.join("pictures");
+
+    // The event's size is the picture's; 9 is held to 4
+    assert_eq!(log["size skein"], format!("{W}x{H}"), "{log:#?}");
+    assert_eq!(log["size big"], format!("{}x{}", W * 2, H * 2), "{log:#?}");
+    assert_eq!(log["size big_bare"], format!("{}x{}", W * 2, H * 2));
+    assert_eq!(log["size huge"], format!("{}x{}", W * 4, H * 4));
+
+    let skein = image::open(pictures.join("skein.png")).unwrap().to_rgba8();
+    let big = image::open(pictures.join("big.png")).unwrap().to_rgba8();
+    let big_bare = image::open(pictures.join("big_bare.png"))
+        .unwrap()
+        .to_rgba8();
+    let huge = image::open(pictures.join("huge.png")).unwrap().to_rgba8();
+    assert_eq!(big.dimensions(), (W * 2, H * 2));
+    assert_eq!(huge.dimensions(), (W * 4, H * 4));
+
+    // The 64-point square is 64 pixels in the window's frame, 128 in the
+    // picture at 2 and 256 at 4: the HUD drawn at that many pixels a point
+    assert!(magenta(skein.get_pixel(60, 60)));
+    assert!(!magenta(skein.get_pixel(70, 70)));
+    assert!(
+        magenta(big.get_pixel(124, 124)),
+        "{:?}",
+        big.get_pixel(124, 124)
+    );
+    assert!(!magenta(big.get_pixel(132, 132)));
+    assert!(magenta(huge.get_pixel(250, 250)));
+    assert!(!magenta(huge.get_pixel(262, 262)));
+    assert!(
+        !magenta(big_bare.get_pixel(16, 16)),
+        "ui: false leaves it out"
+    );
+
+    // The same frame: a block of the scene, away from the HUD, is the
+    // same colour in both, give or take what a finer raster changes
+    let (x, y, side) = (W / 2, H / 2, 32);
+    let shown = mean(&skein, x, y, side);
+    let larger = mean(&big, x * 2, y * 2, side * 2);
+    for c in 0..3 {
+        assert!(
+            (shown[c] - larger[c]).abs() < 6.0,
+            "the scene at 2 is the frame shown: {shown:?} against {larger:?}"
+        );
+    }
+
+    // And the window's own frame is the one it draws with no picture asked
+    let (plain_dir, plain_scene) = project_with("unscaled", &shutter_scaled(false));
+    let plain = played(&plain_dir, &plain_scene).unwrap();
+    assert!(plain.passed, "{:#?}", plain.failures);
+    let alone = image::open(plain_dir.join("pictures/skein.png"))
+        .unwrap()
+        .to_rgba8();
+    assert!(
+        skein == alone,
+        "drawing the larger picture leaves the window's frame as it was"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+    let _ = std::fs::remove_dir_all(plain_dir);
 }
 
 #[test]

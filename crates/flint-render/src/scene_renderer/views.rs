@@ -253,6 +253,70 @@ impl SceneRenderer {
         self.frame_submitted();
     }
 
+    /// The frame [`encode_frame_to`](Self::encode_frame_to) drew, once
+    /// more, at `size` pixels into `target_view` (#2353: a player's picture
+    /// larger than its window), as if the window were that size and its
+    /// display `pixels_per_point`: styles sized in points (ASCII's cells)
+    /// and world lines draw at that scale.
+    ///
+    /// Everything the frame keeps at its size is a [`ViewSlot`] of its own,
+    /// made for this draw and dropped after it, as a comic panel's is made
+    /// (the HDR chain, MSAA, the style targets and history, the selection
+    /// mask, each render feature's), and the views' targets, the GPU timer,
+    /// a description and a capture are held aside: the window's frames
+    /// before and after are drawn as if this one never was. A style that
+    /// keeps history and auto exposure start afresh (exposure settles at
+    /// once, as on a scene's first frame).
+    ///
+    /// The frame's uniforms are written through the queue, so the caller
+    /// submits `encoder` on its own, after the window's frame and before
+    /// the next frame's `prepare`. It makes the slot's targets every call:
+    /// for an occasional picture, never a frame a game draws every frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_frame_at<'d>(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        size: (u32, u32),
+        pixels_per_point: f32,
+        depth: impl Into<crate::bind_cache::DepthTarget<'d>>,
+        camera: &Camera,
+        target_view: &wgpu::TextureView,
+        world: Option<&flint_ecs::FlintWorld>,
+    ) {
+        if self.device_lost || size.0 == 0 || size.1 == 0 {
+            return;
+        }
+        let mut slot = ViewSlot {
+            features: self.features.list.iter().map(|f| f.new_view()).collect(),
+            ..Default::default()
+        };
+        self.swap_view(&mut slot);
+        self.resize_postprocess(device, size.0, size.1);
+        let window_points = (self.pixels_per_point, self.world_line_px_per_point);
+        self.pixels_per_point = pixels_per_point;
+        self.world_line_px_per_point = pixels_per_point;
+        let targets = std::mem::take(&mut self.views.targets);
+        let drawn = std::mem::take(&mut self.views.drawn);
+        let submissions = self.views.submissions;
+        let timer = self.gpu_timer.take();
+        let log = self.frame_log.take();
+        let taps = self.frame_taps.take();
+
+        self.encode_frame_to(device, queue, encoder, depth, camera, target_view, world);
+
+        self.frame_taps = taps;
+        self.frame_log = log;
+        self.gpu_timer = timer;
+        self.views.submissions = submissions;
+        self.views.drawn = drawn;
+        // The picture's own views (a comic page's panels) go with its slot
+        self.views.targets = targets;
+        (self.pixels_per_point, self.world_line_px_per_point) = window_points;
+        self.swap_view(&mut slot);
+    }
+
     /// The `count` views `composer` laid out, each into its picture, then
     /// its page over `target_view`.
     #[allow(clippy::too_many_arguments)]

@@ -412,12 +412,12 @@ impl FrameGrabs {
         copyable: bool,
         at: GrabClock,
     ) {
-        if self.finished || self.pictures.iter().all(|p| p.ui) {
+        if self.finished || self.pictures.iter().all(|p| p.ui || p.scaled()) {
             return;
         }
         let (bare, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pictures)
             .into_iter()
-            .partition(|p| !p.ui);
+            .partition(|p| !p.ui && !p.scaled());
         self.pictures = kept;
         if !copyable {
             self.refuse_pictures(bare, SURFACE_NOT_COPYABLE);
@@ -439,11 +439,100 @@ impl FrameGrabs {
                         stem,
                         name,
                         ui: false,
+                        scale: 1.0,
                     }),
                     _ => None,
                 }));
         } else if at.stepped {
             self.wait_pictures = true;
+        }
+    }
+
+    /// The pictures to be drawn larger than the window (#2353), each
+    /// `scale` with `ui`, in the order asked; the player draws each group
+    /// once, after the frame's submission, and hands it to
+    /// [`copy_scaled`](Self::copy_scaled). Those a surface without
+    /// `COPY_SRC` can't take are refused here, as `before_submit` refuses
+    /// the rest.
+    pub fn take_scaled(&mut self, copyable: bool) -> Vec<((f32, bool), Vec<PictureAsk>)> {
+        if self.finished || !self.pictures.iter().any(PictureAsk::scaled) {
+            return Vec::new();
+        }
+        let (scaled, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pictures)
+            .into_iter()
+            .partition(PictureAsk::scaled);
+        self.pictures = kept;
+        if !copyable {
+            self.refuse_pictures(scaled, SURFACE_NOT_COPYABLE);
+            return Vec::new();
+        }
+        let mut groups: Vec<((f32, bool), Vec<PictureAsk>)> = Vec::new();
+        for ask in scaled {
+            let key = (ask.scale, ask.ui);
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, asks)) => asks.push(ask),
+                None => groups.push((key, vec![ask])),
+            }
+        }
+        groups
+    }
+
+    /// Whether a copy `width` x `height` would find a staging buffer now:
+    /// asked before a picture is drawn, so a frame with every buffer out
+    /// doesn't draw one it can't copy.
+    pub fn has_room(&mut self, width: u32, height: u32) -> bool {
+        if let Some(writer) = &self.writer {
+            self.free.extend(writer.back.try_iter());
+        }
+        let fits = |s: &Staging| s.width == width && s.height == height;
+        self.free.iter().any(fits)
+            || self.made - self.free.iter().filter(|s| !fits(s)).count() < STAGING_BUFFERS
+    }
+
+    /// Pictures put back to wait for the next frame (every buffer was out).
+    pub fn ask_again(&mut self, asks: Vec<PictureAsk>) {
+        self.pictures.extend(asks);
+    }
+
+    /// Copy a picture drawn larger than the window (#2353) for `asks`, in
+    /// the encoder that drew it, which the caller submits before
+    /// [`submitted`](Self::submitted). Handed back when every buffer is out.
+    pub fn copy_scaled(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+        asks: Vec<PictureAsk>,
+        at: GrabClock,
+    ) -> Result<(), Vec<PictureAsk>> {
+        let (scale, ui) = asks.first().map_or((1.0, true), |a| (a.scale, a.ui));
+        let facts = Facts {
+            frame: self.frames,
+            game_time: at.game_time,
+            wall: 0.0,
+            unix_ms: unix_ms(),
+        };
+        let outputs = asks.into_iter().map(picture_output).collect();
+        match self.copy_frame(device, encoder, texture, facts, outputs) {
+            Ok(()) => {
+                if at.stepped {
+                    self.wait_pictures = true;
+                }
+                Ok(())
+            }
+            Err(outputs) => Err(outputs
+                .into_iter()
+                .filter_map(|o| match o {
+                    Output::Picture { to, stem, name } => Some(PictureAsk {
+                        to,
+                        stem,
+                        name,
+                        ui,
+                        scale,
+                    }),
+                    _ => None,
+                })
+                .collect()),
         }
     }
 
@@ -468,8 +557,11 @@ impl FrameGrabs {
         at: GrabClock,
         place: &GrabPlace<'_>,
     ) {
+        // A picture drawn larger is copied from its own target
+        // (`copy_scaled`), not this frame's
+        let shown = |pictures: &[PictureAsk]| pictures.iter().any(|p| !p.scaled());
         if self.finished
-            || (self.asks.is_empty() && self.record.is_none() && self.pictures.is_empty())
+            || (self.asks.is_empty() && self.record.is_none() && !shown(&self.pictures))
         {
             return;
         }
@@ -482,7 +574,7 @@ impl FrameGrabs {
             let clock = r.clock(at, now);
             r.due(clock).then_some(clock)
         });
-        if self.asks.is_empty() && record_due.is_none() && self.pictures.is_empty() {
+        if self.asks.is_empty() && record_due.is_none() && !shown(&self.pictures) {
             return;
         }
         if !copyable {
@@ -539,7 +631,10 @@ impl FrameGrabs {
             r.taken += 1;
             outputs.push(Output::Record { n: r.taken, clock });
         }
-        let pictures = std::mem::take(&mut self.pictures);
+        let (scaled, pictures): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pictures)
+            .into_iter()
+            .partition(PictureAsk::scaled);
+        self.pictures = scaled;
         if at.stepped && !pictures.is_empty() {
             self.wait_pictures = true;
         }
