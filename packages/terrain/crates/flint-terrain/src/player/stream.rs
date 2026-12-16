@@ -20,7 +20,11 @@
 //!    patches, and only the patches within reach of the camera are spawned
 //!    (a share a frame, whose bodies physics makes at its next sync); past
 //!    it a tree is its card alone, drawn with no entity. A patch the camera
-//!    leaves behind is despawned a share a frame.
+//!    leaves behind is despawned a share a frame. A tile in at the bind
+//!    spawned only the patches near the camera there and handed the rest
+//!    over (#2382, `forest::hand_over`); a forest adopted whole (a rebake,
+//!    or a host whose bind spawned every tree) lets every patch past reach
+//!    go in the next frame, not a share a frame.
 //! 5. **Leave**: its chunks and maps out of the renderer, its ground and
 //!    heightfield gone, its trees despawned a share a frame (their bodies
 //!    named in `Surfaces::gone`).
@@ -46,7 +50,7 @@
 //! baked, uploaded and spawned in the frame it is decided, so a run is the
 //! same bytes twice.
 
-use crate::player::forest::{Forest, Wanted};
+use crate::player::forest::{self, Forest, Wanted};
 use crate::player::hold::HeldPoint;
 use crate::player::TerrainGround;
 use crate::render::{TerrainFeature, TerrainSplat};
@@ -180,6 +184,12 @@ pub struct Streamer {
     lockstep: bool,
     scene_dir: PathBuf,
     leaving: Vec<EntityId>,
+    /// A tile's whole forest was adopted (a rebake's, or a bind that
+    /// spawned every tree) and no frame has weighed it yet: the next
+    /// despawns every tree past reach at once (#2382), not
+    /// [`TREES_PER_FRAME`] a frame, which thinned SkiMountain's 81,000 for
+    /// minutes at 3 fps.
+    settle: bool,
     /// Where what a tile no longer needs is freed.
     retire: Retire,
     /// The points scripts hold in (#1990), as the frame began.
@@ -209,6 +219,7 @@ impl Streamer {
         let scene_dir = Path::new(ctx.scene_path).parent().unwrap_or(Path::new(""));
         let ground = ctx.resources.get::<SceneGround>();
         let mut tiles = Vec::new();
+        let mut settle = false;
         for entity in ctx.world.all_entities() {
             let view = ctx.world.view(entity.id, crate::components::TERRAIN);
             let Some(radii) = view.exists().then(|| Radii::of(&view)).flatten() else {
@@ -225,20 +236,20 @@ impl Streamer {
                 Err(_) => continue,
             };
             let state = if ground.is_some_and(|g| g.tile_of(entity.id).is_some()) {
-                // The bind spawned every tree: those past reach go by patch
                 let spec = crate::source::spec_path(&view, ctx.project, scene_dir)
                     .and_then(|path| path.ok())
                     .and_then(|path| crate::source::SpecSource::read(&path).ok());
                 let trees = crate::scatter::scattered_children(ctx.world, entity.id, &entity.name);
                 let spec = spec.as_ref().map(|s| &s.spec);
+                // The bind spawned its trees near the camera and handed the
+                // rest over (#2382); a host that spawned them all leaves
+                // them to be adopted, and those past reach go the next frame
+                let forest = forest::take_handed(entity.id, &entity.name).unwrap_or_else(|| {
+                    settle = true;
+                    Forest::adopt(ctx.world, &entity.name, spec, position, &trees)
+                });
                 State::In {
-                    forest: Box::new(Forest::adopt(
-                        ctx.world,
-                        &entity.name,
-                        spec,
-                        position,
-                        &trees,
-                    )),
+                    forest: Box::new(forest),
                     rock: rock_pieces(ctx.world, &entity.name, spec, &trees),
                 }
             } else {
@@ -257,6 +268,7 @@ impl Streamer {
             lockstep: ctx.capture.is_some(),
             scene_dir: scene_dir.to_path_buf(),
             leaving: Vec::new(),
+            settle,
             retire: Retire::new(),
             holds: Vec::new(),
         })
@@ -447,8 +459,12 @@ impl Streamer {
         // 4. The trees of the tiles in, by patch near the camera
         self.trees(budget(&start), ctx);
 
-        // 5. The trees of tiles that left, and of patches left behind
-        self.despawn(budget(&start), ctx);
+        // 5. The trees of tiles that left, and of patches left behind; all
+        // of them in the frame after a whole forest was adopted (#2382):
+        // that many, paced, cost every frame physics and the renderer's
+        // sync until the last went
+        let settle = std::mem::take(&mut self.settle);
+        self.despawn(if settle { None } else { budget(&start) }, ctx);
 
         if ground_moved {
             let ground = ctx.resources.get::<SceneGround>();
@@ -627,8 +643,8 @@ impl Streamer {
 
     /// `entity`, a tile that is in, was built again by the watch (#1950):
     /// its trees are the ones spawned then (every one, of its recipe as
-    /// saved, `spec`), which go by patch as any tile's do (#1974), and all
-    /// when it goes.
+    /// saved, `spec`), which go by patch as any tile's do (#1974), those
+    /// past reach all in the next frame (#2382), and all when it goes.
     pub(super) fn rebuilt(
         &mut self,
         entity: EntityId,
@@ -646,6 +662,7 @@ impl Streamer {
                     Box::new(Forest::adopt(world, &tile.name, spec, origin, &trees)),
                 );
                 self.retire.send(old);
+                self.settle = true;
                 *rock = rock_pieces(world, &tile.name, spec, &trees);
             }
         }
