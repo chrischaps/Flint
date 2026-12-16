@@ -516,6 +516,9 @@ pub(super) struct Hud {
     pub(super) style_field: flint_core::style_field::StyleField,
     pub(super) world_text_pipeline: Option<world_text::WorldTextPipeline>,
     pub(super) textures: HashMap<String, egui::TextureHandle>,
+    /// Sprites scripts captured from the frame (#2354): the player's, kept
+    /// across scenes, drawn before a file of the same name.
+    pub(super) captured: super::captured_sprites::CapturedSprites,
     /// Family names registered from `<project>/fonts/` (file stems + manifest
     /// aliases). The HUD renderer falls back to the default font for names
     /// outside this set.
@@ -562,6 +565,7 @@ impl Default for Hud {
             style_field: Default::default(),
             world_text_pipeline: None,
             textures: HashMap::new(),
+            captured: Default::default(),
             fonts: HashSet::new(),
             fonts_warned: HashSet::new(),
             sprites_warned: HashSet::new(),

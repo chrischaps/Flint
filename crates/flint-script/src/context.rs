@@ -270,6 +270,23 @@ pub enum ScriptCommand {
         name: String,
         ui: bool,
     },
+    /// `capture_to_sprite(name[, opts])` (#2354): the next frame presented,
+    /// copied on the GPU into a sprite `draw_sprite(name, ..)` draws from
+    /// the frame after. `width` and `height` are opts' (one left out keeps
+    /// the frame's shape, both the frame's size); `ui` false copies before
+    /// the HUD. The host answers with `sprite_captured` or
+    /// `sprite_capture_failed`.
+    CaptureToSprite {
+        name: String,
+        ui: bool,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    /// `forget_sprite(name)` (#2354): let a sprite's texture go, captured
+    /// or read from a file (a file's is read again when next drawn).
+    ForgetSprite {
+        name: String,
+    },
     PushState {
         name: String,
     },

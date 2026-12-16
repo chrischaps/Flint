@@ -343,6 +343,13 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             name: s("skein"),
             ui: true,
         },
+        C::CaptureToSprite {
+            name: s("thumb"),
+            ui: true,
+            width: Some(320),
+            height: None,
+        },
+        C::ForgetSprite { name: s("thumb") },
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },

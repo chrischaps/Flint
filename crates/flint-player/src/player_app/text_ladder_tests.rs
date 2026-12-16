@@ -12,7 +12,7 @@ use super::hud_render::render_draw_commands;
 use super::text_halo::TextHalos;
 use flint_debug_ui::run_headless_frame;
 use flint_script::context::{DrawCommand, DrawItem};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 fn input() -> egui::RawInput {
     egui::RawInput {
@@ -51,7 +51,7 @@ fn paint(ctx: &egui::Context, items: &[DrawItem]) -> egui::FullOutput {
         render_draw_commands(
             &ui.ctx().clone(),
             items,
-            &HashMap::new(),
+            &|_| None,
             &HashSet::new(),
             &mut HashSet::new(),
             &mut TextHalos::default(),
@@ -183,7 +183,7 @@ fn a_smooth_zoom_makes_no_new_glyphs_once_its_rungs_are_made() {
             render_draw_commands(
                 &ui.ctx().clone(),
                 &items,
-                &HashMap::new(),
+                &|_| None,
                 &HashSet::new(),
                 &mut HashSet::new(),
                 &mut TextHalos::default(),
@@ -245,7 +245,7 @@ fn a_halo_between_rungs_is_its_rungs_picture_scaled_with_the_text() {
             render_draw_commands(
                 &ui.ctx().clone(),
                 std::slice::from_ref(&item),
-                &HashMap::new(),
+                &|_| None,
                 &HashSet::new(),
                 &mut HashSet::new(),
                 &mut halos,
@@ -489,7 +489,7 @@ fn atlas_after_a_tour(ctx: &egui::Context) -> [usize; 2] {
             render_draw_commands(
                 &ui.ctx().clone(),
                 &items,
-                &HashMap::new(),
+                &|_| None,
                 &HashSet::new(),
                 &mut HashSet::new(),
                 &mut TextHalos::default(),

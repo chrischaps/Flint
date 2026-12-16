@@ -1098,6 +1098,8 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::ReloadScene
         | C::QuitGame
         | C::SaveScreenshot { .. }
+        | C::CaptureToSprite { .. }
+        | C::ForgetSprite { .. }
         | C::LoadChunk { .. }
         | C::UnloadChunk { .. }
         | C::PreloadPrefab { .. } => true,

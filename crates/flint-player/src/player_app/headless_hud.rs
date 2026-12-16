@@ -200,7 +200,8 @@ impl HeadlessHud {
         #[allow(clippy::disallowed_methods)]
         let output = ctx.run_ui(raw_input(points, pixels_per_point), |ui| {
             let ctx = ui.ctx().clone();
-            render_draw_commands(&ctx, items, textures, fonts, fonts_warned, halos);
+            let sprite_id = |name: &str| textures.get(name).map(|t| t.id());
+            render_draw_commands(&ctx, items, &sprite_id, fonts, fonts_warned, halos);
         });
         let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {

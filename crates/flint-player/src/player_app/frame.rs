@@ -330,6 +330,22 @@ impl PlayerApp {
             );
         }
 
+        // A sprite asked for without the HUD (#2354): the frame as the
+        // scene left it, copied on the GPU before the HUD pass
+        if let (true, Some(egui_renderer)) =
+            (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+        {
+            flint_core::scope!("capture_to_sprite");
+            self.hud.captured.copy(
+                &context.device,
+                &mut encoder,
+                &output.texture,
+                context.surface_copyable,
+                false,
+                egui_renderer,
+            );
+        }
+
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
         // RenderContext::hud_view) so egui blends in display space.
@@ -356,6 +372,20 @@ impl PlayerApp {
             if let (true, Some(timer)) = (tracing, renderer.gpu_timer_mut()) {
                 timer.trace(true);
                 timer.set_frame_tag(flint_core::profile::frame() as u64);
+            }
+            // A sprite asked for with the HUD (#2354): the frame as shown
+            if let (true, Some(egui_renderer)) =
+                (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+            {
+                flint_core::scope!("capture_to_sprite");
+                self.hud.captured.copy(
+                    &context.device,
+                    &mut encoder,
+                    &output.texture,
+                    context.surface_copyable,
+                    true,
+                    egui_renderer,
+                );
             }
             // The frame as shown, scene and HUD, copied for a capture line
             // or the recording (#583), in the same encoder
@@ -468,6 +498,8 @@ impl PlayerApp {
         self.hear_pictures();
         #[cfg(target_arch = "wasm32")]
         self.hear_web_pictures();
+        // Sprites captured this frame, drawable from the next (#2354)
+        self.hear_sprites();
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.
@@ -1230,7 +1262,12 @@ impl PlayerApp {
         let mut debug_panels =
             super::debug_panels::panels_mut_of(&mut self.core.resources).map(std::mem::take);
         let view_proj = self.camera.view_projection_matrix();
-        let ui_textures = &self.hud.textures;
+        let (ui_textures, captured) = (&self.hud.textures, &self.hud.captured);
+        let sprite_id = |name: &str| {
+            captured
+                .id(name)
+                .or_else(|| ui_textures.get(name).map(|t| t.id()))
+        };
         let ui_fonts = &self.hud.fonts;
         let ui_fonts_warned = &mut self.hud.fonts_warned;
         let text_halos = &mut self.hud.text_halos;
@@ -1344,7 +1381,7 @@ impl PlayerApp {
                 render_draw_commands(
                     ctx,
                     &draw_commands,
-                    ui_textures,
+                    &sprite_id,
                     ui_fonts,
                     ui_fonts_warned,
                     text_halos,
