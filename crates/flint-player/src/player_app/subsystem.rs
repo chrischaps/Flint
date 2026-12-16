@@ -166,7 +166,8 @@ pub(crate) fn build_for_scene(ctx: &mut SceneCtx) -> Vec<Box<dyn Subsystem>> {
 /// may grow grass from an extension's update, after the scene's
 /// subsystems are built; it lends the camera only on a frame with grass),
 /// the trail package's (#2345: a script may give an entity a `trail` at
-/// any time). A test of a scene's own leaves them out.
+/// any time), the rig package's (#2362: its `rig` module turns a joint of
+/// a skeleton a script spawns too). A test of a scene's own leaves them out.
 #[cfg(test)]
 pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
     &[
@@ -178,6 +179,7 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "panels",
         "particles",
         "physics",
+        "rig",
         "sprite",
         "terrain",
         "trail",
@@ -194,6 +196,7 @@ pub(crate) const EVERY_SCENE: (&[&str], &[&str]) = (
         "physics",
         "physics_2d",
         "nav",
+        "rig",
         "sprite",
         "screen_ui",
         "terrain",

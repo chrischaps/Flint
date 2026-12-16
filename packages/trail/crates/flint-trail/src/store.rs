@@ -2,19 +2,24 @@
 //!
 //! A [`TrailStore`] holds every ribbon of a scene. A ribbon (a [`Strand`])
 //! is a run of points laid as its owner moves ([`TrailStore::feed`]); each
-//! point is two [`TrailVertex`]es, one each side of the ribbon, which the
-//! vertex shader pushes apart across the view. A vertex is written when
-//! its point is laid and never again (but the head, which follows the
-//! owner, and the point behind it, whose tangent the next point settles):
-//! how old a point is, and so its colour and width, is the shader's to
-//! work out from the vertex's `birth` and the frame's `now`.
+//! is one [`TrailPoint`] of 20 bytes, which the vertex shader reads twice,
+//! once for each side of the ribbon, and pushes apart across the view
+//! (#2366). A point is written when it is laid and never again (but the
+//! head, which follows the owner, and the point behind it, whose tangent
+//! the next point settles): how old a point is, and so its colour and
+//! width, is the shader's to work out from its `birth` and the frame's
+//! `now`.
 //!
-//! The vertices live in one arena, in chunks of [`CHUNK_POINTS`] points. A
-//! strand is a queue of chunks, so a ribbon grows without moving and its
-//! tail is given back a chunk at a time; a chunk begins with a copy of the
-//! last point of the one before, so each draws as its own triangle strip
-//! with no gap between them. What a frame changed is a few
+//! The points live in one arena, in chunks of [`CHUNK_POINTS`]. A strand
+//! is a queue of chunks, so a ribbon grows without moving and its tail is
+//! given back a chunk at a time; a chunk begins with a copy of the last
+//! point of the one before, so each draws as its own triangle strip with no
+//! gap between them. What a frame changed is a few
 //! [`dirty`](TrailStore::dirty) ranges, which is all a renderer uploads.
+//! Each chunk keeps a box round its points and the length of its laid
+//! segments, so a strip ([`TrailDraw`]) says where it is and how far apart
+//! its points are: a renderer leaves out a strip off screen and every other
+//! point of one whose points are close together on screen.
 //!
 //! A store may be drawn only up to a time ([`Reveal`]): every point laid
 //! after it is left out by the fragment stage, which has each fragment's
@@ -24,10 +29,8 @@
 use bytemuck::{Pod, Zeroable};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
-/// Points in a chunk of the arena.
+/// Points in a chunk of the arena. A chunk starts at a multiple of it.
 pub const CHUNK_POINTS: usize = 64;
-/// Vertices in a chunk: two a point.
-pub const CHUNK_VERTS: usize = CHUNK_POINTS * 2;
 
 /// How far the head may leave the line of its last segment, in spacings,
 /// before a point is laid early, when a trail's `max_spacing` lets straight
@@ -113,18 +116,53 @@ impl Reveal {
     }
 }
 
-/// One side of one point of a ribbon.
+/// One point of a ribbon, as the arena and the GPU hold it: 20 bytes, read
+/// by `trail.wgsl` as five words.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-pub struct TrailVertex {
+pub struct TrailPoint {
     pub position: [f32; 3],
-    /// -1 or 1: which edge of the ribbon.
-    pub side: f32,
-    /// The way the ribbon runs here, unit length (zero at a ribbon's first
-    /// point until it has a second).
-    pub tangent: [f32; 3],
     /// The game time the point was laid at, seconds.
     pub birth: f32,
+    /// The way the ribbon runs here, three signed 10-bit numbers (x in the
+    /// low bits), each -511..=511 for -1..=1 ([`pack_tangent`]); zero at a
+    /// ribbon's first point until it has a second. Only its direction
+    /// counts: the shader crosses it with the way to the eye.
+    pub tangent: u32,
+}
+
+/// The bytes of a [`TrailPoint`]: what `trail.wgsl` steps by.
+pub const POINT_BYTES: usize = 20;
+const _: () = assert!(std::mem::size_of::<TrailPoint>() == POINT_BYTES);
+
+/// A direction as a [`TrailPoint`] holds it: each part of `t` (held to
+/// -1..=1) to the nearest 511th. Within a tenth of a degree of the way it
+/// was, and zero stays zero.
+pub fn pack_tangent(t: [f32; 3]) -> u32 {
+    let q = |v: f32| ((v.clamp(-1.0, 1.0) * 511.0).round() as i32 & 0x3ff) as u32;
+    q(t[0]) | (q(t[1]) << 10) | (q(t[2]) << 20)
+}
+
+/// The direction [`pack_tangent`] packed, unit length, or zero.
+pub fn unpack_tangent(w: u32) -> [f32; 3] {
+    // Shifted up to the sign bit and back down, as the shader does
+    let part = |shift: u32| (((w << (22 - shift)) as i32) >> 22) as f32;
+    unit([part(0), part(10), part(20)])
+}
+
+impl TrailPoint {
+    fn new(position: [f32; 3], tangent: [f32; 3], birth: f32) -> Self {
+        Self {
+            position,
+            birth,
+            tangent: pack_tangent(tangent),
+        }
+    }
+
+    /// The way the ribbon runs here, unit length, or zero.
+    pub fn tangent(&self) -> [f32; 3] {
+        unpack_tangent(self.tangent)
+    }
 }
 
 /// How a ribbon's colour goes on.
@@ -194,14 +232,137 @@ struct Strand {
     points: usize,
 }
 
-/// One triangle strip of the frame: a chunk of a strand.
+/// What a chunk of the arena knows of its points: a box round every place
+/// they have been (the head's too, as it moved), and of the segments laid
+/// in it the longest and the sharpest turn from one to the next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ChunkShape {
+    lo: [f32; 3],
+    hi: [f32; 3],
+    longest: f32,
+    /// Radians.
+    turn: f32,
+    /// The way its last laid segment runs, unit length; zero before one.
+    way: [f32; 3],
+}
+
+impl ChunkShape {
+    const EMPTY: ChunkShape = ChunkShape {
+        lo: [f32::INFINITY; 3],
+        hi: [f32::NEG_INFINITY; 3],
+        longest: 0.0,
+        turn: 0.0,
+        way: [0.0; 3],
+    };
+
+    fn grow(&mut self, p: [f32; 3]) {
+        for (i, v) in p.into_iter().enumerate() {
+            self.lo[i] = self.lo[i].min(v);
+            self.hi[i] = self.hi[i].max(v);
+        }
+    }
+
+    /// A segment laid from `a` to `b`: its length, and its turn from the
+    /// one before.
+    fn lay(&mut self, a: [f32; 3], b: [f32; 3]) {
+        let run = sub(b, a);
+        let len = length(run);
+        if len <= 1e-6 {
+            return;
+        }
+        let way = [run[0] / len, run[1] / len, run[2] / len];
+        if self.way != [0.0; 3] {
+            self.turn = self.turn.max(dot(self.way, way).clamp(-1.0, 1.0).acos());
+        }
+        self.longest = self.longest.max(len);
+        self.way = way;
+    }
+}
+
+/// One triangle strip of the frame: a chunk of a strand, points
+/// `first..first + count` of the arena.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrailDraw {
-    pub first_vertex: u32,
-    pub vertex_count: u32,
+    pub first: u32,
+    /// Two or more.
+    pub count: u32,
     /// Its strand's place in [`TrailStore::slots`].
     pub slot: u32,
     pub blend: TrailBlend,
+    /// A box round its points.
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+    /// Its longest laid segment, metres; 0 when none is laid yet (a head
+    /// and the point behind it).
+    pub step: f32,
+    /// The sharpest turn from one laid segment to the next, radians.
+    pub turn: f32,
+}
+
+impl TrailDraw {
+    fn of(first: u32, count: u32, slot: u32, blend: TrailBlend, shape: &ChunkShape) -> Self {
+        Self {
+            first,
+            count,
+            slot,
+            blend,
+            lo: shape.lo,
+            hi: shape.hi,
+            step: shape.longest,
+            turn: shape.turn,
+        }
+    }
+
+    /// The strip of points `first..first + count` of `points`, its box,
+    /// step and turn measured from them: what a replay, which has no chunk
+    /// shapes, draws.
+    pub fn measured(
+        points: &[TrailPoint],
+        first: u32,
+        count: u32,
+        slot: u32,
+        blend: TrailBlend,
+    ) -> Self {
+        let mut shape = ChunkShape::EMPTY;
+        let run = &points[first as usize..(first + count) as usize];
+        for p in run {
+            shape.grow(p.position);
+        }
+        for w in run.windows(2) {
+            shape.lay(w[0].position, w[1].position);
+        }
+        Self::of(first, count, slot, blend, &shape)
+    }
+
+    /// The most a strip drawn at every `stride`th point strays from the
+    /// points it leaves out, as a share of a pixel, when its segments are
+    /// at most `apart` pixels long: a chord over `stride` segments, each
+    /// turning at most `turn` from the last, is at most `stride x apart`
+    /// long, and an arc that turns through `stride x turn` strays from its
+    /// chord by about an eighth of the chord's length times that angle. A
+    /// segment's length in pixels is at most its length in
+    /// metres over a pixel's at the strip's nearest, from any side, so this
+    /// holds however the strip is seen.
+    pub fn stray(&self, stride: u32, apart: f32) -> f32 {
+        let k = stride as f32;
+        k * apart * (k * self.turn) / 8.0
+    }
+
+    /// The point a strip drawn at every `stride`th point starts at, and
+    /// how many it draws. It keeps its first and last, and between them the
+    /// points whose place in their chunk is a multiple of `stride` (a power
+    /// of two), so the points kept stay put as the tail fades and the head
+    /// lays more. Returns (how far past `first` the second kept point is,
+    /// how many points are drawn).
+    pub fn thinned(&self, stride: u32) -> (u32, u32) {
+        let stride = stride.max(1);
+        let at = self.first % CHUNK_POINTS as u32;
+        let last = at + self.count - 1;
+        // The first multiple of the stride after the first point
+        let next = (at / stride + 1) * stride;
+        let between = (last.saturating_sub(next)).div_ceil(stride);
+        ((next - at).min(self.count - 1), 2 + between)
+    }
 }
 
 /// Every ribbon of a scene.
@@ -210,7 +371,10 @@ pub struct TrailStore {
     /// Which store this is, of every one the process made: a renderer that
     /// outlives a scene tells the next scene's store from the last one's.
     uid: u64,
-    vertices: Vec<TrailVertex>,
+    /// The points, chunk after chunk.
+    arena: Vec<TrailPoint>,
+    /// Each chunk's box and laid length, by its index.
+    shapes: Vec<ChunkShape>,
     free: Vec<u32>,
     strands: BTreeMap<u32, Strand>,
     /// Each owner's live strand.
@@ -261,7 +425,8 @@ impl TrailStore {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         Self {
             uid: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            vertices: Vec::new(),
+            arena: Vec::new(),
+            shapes: Vec::new(),
             free: Vec::new(),
             strands: BTreeMap::new(),
             live: HashMap::new(),
@@ -280,14 +445,14 @@ impl TrailStore {
     /// strips and each strip's style, at game time `now`. It holds no
     /// ribbon to feed, only the frame to draw again.
     pub fn replayed(
-        vertices: Vec<TrailVertex>,
+        arena: Vec<TrailPoint>,
         draws: Vec<TrailDraw>,
         slots: Vec<TrailStyle>,
         now: f32,
         reveal: Reveal,
     ) -> Self {
         Self {
-            vertices,
+            arena,
             draws,
             slots,
             now,
@@ -340,7 +505,7 @@ impl TrailStore {
             let last = *s.chunks.back().expect("a strand has a chunk");
             (
                 last,
-                self.vertices[Self::vertex(last.index, last.len - 1)],
+                self.arena[Self::at(last.index, last.len - 1)],
                 s.last_dir,
                 s.last_laid,
             )
@@ -370,7 +535,7 @@ impl TrailStore {
         ));
         let turned = !first_segment && off > spacing * STRAIGHT;
         if run < spacing || !(run >= far || turned || first_segment) {
-            self.write(last.index, last.len - 1, position, dir, now);
+            self.put(last.index, last.len - 1, position, dir, now);
             return;
         }
         // The head becomes a laid point. A turn is laid where the head was
@@ -383,7 +548,7 @@ impl TrailStore {
             (position, now)
         };
         let lay_dir = unit(sub(lay_at, last_laid));
-        self.write(last.index, last.len - 1, lay_at, lay_dir, lay_birth);
+        self.put(last.index, last.len - 1, lay_at, lay_dir, lay_birth);
         // The point behind it now knows the way the ribbon leaves it, so
         // its tangent is the mean of the two
         if last.len >= 2 {
@@ -397,14 +562,14 @@ impl TrailStore {
                     last_dir[2] + lay_dir[2],
                 ])
             };
-            let p = self.vertices[Self::vertex(last.index, behind)];
-            self.write(last.index, behind, p.position, mean, p.birth);
+            let p = self.arena[Self::at(last.index, behind)];
+            self.put(last.index, behind, p.position, mean, p.birth);
             // A chunk's first point is the last of the chunk before it
             if behind == 0 {
                 let s = &self.strands[&id];
                 if s.chunks.len() >= 2 {
                     let before = s.chunks[s.chunks.len() - 2];
-                    self.write(before.index, before.len - 1, p.position, mean, p.birth);
+                    self.put(before.index, before.len - 1, p.position, mean, p.birth);
                 }
             }
         }
@@ -488,7 +653,7 @@ impl TrailStore {
 
     /// The arena's size in bytes: what the renderer's buffer holds.
     pub fn arena_bytes(&self) -> usize {
-        std::mem::size_of_val(self.vertices.as_slice())
+        std::mem::size_of_val(self.arena.as_slice())
     }
 
     /// Every ribbon gone, kept ones too.
@@ -528,7 +693,7 @@ impl TrailStore {
                     };
                     let remaining = front.len - front.first;
                     if remaining >= 2 {
-                        let next = self.vertices[Self::vertex(front.index, front.first + 1)];
+                        let next = self.arena[Self::at(front.index, front.first + 1)];
                         if now - next.birth <= lifetime {
                             break;
                         }
@@ -545,7 +710,7 @@ impl TrailStore {
                 // An ended ribbon whose last point has faded is gone
                 let s = &self.strands[&id];
                 let back = *s.chunks.back().expect("a strand has a chunk");
-                let newest = self.vertices[Self::vertex(back.index, back.len - 1)];
+                let newest = self.arena[Self::at(back.index, back.len - 1)];
                 if !live && now - newest.birth > lifetime {
                     self.remove(id);
                     continue;
@@ -576,12 +741,13 @@ impl TrailStore {
                     continue;
                 }
                 drew = true;
-                self.draws.push(TrailDraw {
-                    first_vertex: (c.index as usize * CHUNK_VERTS) as u32 + c.first as u32 * 2,
-                    vertex_count: n * 2,
+                self.draws.push(TrailDraw::of(
+                    Self::at(c.index, c.first) as u32,
+                    n,
                     slot,
-                    blend: s.style.blend,
-                });
+                    s.style.blend,
+                    &self.shapes[c.index as usize],
+                ));
             }
             if drew {
                 self.slots.push(s.style);
@@ -589,13 +755,13 @@ impl TrailStore {
         }
     }
 
-    /// The arena: every chunk's vertices, a chunk's unused ones zeroed.
-    pub fn vertices(&self) -> &[TrailVertex] {
-        &self.vertices
+    /// The arena: every chunk's points, a chunk's unused ones zeroed.
+    pub fn points(&self) -> &[TrailPoint] {
+        &self.arena
     }
 
-    /// The vertex ranges this frame's changes wrote (`start..end`), in the
-    /// order written; neighbours are merged.
+    /// The ranges of points this frame's changes wrote (`start..end`), in
+    /// the order written; neighbours are merged.
     pub fn dirty(&self) -> &[(u32, u32)] {
         &self.dirty
     }
@@ -631,8 +797,8 @@ impl TrailStore {
         self.strands.values().map(|s| s.points).sum()
     }
 
-    fn vertex(chunk: u32, point: u16) -> usize {
-        chunk as usize * CHUNK_VERTS + point as usize * 2
+    fn at(chunk: u32, point: u16) -> usize {
+        chunk as usize * CHUNK_POINTS + point as usize
     }
 
     fn start(&mut self, owner: u64, position: [f32; 3], style: &TrailStyle) {
@@ -669,10 +835,19 @@ impl TrailStore {
             .chunks
             .back()
             .expect("a strand has a chunk");
+        // The point behind the new one is laid now: its segment is the
+        // chunk's for good
+        if back.len >= 2 {
+            let a = self.arena[Self::at(back.index, back.len - 2)].position;
+            let b = self.arena[Self::at(back.index, back.len - 1)].position;
+            self.shapes[back.index as usize].lay(a, b);
+        }
         if back.len as usize >= CHUNK_POINTS {
             let index = self.alloc();
-            let last = self.vertices[Self::vertex(back.index, back.len - 1)];
-            self.write(index, 0, last.position, last.tangent, last.birth);
+            let last = self.arena[Self::at(back.index, back.len - 1)];
+            // Its first turn is from the last segment of the chunk before
+            self.shapes[index as usize].way = self.shapes[back.index as usize].way;
+            self.write(index, 0, last);
             self.strands
                 .get_mut(&id)
                 .expect("held")
@@ -688,20 +863,18 @@ impl TrailStore {
         let (index, point) = (c.index, c.len);
         c.len += 1;
         s.points += 1;
-        self.write(index, point, position, tangent, birth);
+        self.put(index, point, position, tangent, birth);
     }
 
-    fn write(&mut self, chunk: u32, point: u16, position: [f32; 3], tangent: [f32; 3], birth: f32) {
-        let at = Self::vertex(chunk, point);
-        for (n, side) in [-1.0f32, 1.0].into_iter().enumerate() {
-            self.vertices[at + n] = TrailVertex {
-                position,
-                side,
-                tangent,
-                birth,
-            };
-        }
-        let (start, end) = (at as u32, at as u32 + 2);
+    fn put(&mut self, chunk: u32, point: u16, position: [f32; 3], tangent: [f32; 3], birth: f32) {
+        self.write(chunk, point, TrailPoint::new(position, tangent, birth));
+    }
+
+    fn write(&mut self, chunk: u32, point: u16, p: TrailPoint) {
+        let at = Self::at(chunk, point);
+        self.arena[at] = p;
+        self.shapes[chunk as usize].grow(p.position);
+        let (start, end) = (at as u32, at as u32 + 1);
         match self.dirty.last_mut() {
             Some(last) if start <= last.1 && end >= last.0 => {
                 last.0 = last.0.min(start);
@@ -713,11 +886,13 @@ impl TrailStore {
 
     fn alloc(&mut self) -> u32 {
         if let Some(index) = self.free.pop() {
+            self.shapes[index as usize] = ChunkShape::EMPTY;
             return index;
         }
-        let index = (self.vertices.len() / CHUNK_VERTS) as u32;
-        self.vertices
-            .resize(self.vertices.len() + CHUNK_VERTS, TrailVertex::zeroed());
+        let index = (self.arena.len() / CHUNK_POINTS) as u32;
+        self.arena
+            .resize(self.arena.len() + CHUNK_POINTS, TrailPoint::zeroed());
+        self.shapes.push(ChunkShape::EMPTY);
         index
     }
 
@@ -777,13 +952,8 @@ mod tests {
     fn drawn(store: &TrailStore) -> Vec<(f32, f32)> {
         let mut out = Vec::new();
         for d in store.draws() {
-            let v = &store.vertices()
-                [d.first_vertex as usize..(d.first_vertex + d.vertex_count) as usize];
-            for pair in v.chunks(2) {
-                assert_eq!(pair[0].side, -1.0);
-                assert_eq!(pair[1].side, 1.0);
-                assert_eq!(pair[0].position, pair[1].position);
-                out.push((pair[0].position[0], pair[0].birth));
+            for p in &store.points()[d.first as usize..(d.first + d.count) as usize] {
+                out.push((p.position[0], p.birth));
             }
         }
         out
@@ -906,9 +1076,9 @@ mod tests {
             store.point_count()
         );
         assert!(
-            store.vertices().len() <= 5 * CHUNK_VERTS,
+            store.points().len() <= 5 * CHUNK_POINTS,
             "{}",
-            store.vertices().len()
+            store.points().len()
         );
         assert!(store.draws().len() >= 4);
     }
@@ -925,9 +1095,9 @@ mod tests {
         let draws = store.draws().to_vec();
         assert!(draws.len() >= 3);
         for pair in draws.windows(2) {
-            let end = (pair[0].first_vertex + pair[0].vertex_count - 2) as usize;
-            let start = pair[1].first_vertex as usize;
-            assert_eq!(store.vertices()[end], store.vertices()[start]);
+            let end = (pair[0].first + pair[0].count - 1) as usize;
+            let start = pair[1].first as usize;
+            assert_eq!(store.points()[end], store.points()[start]);
         }
         // Nothing left, since it is kept
         assert_eq!(drawn(&store).first().unwrap().0, 1.0);
@@ -960,7 +1130,7 @@ mod tests {
         let points = drawn(&store);
         assert_eq!(points.len(), 5, "{points:?}");
         assert_eq!(points[2].0, x, "the corner");
-        let corner = store.vertices()[4].position;
+        let corner = store.points()[2].position;
         assert_eq!(corner, [x, 0.0, 0.0]);
     }
 
@@ -1001,18 +1171,18 @@ mod tests {
         };
         let (mut t, mut x) = (0.0, 0.0);
         fly(&mut store, &mut t, &mut x, 100.0, 0.01, 500, &kept);
-        // A frame that only moves the head: one point's two vertices
+        // A frame that only moves the head: its one point
         t += 0.001;
         x += 0.1;
         store.begin(t);
         store.feed(7, [x, 0.0, 0.0], &kept);
         store.settle();
         let written: u32 = store.dirty().iter().map(|(a, b)| b - a).sum();
-        assert_eq!(written, 2, "{:?}", store.dirty());
+        assert_eq!(written, 1, "{:?}", store.dirty());
         // A frame that lays a point: the head, the point behind it, the new head
         fly(&mut store, &mut t, &mut x, 100.0, 0.01, 1, &kept);
         let written: u32 = store.dirty().iter().map(|(a, b)| b - a).sum();
-        assert!(written <= 8, "{:?}", store.dirty());
+        assert!(written <= 4, "{:?}", store.dirty());
     }
 
     #[test]
@@ -1109,21 +1279,118 @@ mod tests {
         store.feed(1, [2.0, 2.0, 0.0], &kept);
         store.settle();
         // Points: start, (2,0,0), (2,2,0), head
-        let v: Vec<TrailVertex> = store
-            .vertices()
-            .iter()
-            .step_by(2)
-            .take(4)
-            .copied()
-            .collect();
+        let v = &store.points()[..4];
         assert_eq!(v[1].position, [2.0, 0.0, 0.0]);
-        let t = v[1].tangent;
+        let t = v[1].tangent();
         assert!(
             (t[0] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3
                 && (t[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3,
             "{t:?}"
         );
         // The first point runs the way its one segment does
-        assert_eq!(v[0].tangent, [1.0, 0.0, 0.0]);
+        assert_eq!(v[0].tangent(), [1.0, 0.0, 0.0]);
+    }
+
+    /// A point is 20 bytes, and its packed tangent comes back within a
+    /// tenth of a degree of the way it was laid; zero stays zero.
+    #[test]
+    fn a_point_packs_its_tangent_into_one_word() {
+        assert_eq!(std::mem::size_of::<TrailPoint>(), 20);
+        assert_eq!(unpack_tangent(pack_tangent([0.0; 3])), [0.0; 3]);
+        for t in [
+            [1.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            unit([0.3, -0.8, 0.52]),
+            unit([-0.001, 0.02, -1.0]),
+        ] {
+            let back = unpack_tangent(pack_tangent(t));
+            let angle = dot(t, back).clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(angle < 0.1, "{t:?} came back {back:?}, {angle} degrees off");
+        }
+    }
+
+    /// Every strip knows a box round its points and how far apart they are,
+    /// which is what a renderer culls and thins it by.
+    #[test]
+    fn a_strip_knows_its_box_and_its_step() {
+        let mut store = TrailStore::new();
+        let kept = TrailStyle {
+            keep: true,
+            ..style()
+        };
+        let (mut t, mut x) = (0.0, 0.0);
+        fly(&mut store, &mut t, &mut x, 100.0, 0.01, 300, &kept);
+        for d in store.draws() {
+            for p in &store.points()[d.first as usize..(d.first + d.count) as usize] {
+                for i in 0..3 {
+                    assert!(d.lo[i] <= p.position[i] && p.position[i] <= d.hi[i]);
+                }
+            }
+            // Spacing 1, flown at 1 m a frame, straight
+            assert!(d.step > 0.99 && d.step < 2.01, "{}", d.step);
+            assert!(d.turn < 1e-3, "{}", d.turn);
+        }
+        // A replay's strip, measured from its points, says the same
+        let d = store.draws()[1];
+        let m = TrailDraw::measured(store.points(), d.first, d.count, d.slot, d.blend);
+        assert_eq!((m.lo, m.hi), (d.lo, d.hi));
+        assert!((m.step - d.step).abs() < 0.05);
+
+        // Round a circle of radius 21 at 1.05 m a frame, a point each:
+        // each segment turns 1/20 of a radian from the last
+        let mut store = TrailStore::new();
+        for n in 0..300 {
+            let a = n as f32 / 20.0;
+            store.begin(n as f32 * 0.01);
+            store.feed(7, [21.0 * a.cos(), 0.0, 21.0 * a.sin()], &kept);
+            store.settle();
+        }
+        for d in &store.draws()[..store.draws().len() - 1] {
+            assert!((d.turn - 0.05).abs() < 0.01, "{}", d.turn);
+            // Every 4th point of it bows from the circle by about 4 x 1 x
+            // 4 x 0.05 / 8 = 0.1 m: in pixels a metre wide, a tenth of one
+            assert!((d.stray(4, 1.0) - 0.1).abs() < 0.03, "{}", d.stray(4, 1.0));
+        }
+    }
+
+    /// A strip thinned to every `stride`th point keeps its ends, and between
+    /// them the points at multiples of the stride in their chunk, so what is
+    /// kept stays put as the tail leaves; a stride of 1 keeps every point.
+    #[test]
+    fn a_thinned_strip_keeps_its_ends_and_the_points_on_its_stride() {
+        let kept = |first: u32, count: u32, stride: u32| {
+            let d = TrailDraw {
+                first,
+                count,
+                slot: 0,
+                blend: TrailBlend::Additive,
+                lo: [0.0; 3],
+                hi: [0.0; 3],
+                step: 1.0,
+                turn: 0.0,
+            };
+            let (next, n) = d.thinned(stride);
+            let last = first + count - 1;
+            // As trail.wgsl picks them
+            (0..n)
+                .map(|j| match j {
+                    0 => first,
+                    j => (first + next + (j - 1) * stride).min(last),
+                })
+                .collect::<Vec<u32>>()
+        };
+        let base = 3 * CHUNK_POINTS as u32;
+        assert_eq!(kept(base, 64, 1), (base..base + 64).collect::<Vec<_>>());
+        assert_eq!(kept(base, 10, 4), vec![base, base + 4, base + 8, base + 9]);
+        // The tail moved on two points: the ones kept between are the same
+        assert_eq!(
+            kept(base + 2, 8, 4),
+            vec![base + 2, base + 4, base + 8, base + 9]
+        );
+        // Ends on a multiple: not drawn twice
+        assert_eq!(kept(base, 9, 4), vec![base, base + 4, base + 8]);
+        assert_eq!(kept(base + 5, 2, 8), vec![base + 5, base + 6]);
+        assert_eq!(kept(base, 64, 32), vec![base, base + 32, base + 63]);
     }
 }

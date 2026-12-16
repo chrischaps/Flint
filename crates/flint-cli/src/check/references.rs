@@ -529,6 +529,20 @@ fn missing_from_root(name: &str, roots: &[PathBuf]) -> Option<Diagnostic> {
     )
 }
 
+/// Where a game keeps the engine: its subtree, and where a bundle packs
+/// the engine's schemas and script modules.
+const ENGINE_DIR: &str = "engine/";
+
+/// A file of the engine's, not the game's (#2358): its key is under
+/// `engine/`. The engine's script modules are packed with every game that
+/// has them (`bundle::engine_modules`), and what one names in its strings
+/// is the engine's business: an example in a comment, a file a game that
+/// imports the module may keep. So no game is asked to have it. A name the
+/// game's own script writes is still checked, comments and all.
+fn is_engines(path: &str) -> bool {
+    path.starts_with(ENGINE_DIR)
+}
+
 pub(super) fn parent_of(path: &str) -> String {
     path.rsplit_once('/')
         .map(|(dir, _)| dir.to_string())
@@ -621,6 +635,9 @@ pub(super) fn check(
                 }
             }
         } else if path.ends_with(".rhai") {
+            if is_engines(path) {
+                continue;
+            }
             let Ok(bytes) = vfs::read(&shown) else {
                 continue;
             };
@@ -921,6 +938,40 @@ mod tests {
             ("data/packages.json", "{\"n\": 1}"),
         ]);
         assert_eq!(found, [pair("scripts/hud.rhai", "data/lost.json")]);
+    }
+
+    /// #2358: the engine's script modules are packed with every game, and
+    /// a file one names, in an example comment or a string, is not one the
+    /// game must have. The same words in the game's own script are still
+    /// refused, comments and all, as are a missing sound and prefab.
+    #[test]
+    fn a_name_in_an_engine_script_is_not_the_games_to_have() {
+        const EXAMPLE: &str = r#"
+            //     import "menu" as menu;
+            //     load_ui("ui/pause.ui.toml");
+            fn chime() { play_sound("chime"); spawn_prefab("bolt", 0.0, 0.0, 0.0); }
+        "#;
+        let found = missing(&[
+            ("engine/scripts/lib/menu.rhai", EXAMPLE),
+            (
+                "engine/scripts/lib/hud.rhai",
+                "let t = \"textures/gone.png\";",
+            ),
+            ("scripts/hud.rhai", EXAMPLE),
+            ("ui/front.ui.toml", ""),
+        ]);
+        assert_eq!(
+            found,
+            [
+                pair("scripts/hud.rhai", "bolt"),
+                pair("scripts/hud.rhai", "ui/pause.ui.toml"),
+                pair("scripts/hud.rhai", "chime"),
+            ]
+        );
+        // Only the engine's folder: a game folder that starts the same is
+        // the game's
+        let found = missing(&[("engines/hud.rhai", "load_ui(\"ui/pause.ui.toml\");")]);
+        assert_eq!(found, [pair("engines/hud.rhai", "ui/pause.ui.toml")]);
     }
 
     /// The check walks as the runtime does (ADR 0114): from the naming

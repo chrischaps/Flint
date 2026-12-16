@@ -299,3 +299,61 @@ fn an_animator_with_no_skeleton_is_named() {
         stderr(&run)
     );
 }
+
+/// The YBot whose script turns its spine by `y` degrees every frame
+/// (#2362), as `turn_<name>.scene.toml` beside `idle.scene.toml`.
+fn turning(dir: &Path, name: &str, joint: &str, y: f32) -> String {
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let script = format!("turn_{name}.rhai");
+    std::fs::write(
+        dir.join("scripts").join(&script),
+        format!("fn on_update() {{\n    set_joint_rotation(self_entity(), \"{joint}\", 0.0, {y:.1}, 0.0);\n}}\n"),
+    )
+    .unwrap();
+    let scene = format!("turn_{name}.scene.toml");
+    std::fs::write(
+        dir.join(&scene),
+        format!("{SCENE}\n[entities.ybot.script]\nsource = \"{script}\"\n"),
+    )
+    .unwrap();
+    scene
+}
+
+/// A script turns the YBot's spine 40 degrees and the capture shows it
+/// (#2362's done-when): the turned frame differs from the idle one, and a
+/// turn of nothing draws the idle frame byte for byte, so the call changes
+/// the pose and nothing else.
+#[test]
+fn a_script_turns_the_spine_in_a_capture() {
+    let dir = project("joint_turn");
+    let at = ["--scripts", "--anim-time", "0.5"];
+    let idle = render(&dir, "idle.scene.toml", "idle.png", &at);
+    if no_gpu(&idle) {
+        return;
+    }
+    ok(&idle);
+    let turned = turning(&dir, "spine", "mixamorig:Spine", 40.0);
+    let o = render(&dir, &turned, "turned.png", &at);
+    ok(&o);
+    assert!(stderr(&o).contains("no errors"), "{}", stderr(&o));
+    assert!(
+        changed(&dir, "idle.png", "turned.png") > 200,
+        "a 40 degree turn of the spine moves the torso"
+    );
+
+    let still = turning(&dir, "none", "mixamorig:Spine", 0.0);
+    ok(&render(&dir, &still, "none.png", &at));
+    assert_eq!(bytes(&dir, "idle.png"), bytes(&dir, "none.png"));
+
+    // A name the skeleton lacks turns nothing, and says which it has
+    let wrong = turning(&dir, "wrong", "Spine", 40.0);
+    let o = render(&dir, &wrong, "wrong.png", &at);
+    ok(&o);
+    assert!(
+        stderr(&o).contains("warning[unknown-joint]")
+            && stderr(&o).contains("did you mean \"mixamorig:Spine\""),
+        "{}",
+        stderr(&o)
+    );
+    assert_eq!(bytes(&dir, "idle.png"), bytes(&dir, "wrong.png"));
+}
