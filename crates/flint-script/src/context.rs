@@ -264,11 +264,14 @@ pub enum ScriptCommand {
     /// `save_screenshot(name[, opts])` (#2349): the next frame presented,
     /// as a PNG in the player's pictures folder. `name` passed
     /// `flint_runtime::picture::picture_name` (no `.png`); `ui` false
-    /// leaves the HUD and UI documents out. The host answers with a
-    /// `screenshot_saved` or `screenshot_failed` event.
+    /// leaves the HUD and UI documents out; `scale` (1 to 4, #2353) draws
+    /// the frame again that many times the window's size, its HUD at that
+    /// many pixels a point. The host answers with a `screenshot_saved` or
+    /// `screenshot_failed` event.
     SaveScreenshot {
         name: String,
         ui: bool,
+        scale: f32,
     },
     PushState {
         name: String,

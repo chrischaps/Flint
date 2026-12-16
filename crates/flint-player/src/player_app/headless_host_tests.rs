@@ -342,6 +342,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
         C::SaveScreenshot {
             name: s("skein"),
             ui: true,
+            scale: 2.0,
         },
         C::PushState { name: s("paused") },
         C::PopState,
