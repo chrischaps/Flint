@@ -1,7 +1,13 @@
-// Ribbon trails: each point of a ribbon is two vertices at one place, which
-// this stage pushes apart across the view, so the ribbon faces the camera
-// wherever it runs. A point's age (the frame's `now` less its `birth`) is
-// what fades and narrows it.
+// Ribbon trails: each point of a ribbon is stored once (20 bytes, #2366)
+// and read by two vertices, one each side, which this stage pushes apart
+// across the view, so the ribbon faces the camera wherever it runs. A
+// point's age (the frame's `now` less its `birth`) is what fades and
+// narrows it.
+//
+// Each strip is an instance: `strips[instance_index]` names its first and
+// last point, its stride and its ribbon's slot. A strip whose points lie
+// close together on screen is drawn at every `stride`th point (its first
+// and last kept), and `store.rs`'s `TrailDraw::thinned` is the same sum.
 //
 // A reveal (`set_trail_reveal`) draws the ribbons only up to a game time:
 // `birth` goes on to the fragment stage, which drops every fragment laid
@@ -30,6 +36,7 @@ struct TrailCamera {
     reveal: vec4<f32>,
 };
 
+// A ribbon's style: `slots[strip.w]`.
 struct TrailSlot {
     color: vec4<f32>,
     color_end: vec4<f32>,
@@ -40,51 +47,85 @@ struct TrailSlot {
 };
 
 @group(0) @binding(0) var<uniform> camera: TrailCamera;
-@group(1) @binding(0) var<uniform> slot: TrailSlot;
+// The arena: five words a point (`TrailPoint`): x, y, z, birth, tangent
+@group(1) @binding(0) var<storage, read> points: array<u32>;
+// A strip: its first point, its last, its stride (low 16 bits) and how far
+// past the first the second point drawn is (high 16), its slot
+@group(1) @binding(1) var<storage, read> strips: array<vec4<u32>>;
+@group(1) @binding(2) var<storage, read> slots: array<TrailSlot>;
 
-struct TrailIn {
-    @location(0) position: vec3<f32>,
-    @location(1) side: f32,
-    @location(2) tangent: vec3<f32>,
-    @location(3) birth: f32,
-};
+// A tangent's three signed 10-bit parts (`pack_tangent`), x lowest. Only
+// its direction counts, so it is left unnormalised.
+fn unpack_tangent(w: u32) -> vec3<f32> {
+    let x = bitcast<i32>(w << 22u) >> 22u;
+    let y = bitcast<i32>(w << 12u) >> 22u;
+    let z = bitcast<i32>(w << 2u) >> 22u;
+    return vec3<f32>(f32(x), f32(y), f32(z));
+}
 
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) color: vec4<f32>,
-    @location(1) across: f32,
+    // How far from its middle, metres, and its half width there: what a
+    // fragment's place across is the share of (`across_of`). Both are
+    // linear over a segment's quad in the world, so their quotient is
+    // right where a segment's two ends differ in width (a far ribbon held
+    // to `min_pixels`, a tapering one), as one number from -1 to 1 isn't
+    @location(1) across: vec2<f32>,
     @location(2) birth: f32,
 };
 
 @vertex
-fn vs_trail(in: TrailIn) -> VertexOutput {
+fn vs_trail(
+    @builtin(vertex_index) vertex: u32,
+    @builtin(instance_index) instance: u32,
+) -> VertexOutput {
+    let strip = strips[instance];
+    let slot = slots[strip.w];
+    // The pair this vertex is one of, and which side it is
+    let pair = vertex >> 1u;
+    let side = select(-1.0, 1.0, (vertex & 1u) == 1u);
+    var point = strip.x;
+    if (pair > 0u) {
+        point = min(strip.x + (strip.z >> 16u) + (pair - 1u) * (strip.z & 0xffffu), strip.y);
+    }
+    let at = point * 5u;
+    let position = vec3<f32>(
+        bitcast<f32>(points[at]),
+        bitcast<f32>(points[at + 1u]),
+        bitcast<f32>(points[at + 2u]),
+    );
+    let birth = bitcast<f32>(points[at + 3u]);
+    let tangent = unpack_tangent(points[at + 4u]);
+
     var out: VertexOutput;
-    let age = max(camera.now - in.birth, 0.0);
+    let age = max(camera.now - birth, 0.0);
     let t = clamp(age / max(slot.shape.z, 1e-4), 0.0, 1.0);
 
     // Across the ribbon: square to the way it runs and to the eye
-    let to_eye = camera.camera_pos - in.position;
-    var across = cross(in.tangent, to_eye);
+    let to_eye = camera.camera_pos - position;
+    var across = cross(tangent, to_eye);
     let len = length(across);
-    if (len > 1e-6) {
+    // The tangent's parts run to 511
+    if (len > 511e-6) {
         across = across / len;
     } else {
         // Seen end on, or a ribbon of one point: any way across will do
         across = vec3<f32>(0.0, 1.0, 0.0);
     }
 
-    let centre = camera.view_proj * vec4<f32>(in.position, 1.0);
+    let centre = camera.view_proj * vec4<f32>(position, 1.0);
     // A pixel's size in metres where the point is
     let pixel = max(centre.w, 0.0) * 2.0 / max(camera.viewport.z * camera.viewport.y, 1e-4);
     let width = mix(slot.shape.x, slot.shape.y, t);
     let half = max(width * 0.5, slot.shape.w * 0.5 * pixel);
 
-    let world = in.position + across * (in.side * half);
+    let world = position + across * (side * half);
     out.clip_position = camera.view_proj * vec4<f32>(world, 1.0);
     let color = mix(slot.color, slot.color_end, t);
     out.color = vec4<f32>(color.rgb * slot.light.x, color.a);
-    out.across = in.side;
-    out.birth = in.birth;
+    out.across = vec2<f32>(side * half, half);
+    out.birth = birth;
     return out;
 }
 
@@ -106,9 +147,14 @@ fn reveal_light(birth: f32) -> f32 {
     return 1.0 + (camera.reveal.z - 1.0) * k * k;
 }
 
+// Where a fragment is across the ribbon: -1 at one edge, 1 at the other
+fn across_of(in: VertexOutput) -> f32 {
+    return clamp(in.across.x / max(in.across.y, 1e-9), -1.0, 1.0);
+}
+
 // The ribbon's alpha across it: whole down its middle, gone at its edges
 fn across_alpha(in: VertexOutput) -> f32 {
-    let s = 1.0 - abs(in.across);
+    let s = 1.0 - abs(across_of(in));
     return clamp(in.color.a * s * s * (3.0 - 2.0 * s), 0.0, 1.0);
 }
 
@@ -121,7 +167,7 @@ fn fs_trail(in: VertexOutput) -> @location(0) vec4<f32> {
     if (glow < 0.0) {
         discard;
     }
-    let s = 1.0 - abs(in.across);
+    let s = 1.0 - abs(across_of(in));
     let core = s * s * s * s;
     let a = across_alpha(in);
     return vec4<f32>(in.color.rgb * (a * (1.0 + core) * glow), a);

@@ -16,6 +16,13 @@
 # 0.40-0.46 ms at 640x360 (minimums over 2000 frames; the CPU's feed
 # 0.05-0.10 ms a frame). 64- or 512-point chunks cost the same, so it is
 # the triangles and their pixels, not the draws.
+#
+# After #2366 (points stored once, strips culled and thinned per camera,
+# colour written alone): the trails add 0.50-0.51 ms (0.497 and 0.506, two
+# pairs alternated with `emitting = false`, exit-after 6, same machine,
+# 2026-12-15). What is left is rasterising 1.5-pixel hairlines: thinning to
+# 60% fewer triangles or a flat fragment stage moved it under 0.04 ms;
+# blending is ~0.15 of it.
 
 [scene]
 name = "Kept trails"

@@ -84,5 +84,16 @@ and a frame capture keeps the ribbons as they were drawn, so
 A ribbon is flat colour: no texture scrolls along it. It faces the camera,
 so a mark lying flat on the ground (a tyre's) is not yet one. Trails are
 not kept in a save: they are what play draws, and a game that keeps a
-flown path keeps its points itself. A scene holds every ribbon in one
-buffer, drawn as one strip per 64 points.
+flown path keeps its points itself.
+
+## Cost
+
+A scene holds every ribbon in one buffer, 20 bytes a point, drawn as one
+strip per 64 points. Each camera leaves out the strips it can't see, and
+draws a far or straight strip at every second, fourth, ... point (up to
+every 32nd, keeping its ends) while the points it leaves out lie within a
+quarter of a pixel of the line drawn through the rest. A ribbon's cost is
+then mostly the pixels it covers. Fifteen kept trails of 16,000 points
+each, all on screen, cost about 0.5 ms of the scene pass at 1920x1080 on
+an integrated GPU, from 0.74 (#2366; the bench is
+`packages/trail/examples/bench/kept_trails.scene.toml`).
