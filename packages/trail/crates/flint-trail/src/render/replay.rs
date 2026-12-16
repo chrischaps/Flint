@@ -1,13 +1,17 @@
 //! The trails in a frame capture (#2345, ADR 0141 section 9): the store as
 //! the frame drew it, so `flint frame replay` draws its ribbons again.
 //!
-//! The arena is `trails.bin` (its [`TrailVertex`]es, byte for byte); the
+//! The arena is `trails.bin` (its [`TrailPoint`]s, byte for byte); the
 //! section holds the rest: the game time the points are aged against, the
-//! reveal, each strip (`[first vertex, vertices, slot, blend]`) and each
+//! reveal, each strip (`[first point, points, slot, blend]`) and each
 //! slot's style as drawn (colours, widths, lifetime, least pixels,
 //! brightness). How a ribbon is laid isn't kept: a replay feeds nothing.
+//! A strip's box and step are measured again from its points.
+//!
+//! `"arena": "points"` marks the arena of #2366, a point once; a capture
+//! made before it, of two 32-byte vertices a point, is refused.
 
-use crate::store::{Reveal, TrailBlend, TrailDraw, TrailStore, TrailStyle, TrailVertex};
+use crate::store::{Reveal, TrailBlend, TrailDraw, TrailPoint, TrailStore, TrailStyle};
 use serde_json::{json, Value};
 
 fn blend_name(blend: TrailBlend) -> &'static str {
@@ -23,7 +27,7 @@ pub(super) fn section(store: &TrailStore) -> Value {
     let draws: Vec<Value> = store
         .draws()
         .iter()
-        .map(|d| json!([d.first_vertex, d.vertex_count, d.slot, blend_name(d.blend)]))
+        .map(|d| json!([d.first, d.count, d.slot, blend_name(d.blend)]))
         .collect();
     let slots: Vec<Value> = store
         .slots()
@@ -41,12 +45,16 @@ pub(super) fn section(store: &TrailStore) -> Value {
         })
         .collect();
     json!({
+        "arena": ARENA,
         "now": store.now(),
         "reveal": [reveal.until, reveal.glow],
         "draws": draws,
         "slots": slots,
     })
 }
+
+/// What the arena in `trails.bin` is: [`TrailPoint`]s.
+const ARENA: &str = "points";
 
 fn f32_of(v: &Value) -> Option<f32> {
     v.as_f64().map(|x| x as f32)
@@ -64,11 +72,14 @@ fn color_of(v: &Value) -> Option<[f32; 4]> {
 /// The store `section` and the arena's bytes make again: `None` when
 /// either is not what [`section`] wrote, or a strip reaches past the arena.
 pub(super) fn store(section: &Value, bytes: &[u8]) -> Option<TrailStore> {
-    let size = std::mem::size_of::<TrailVertex>();
+    if section.get("arena")?.as_str()? != ARENA {
+        return None;
+    }
+    let size = std::mem::size_of::<TrailPoint>();
     if !bytes.len().is_multiple_of(size) {
         return None;
     }
-    let vertices: Vec<TrailVertex> = bytes
+    let points: Vec<TrailPoint> = bytes
         .chunks_exact(size)
         .map(bytemuck::pod_read_unaligned)
         .collect();
@@ -76,19 +87,15 @@ pub(super) fn store(section: &Value, bytes: &[u8]) -> Option<TrailStore> {
     for d in section.get("draws")?.as_array()? {
         let d = d.as_array()?;
         let n = |i: usize| d.get(i).and_then(Value::as_u64).map(|x| x as u32);
-        let draw = TrailDraw {
-            first_vertex: n(0)?,
-            vertex_count: n(1)?,
-            slot: n(2)?,
-            blend: match d.get(3)?.as_str()? {
-                "alpha" => TrailBlend::Alpha,
-                _ => TrailBlend::Additive,
-            },
+        let (first, count) = (n(0)?, n(1)?);
+        let blend = match d.get(3)?.as_str()? {
+            "alpha" => TrailBlend::Alpha,
+            _ => TrailBlend::Additive,
         };
-        if (draw.first_vertex + draw.vertex_count) as usize > vertices.len() {
+        if count < 2 || first.checked_add(count)? as usize > points.len() {
             return None;
         }
-        draws.push(draw);
+        draws.push(TrailDraw::measured(&points, first, count, n(2)?, blend));
     }
     let mut slots = Vec::new();
     for s in section.get("slots")?.as_array()? {
@@ -113,7 +120,7 @@ pub(super) fn store(section: &Value, bytes: &[u8]) -> Option<TrailStore> {
         glow: f32_of(reveal.get(1)?)?,
     };
     let now = f32_of(section.get("now")?)?;
-    Some(TrailStore::replayed(vertices, draws, slots, now, reveal))
+    Some(TrailStore::replayed(points, draws, slots, now, reveal))
 }
 
 #[cfg(test)]
@@ -139,12 +146,22 @@ mod tests {
         }
         store.set_reveal(Reveal::up_to(2.5, 0.5));
         let section = section(&store);
-        let bytes = bytemuck::cast_slice(store.vertices()).to_vec();
+        let bytes = bytemuck::cast_slice(store.points()).to_vec();
         // Through text, as inputs.json holds it
         let section: Value = serde_json::from_str(&section.to_string()).unwrap();
         let back = super::store(&section, &bytes).expect("it reads back");
-        assert_eq!(back.vertices(), store.vertices());
-        assert_eq!(back.draws(), store.draws());
+        assert_eq!(back.points(), store.points());
+        // The same strips, their boxes measured again from their points
+        assert_eq!(back.draws().len(), store.draws().len());
+        for (b, s) in back.draws().iter().zip(store.draws()) {
+            assert_eq!(
+                (b.first, b.count, b.slot, b.blend),
+                (s.first, s.count, s.slot, s.blend)
+            );
+            for i in 0..3 {
+                assert!(s.lo[i] <= b.lo[i] && b.hi[i] <= s.hi[i]);
+            }
+        }
         assert_eq!(back.now(), store.now());
         assert_eq!(back.reveal(), store.reveal());
         assert_eq!(back.slots().len(), store.slots().len());
@@ -153,5 +170,9 @@ mod tests {
         assert_ne!(back.uid(), store.uid(), "a renderer uploads it whole");
         // A strip past the arena is refused, not drawn out of bounds
         assert!(super::store(&section, &bytes[..bytes.len() / 2]).is_none());
+        // As is a capture of the arena before #2366, two vertices a point
+        let mut old = section.clone();
+        old.as_object_mut().unwrap().remove("arena");
+        assert!(super::store(&old, &bytes).is_none());
     }
 }
