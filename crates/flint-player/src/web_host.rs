@@ -61,6 +61,9 @@
 //!                   the rate they do hold when they don't; `native` draws
 //!                   every refresh unpaced. Default: `auto` where the
 //!                   primary pointer is a finger, `native` elsewhere
+//!   tilt=<r>,<p>    stand in for a phone's tilt, roll and pitch degrees
+//!                   from its rest (`--tilt`, #2404); a phone's own is read
+//!                   from Begin on (`player_app/web_tilt.rs`)
 //!   begin=auto      lift the Begin gate as soon as it's ready, with no
 //!                   click (#381): for a measuring driver (tools/web-perf).
 //!                   With no gesture the browser refuses the pointer lock,

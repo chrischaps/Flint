@@ -89,6 +89,7 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
     quiet("play_audio"),
     quiet("stop_audio"),
     quiet("set_touch_controls"),
+    quiet("tilt_recenter"),
     quiet("set_cursor_captured"),
     quiet("rumble"),
     // A capture builds what it draws before it draws it: no frame to keep
