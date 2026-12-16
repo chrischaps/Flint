@@ -393,3 +393,24 @@ example scene (35 KB, 44 pillars and three gates written out), the book page
 Chris decided to raise it (2026-12-14). The step is smaller than the rule's
 tenth, so the next crossing comes sooner and asks again; the tree's 107 MB
 budget is still the tripwire for bulk.
+
+### The engine area raised to 35 MB (#2412, 2026-12-16)
+
+The engine area passed its 32 MB with tilt as input (#2404, PR #2407), which
+was merged with the check skipped: 32.040 MB on main at fa21117d by
+`size-check.py`'s own count. Main had about 15 KB left before it, and tilt
+added 47 KB: its runtime module and tests (20 KB), the binding in `input.rs`
+(6 KB), the web host's listener (6 KB), the input script's verb (4 KB) and
+its docs. From then on every land stopped at the check, the one-line fix of
+#2412 among them.
+
+| | Measured (fa21117d) | Budget before | Budget after |
+|---|---|---|---|
+| the engine proper | 32.04 MB | 32 MB | **35 MB** |
+| the whole tree | 103.3 MB | 107 MB | 107 MB |
+
+Chris decided to raise it (2026-12-16), by the rule: the measurement plus
+about a tenth, as at #1842 and #2080. The last step (#2346) was smaller and
+was crossed two days later. The tree's 107 MB budget is still the tripwire
+for bulk, and it is now 3.7 MB off.
+
