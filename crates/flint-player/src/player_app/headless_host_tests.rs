@@ -406,6 +406,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             on: true,
         },
         C::SetTouchControls { enabled: false },
+        C::TiltRecenter,
         C::SetLodScales {
             lod_scale: Some(0.5),
             draw_distance_scale: None,
