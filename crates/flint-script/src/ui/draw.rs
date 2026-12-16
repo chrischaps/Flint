@@ -4,7 +4,7 @@
 //! with its thumb (#1229).
 
 use super::element::{ElementType, UiElement};
-use super::layout::{measure, ResolvedRect, ScrollBox};
+use super::layout::{control_padding, measure, ResolvedRect, ScrollBox};
 use super::style::{self, ResolvedStyle};
 use super::text_input;
 use super::UiDocument;
@@ -307,13 +307,14 @@ fn border(out: &mut Out<'_>, rect: ResolvedRect, style: &ResolvedStyle) {
 }
 
 /// Where a button's label is set: a label set to one side keeps the style's
-/// `padding` from that edge, so it doesn't sit on the box's border. A centred
-/// label stays in the middle of the whole box, as it always has.
+/// `padding` from that edge, so it doesn't sit on the box's border; with no
+/// `padding`, half the font size, as a text input's line does (#2357). A
+/// centred label stays in the middle of the whole box, as it always has.
 fn label_box(rect: ResolvedRect, style: &ResolvedStyle) -> ResolvedRect {
     if style.text_align == style::TextAlign::Center {
         return rect;
     }
-    let [left, _, right, _] = style.padding;
+    let [left, _, right, _] = control_padding(style);
     ResolvedRect {
         x: rect.x + left,
         w: (rect.w - left - right).max(0.0),
