@@ -213,6 +213,14 @@ fn the_report_counts_the_carillons_eight_bells_and_its_hum() {
     // Each 0.6 s bell outlasts the 0.25 s between them: three ring at once,
     // over the hum
     assert_eq!(sound["peak_voices"], 4, "{sound:#}");
+    // The audio subsystem's exit lines, by its name, as `--exit-after`
+    // says them (#2385): the account's own lines
+    let lines = d["subsystems"]["audio"].as_array().expect("audio's lines");
+    assert!(
+        lines.iter().any(|l| l == "[sound] by bus: music 1, sfx 8"),
+        "{:#}",
+        d["subsystems"]
+    );
 
     // The text says it on a line of its own
     let schemas = schemas();
@@ -236,6 +244,8 @@ fn the_report_counts_the_carillons_eight_bells_and_its_hum() {
             && text.contains("[sound] by bus: music 1, sfx 8"),
         "{text}"
     );
+    // Once: the subsystems' lines are the sound's (#2385)
+    assert_eq!(text.matches("[sound] by bus:").count(), 1, "{text}");
 }
 
 /// A sound that is nowhere is in the report, and fails the run under

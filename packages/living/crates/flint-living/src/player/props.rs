@@ -365,6 +365,12 @@ pub fn apply_lineages(done: &[LineageDone], sink: &mut dyn AssetSink) {
     }
 }
 
+/// The `[living]` line of a report that must repeat run to run (#2385): the
+/// scene's props, lineages and ring, none of what the time budget decided.
+pub fn shape_line(prop_count: usize, lineages: usize, ring: usize) -> String {
+    format!("[living] {prop_count} props on {lineages} lineages, {ring} poses a ring")
+}
+
 /// The `[living]` lines `--exit-after` prints, so a run can be read headlessly:
 /// whether the rings stayed full and whether they kept to the budget.
 pub fn report(
@@ -377,9 +383,13 @@ pub fn report(
     let avg = stats.total_ms / stats.frames.max(1) as f64;
     [
         format!(
-            "[living] {prop_count} props on {lineages} lineages, {ring} poses a ring: {} of {} frames \
-             ended full, never more than {} short, {} frames missing a pose in use",
-            stats.frames_full, stats.frames, stats.most_short, stats.frames_starved,
+            "{}: {} of {} frames ended full, never more than {} short, {} frames missing a pose \
+             in use",
+            shape_line(prop_count, lineages, ring),
+            stats.frames_full,
+            stats.frames,
+            stats.most_short,
+            stats.frames_starved,
         ),
         format!(
             "[living] {} poses made, {} from cache, {} failed: avg {avg:.2} ms/frame, worst {:.2} ms, \

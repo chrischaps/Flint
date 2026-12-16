@@ -369,7 +369,9 @@ fn summary(report: &PlaytestReport) -> String {
             }
         ));
     }
-    for line in report.sound.iter().flat_map(|s| s.lines()) {
+    // The subsystems' exit lines after its own, as `--exit-after` says
+    // them (#2385): the audio package's `[sound]` lines among them
+    for line in report.subsystems.values().flatten() {
         out.push_str(&format!("  {line}\n"));
     }
     for line in report.failure_lines() {
