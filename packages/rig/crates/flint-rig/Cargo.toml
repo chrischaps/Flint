@@ -10,9 +10,11 @@ publish = false
 default = []
 # Its player part (`player::PACKAGE`): the skeletal and node kinds on
 # animation's `ClipKinds` point, a spawned model's skeleton, and the
-# `StillPose` point. flint-player's generated `rig` feature turns it on.
+# `StillPose` point, and the `rig` script module (#2362, flint-script).
+# flint-player's generated `rig` feature turns it on.
 player = [
-    "flint-animation/player", "dep:flint-package", "render", "dep:tracing",
+    "flint-animation/player", "dep:flint-package", "dep:flint-script", "render",
+    "dep:tracing",
 ]
 # Its render half (ADR 0141, #1744): `render::RigFeature`, GPU skinning on
 # the render-feature seam (the skinned pipelines, the bone state and the
@@ -46,6 +48,7 @@ egui = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 flint-package = { workspace = true, optional = true }
 flint-render = { workspace = true, optional = true }
+flint-script = { workspace = true, optional = true }
 flint-viewer = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
@@ -65,6 +68,12 @@ flint-schema = { workspace = true }
 # package's player part
 [[test]]
 name = "skeletal_clip_calls"
+required-features = ["player"]
+
+# `set_joint_rotation` from a real script (#2362): the module is this
+# crate's player part
+[[test]]
+name = "joint_rotation_calls"
 required-features = ["player"]
 
 [lints]

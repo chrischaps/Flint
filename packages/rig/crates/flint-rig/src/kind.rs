@@ -15,6 +15,7 @@
 //! skeleton or a node map adds the kind it needs if the system has none.
 
 use crate::ik_pass::IkPass;
+use crate::joint_turns;
 use crate::node_clip::NodeClip;
 use crate::node_sync::NodeSync;
 use crate::skeletal_clip::SkeletalClip;
@@ -25,6 +26,8 @@ use flint_animation::{
     SLOT_NODE, SLOT_SKELETAL,
 };
 use flint_core::components as comp;
+use flint_core::diagnostic::{codes, Diagnostic};
+use flint_core::euler_deg_to_quat;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
 use std::collections::{BTreeMap, HashMap};
@@ -71,6 +74,79 @@ impl SkeletalKind {
         self.skinned.extend(skinned);
         self.skinned.sort();
     }
+
+    /// Each skinned entity's `skeleton.joint_rotations` (#2362) onto its
+    /// joint offsets, a joint found by its glTF name; a name the skeleton
+    /// hasn't is said once. Returns the entities whose turns changed.
+    fn follow_joint_turns(&mut self, world: &FlintWorld) -> Vec<EntityId> {
+        let mut changed = Vec::new();
+        let mut resolved = Vec::new();
+        for &(entity, _) in &self.skinned {
+            let Some(skeleton) = self.sync.skeleton(&entity) else {
+                continue;
+            };
+            resolved.clear();
+            for (name, [x, y, z]) in joint_turns::read(world, entity) {
+                match skeleton.joint_index(&name) {
+                    Some(joint) => resolved.push((joint, euler_deg_to_quat(x, y, z))),
+                    None => say_unknown_joint(world, entity, &name, skeleton),
+                }
+            }
+            if self.sync.follow_joint_turns(entity, &resolved) {
+                changed.push(entity);
+            }
+        }
+        changed
+    }
+}
+
+/// A joint name the entity's skeleton hasn't, said once an entity and
+/// name, with the names it has that come closest.
+fn say_unknown_joint(world: &FlintWorld, entity: EntityId, joint: &str, skeleton: &Skeleton) {
+    let name = world.get_name(entity).unwrap_or("?");
+    let field = format!("{}.{joint}", joint_turns::JOINT_ROTATIONS);
+    world.read_reports().once(name, comp::SKELETON, &field, || {
+        let what = format!("the model's skeleton has no joint named \"{joint}\"; it isn't turned");
+        let near = near_joint_names(joint, &skeleton.joint_names);
+        let hint = if near.is_empty() {
+            format!(
+                "a joint is named as the glTF names it ({} joints, the first \"{}\")",
+                skeleton.joint_names.len(),
+                skeleton
+                    .joint_names
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("")
+            )
+        } else {
+            format!("did you mean {}?", near.join(" or "))
+        };
+        Diagnostic::warning(codes::UNKNOWN_JOINT, what)
+            .entity(name)
+            .component(comp::SKELETON)
+            .field(&field)
+            .hint(hint)
+    });
+}
+
+/// The skeleton's joint names whose last part (after a `:` prefix such as
+/// Mixamo's) holds what was asked or is held in it, whatever the case
+/// (`mixamorig:Spine` for `Spine` or `Spine1`), quoted, three at most.
+fn near_joint_names(joint: &str, names: &[String]) -> Vec<String> {
+    let tail = |name: &str| name.rsplit(':').next().unwrap_or(name).to_lowercase();
+    let asked = tail(joint);
+    if asked.is_empty() {
+        return Vec::new();
+    }
+    names
+        .iter()
+        .filter(|n| {
+            let n = tail(n);
+            !n.is_empty() && (n.contains(&asked) || asked.contains(&n))
+        })
+        .take(3)
+        .map(|n| format!("\"{n}\""))
+        .collect()
 }
 
 impl ClipKind for SkeletalKind {
@@ -127,13 +203,20 @@ impl ClipKind for SkeletalKind {
         news: &mut ClipNews,
     ) {
         flint_core::scope!("animation::skeletal");
+        // The joints scripts turn (#2362), on before the clips sample
+        let mut turned = self.follow_joint_turns(world);
         {
             // Sampling, crossfades, layers and the bone matrices, for every
             // skinned entity: one scope, the count its detail (#1096)
             flint_core::scope!("animation::sample_and_skin", playing.count());
             for (entity, state) in playing.iter_mut() {
                 self.sync.advance_and_compute(entity, state, dt, news);
+                turned.retain(|&e| e != entity);
             }
+        }
+        // A skeleton no clip plays shows its new turns all the same
+        for entity in turned {
+            self.sync.pose_offsets_now(entity);
         }
         for (entity, state) in playing.iter_mut() {
             self.sync.write_back(world, entity, state);
