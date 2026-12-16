@@ -296,6 +296,11 @@ impl ScriptSystem {
             gamepad_connected: input.gamepad_connected(),
             touch_controls_visible: input.touch_controls_visible(),
             touch_device: input.touch_device(),
+            tilt_available: input.tilt_available(),
+            tilt: {
+                let (roll, pitch) = input.tilt_angles();
+                (roll as f64, pitch as f64)
+            },
             safe_area: input.touch_controls().insets().map(f64::from),
             mouse_delta: input.raw_mouse_delta(),
             mouse_wheel: {

@@ -46,6 +46,10 @@ pub struct PlayOptions {
     pub safe_area: Option<[f32; 4]>,
     /// Report a touch-first device to scripts (`--touch-device`).
     pub touch_device: bool,
+    /// A stand-in for the device's tilt, `(roll, pitch)` degrees from its
+    /// rest (`--tilt`, `?tilt=`, #2404): a desktop or a playtest leaned as
+    /// a phone would be.
+    pub tilt: Option<(f32, f32)>,
     /// Pixels a point, over the window's scale factor (`--pixels-per-point`).
     pub pixels_per_point: Option<f32>,
     /// The HUD laid out this many points across and down, over the
@@ -100,6 +104,7 @@ impl Default for PlayOptions {
             touch_controls: TouchControlsMode::default(),
             safe_area: None,
             touch_device: false,
+            tilt: None,
             pixels_per_point: None,
             points: None,
             strict_scripts: false,
@@ -152,6 +157,9 @@ impl PlayOptions {
             launch.procgen_mode = ProcGenMode::Deferred;
         }
         app.input.touch_controls_mut().set_mode(self.touch_controls);
+        if let Some((roll, pitch)) = self.tilt {
+            app.input.set_tilt_angles(roll, pitch);
+        }
         // The --frame-step and --seed rule (#705): a stepped run is seeded
         app.step_frames(self.frame_step, self.seed);
         if let Some(rate) = self.frame_rate {
@@ -211,6 +219,12 @@ impl PlayOptions {
         Ok(())
     }
 
+    /// Read a tilt stand-in, `roll,pitch` in degrees (#2404).
+    pub fn read_tilt(&mut self, value: &str) -> Result<(), String> {
+        self.tilt = Some(parse_tilt(value)?);
+        Ok(())
+    }
+
     /// Read the touch controls' mode: `auto`, `always` or `never`.
     pub fn read_touch_controls(&mut self, value: &str) -> Result<(), String> {
         self.touch_controls =
@@ -261,6 +275,11 @@ impl PlayOptions {
         if let Some(v) = query.get("touch") {
             if let Err(e) = options.read_touch_controls(v) {
                 said("touch", v, e);
+            }
+        }
+        if let Some(v) = query.get("tilt") {
+            if let Err(e) = options.read_tilt(v) {
+                said("tilt", v, e);
             }
         }
         if let Some(v) = query.get("debug_mode") {
@@ -340,6 +359,19 @@ impl PlayOptions {
         options.pass_knobs = (!knobs.is_empty()).then_some(knobs);
         (options, problems)
     }
+}
+
+/// A tilt stand-in's `roll,pitch`, degrees, each within 90 (#2404).
+pub fn parse_tilt(value: &str) -> Result<(f32, f32), String> {
+    let why = || "roll,pitch: two numbers of degrees, each from -90 to 90".to_string();
+    let (roll, pitch) = value.split_once(',').ok_or_else(why)?;
+    let read = |v: &str| {
+        v.trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|d| d.is_finite() && d.abs() <= 90.0)
+    };
+    Ok((read(roll).ok_or_else(why)?, read(pitch).ok_or_else(why)?))
 }
 
 /// A style word's syntax: `name[:key=value,...]`. An unknown name passes

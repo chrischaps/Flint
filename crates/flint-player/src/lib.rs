@@ -58,7 +58,7 @@ pub use hitch_args::{HitchArgs, HitchClass, HitchGate};
 pub use load_args::LoadReportArgs;
 pub use pass_knob_args::PassKnobArgs;
 pub use perf_report_args::PerfReportArgs;
-pub use play_options::{PlayOptions, Query};
+pub use play_options::{parse_tilt, PlayOptions, Query};
 #[cfg(not(target_arch = "wasm32"))]
 pub use player_app::expression_feed::ExpressionListener;
 pub use player_app::expression_feed::{ExpressionFeed, ExpressionTimeline, TimedState};

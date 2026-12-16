@@ -64,6 +64,7 @@ instead of clap:
 | `mix=old` | | the mix as before #138, to compare: placed sounds on kira spatial tracks, and every sound mixed whether anyone can hear it or not ([A cheaper mix](#a-cheaper-mix-138)) |
 | `fps=30\|60\|auto\|native` | | which refreshes are drawn ([Frame rate on phones](#frame-rate-on-phones-140)). A rate is a whole number of refreshes (30 is every other at 60 Hz, every fourth at 120); `auto` draws every refresh while the frames hold it and drops to a rate they hold when they don't; `native` is every refresh, unpaced. Default `auto` where the primary pointer is a finger (`pointer: coarse`), `native` elsewhere |
 | `begin=auto` | | lift the Begin gate as soon as it is ready, with no click (#381), for a measuring driver (`tools/web-perf/run.mjs`). With no gesture the browser refuses the pointer lock, sound starts only where autoplay is allowed, and the full-screen switch, which rides on a real click, stays off |
+| `tilt=<roll>,<pitch>` | `--tilt` | stand in for the phone's tilt, degrees from its rest ([Tilt](#tilt-2404)): a desktop browser leaned as a phone would be |
 | `loop=poll` | | winit's flat-out `ControlFlow::Poll`, as before #121, to compare against the default of one frame per `requestAnimationFrame` ([Firefox's cadence](#firefoxs-cadence-121)) |
 
 The engine schemas are compiled in (`build.rs` embeds `schemas/components`
@@ -288,13 +289,15 @@ the caption or the browser list. To embed it:
 
 ```html
 <iframe src="https://play.chaps.dev/?game=float&embed=1"
-        allow="autoplay; fullscreen; gamepad" allowfullscreen
+        allow="autoplay; fullscreen; gamepad; accelerometer; gyroscope" allowfullscreen
         style="width: 100%; aspect-ratio: 16 / 9; border: 0"></iframe>
 ```
 
 A click on Begin inside the iframe is the iframe's own user activation, and
 it starts the sound and locks the pointer. `allow="gamepad"` lets the pad
-through to a cross-origin frame.
+through to a cross-origin frame, and `accelerometer; gyroscope` a phone's
+tilt ([Tilt](#tilt-2404)): without them a cross-origin frame gets no
+`deviceorientation` at all.
 
 **Checked locally** (the site assembled by `build.py` from Float at
 `c06e1c9`, served by `python -m http.server`):
@@ -1277,6 +1280,45 @@ show Safari's 100vh, its gesture events, or a real 3x canvas. Those runs
 need Chris and a phone (`?perf=1`, three fingers on the glass). Float's
 title still says "PRESS ANY KEY", and nothing in a game answers a finger
 yet: that is #133.
+
+## Tilt (#2404)
+
+A phone leaned in the hands reads as a stick pushed over: an action can
+bind `type = "tilt"` in the input config, and scripts read `tilt_roll()`
+and `tilt_pitch()` (the book's input page has the binding's keys).
+
+**Where it comes from.** `player_app/web_tilt.rs` listens for
+`deviceorientation` on the window and turns each reading into gravity in
+the *screen's* frame as it lands (`flint_runtime::tilt::screen_gravity`),
+with the screen's angle at that moment (`screen.orientation.angle`, or
+`window.orientation` on an older Safari). The player takes the latest once
+a frame. Gravity rather than the event's angles, because `beta` and `gamma`
+jump near 90 degrees, which is where a landscape phone is held, and because
+it leaves out `alpha`: turning in a chair is not a lean.
+
+**Begin.** The listener goes on in the Begin tap (`web_page::begin`). On iOS
+that tap also asks `DeviceOrientationEvent.requestPermission()`, which
+Safari shows only from a user gesture; Android's Chrome has no such call and
+gives readings at once. A refusal is a console line (`tilt: motion access
+denied; tilt stays at rest`) and the game plays on with `tilt_available()`
+false. The first reading after Begin is the tilt's rest, since nobody holds
+a phone level; `tilt_recenter()` makes a new one.
+
+**HTTPS only.** No browser gives orientation to an insecure page, so a phone
+on the LAN pointed at `trunk serve` or `python -m http.server` shows no tilt:
+test on the play site, or serve with a certificate. An iframe needs
+`allow="accelerometer; gyroscope"` (see Embed under play.chaps.dev).
+
+**On a desktop.** `?tilt=12,-4` (`--tilt 12,-4` on `flint play`,
+`flint-player` and `flint playtest`) leans the device that far from the
+start, and an input script's `tilt <roll> <pitch> [seconds]` lines lean it
+in a playtest (`tilt recenter` makes the lean its rest).
+
+**Not verified:** a real Android phone and an iPhone. The math is tested
+(`crates/flint-runtime/src/tilt_tests.rs`: the closed form against the W3C's
+rotation, landscape both ways round, a sweep through upright where the
+browser's angles jump), and the binding headless; a phone in a hand is
+Chris's run.
 
 ## Firefox's cadence (#121)
 

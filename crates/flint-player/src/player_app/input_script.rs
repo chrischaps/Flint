@@ -34,6 +34,9 @@
 //! 10.1  drag   1 200 480 0.4      # finger 1 slides there over 0.4 s
 //! 10.2  touch  2 1150 620         # a second finger, at the same time
 //! 11.0  lift   2                  # finger 2 up
+//! 11.5  tilt   12 -4              # the device leaned: roll and pitch in
+//! 11.8  tilt   -20 0 1.5          #   degrees from its rest, or gliding
+//! 11.9  tilt   recenter           #   there; recenter: as held is rest
 //! 12.0  capture frame              # capture the next frame (#1086)
 //! 12.5  screenshot out/door.png    # the next frame drawn, as a PNG (#1191)
 //! 13.0  expect door door.open == true          # what the run should show
@@ -66,6 +69,14 @@
 //! seconds it glides from where the script last put that stick, in a
 //! straight line, a step every frame: on `--frame-step` a sweep lands the
 //! same values on the same frames every run.
+//!
+//! `tilt <roll> <pitch> [seconds]` stands in for a phone's orientation
+//! (#2404): the device reads `roll` degrees turned clockwise and `pitch`
+//! degrees with its top tipped away, from its rest, as a phone leaned that
+//! far would, and a `tilt` binding reads it. With seconds it glides there
+//! from the script's last `tilt`, a step every frame, as a stick's sweep.
+//! `tilt recenter` makes the lean as it stands the rest, as a script's
+//! `tilt_recenter()` does.
 //!
 //! `pull` is an analog button's travel, as a real pad's trigger sends it
 //! (gilrs' `ButtonChanged`): a binding to that button reads the value, not
@@ -221,6 +232,11 @@ enum Action {
     Pull(String, f32),
     /// A stick's two axes to (x, y), at once or gliding over the seconds.
     Stick(String, f64, f64, f64),
+    /// The device's tilt to (roll, pitch) degrees, at once or gliding
+    /// over the seconds (#2404).
+    Tilt(f64, f64, f64),
+    /// `tilt recenter`: the tilt as it stands is rest.
+    TiltRecenter,
     Wheel(f32, f32),
     /// Pointer to (x, y), at once or gliding over the seconds given.
     Pointer(f64, f64, f64),
@@ -298,6 +314,8 @@ pub struct InputScript {
     fingers: std::collections::BTreeMap<u64, ((f64, f64), Option<Glide>)>,
     /// Each stick the script moved, where it last put it, and any glide.
     sticks: std::collections::BTreeMap<String, ((f64, f64), Option<Glide>)>,
+    /// Where the script last leaned the device (roll, pitch), and any glide.
+    tilt: ((f64, f64), Option<Glide>),
     /// How much later than written every line now plays: what the `wait`s
     /// so far waited (#714).
     delay: f64,
@@ -401,6 +419,19 @@ impl InputScript {
                         return Err(bad("bad stick seconds"));
                     }
                     events.push((t, Action::Stick(f[2].to_string(), x, y, over)));
+                }
+                "tilt" if f[2] == "recenter" => events.push((t, Action::TiltRecenter)),
+                "tilt" => {
+                    let roll = number(2, "tilt needs roll and pitch, or recenter")?;
+                    let pitch = number(3, "tilt needs roll and pitch, or recenter")?;
+                    let over = match f.get(4) {
+                        Some(_) => number(4, "bad tilt seconds")?,
+                        None => 0.0,
+                    };
+                    if over < 0.0 {
+                        return Err(bad("bad tilt seconds"));
+                    }
+                    events.push((t, Action::Tilt(roll, pitch, over)));
                 }
                 "press" => events.push((t, Action::ButtonDown(f[2].to_string()))),
                 "release" => events.push((t, Action::ButtonUp(f[2].to_string()))),
@@ -631,6 +662,28 @@ impl InputScript {
                         set_stick(input, name, *at);
                     }
                 }
+                Action::Tilt(roll, pitch, over) => {
+                    let (at, glide) = &mut self.tilt;
+                    if *over > 0.0 {
+                        *glide = Some(Glide {
+                            from: *at,
+                            to: (*roll, *pitch),
+                            start: *t,
+                            seconds: *over,
+                        });
+                    } else {
+                        *glide = None;
+                        *at = (*roll, *pitch);
+                        input.set_tilt_angles(*roll as f32, *pitch as f32);
+                    }
+                }
+                Action::TiltRecenter => {
+                    // What reads 0 from here on is the lean as it stands
+                    let (at, glide) = &mut self.tilt;
+                    *glide = None;
+                    *at = (0.0, 0.0);
+                    input.tilt_recenter();
+                }
                 Action::Wheel(dx, dy) => {
                     if jumped {
                         break;
@@ -803,6 +856,17 @@ impl InputScript {
             }
             if arrived {
                 *glide = None;
+            }
+        }
+        // A gliding tilt leans every frame until it arrives.
+        if let Some(g) = self.tilt.1 {
+            let (now_at, arrived) = g.at(now);
+            if now_at != self.tilt.0 {
+                self.tilt.0 = now_at;
+                input.set_tilt_angles(now_at.0 as f32, now_at.1 as f32);
+            }
+            if arrived {
+                self.tilt.1 = None;
             }
         }
         // A spread `look` feeds its share of the motion every frame.
@@ -1031,6 +1095,31 @@ bindings = [{ type = "gamepad_stick", stick = "LeftStick", deadzone = 0.0, outer
         );
         assert!(InputScript::parse("0 stick LeftStick 0.5").is_err());
         assert!(InputScript::parse("0 stick LeftStick 0.5 0 -1").is_err());
+    }
+
+    #[test]
+    fn tilt_leans_the_device_and_glides_and_recenters() {
+        let mut script = InputScript::parse(
+            "0.0 tilt 10 -4\n\
+             1.0 tilt 30 0 1.0\n\
+             3.0 tilt recenter\n",
+        )
+        .unwrap();
+        let mut input = InputState::new();
+        assert!(!input.tilt_available());
+        script.apply(0.0, &mut input);
+        assert!(input.tilt_available());
+        let (roll, pitch) = input.tilt_angles();
+        assert!((roll - 10.0).abs() < 0.01 && (pitch + 4.0).abs() < 0.01);
+        script.apply(1.5, &mut input);
+        let (roll, pitch) = input.tilt_angles();
+        assert!((roll - 20.0).abs() < 0.01 && (pitch + 2.0).abs() < 0.01);
+        script.apply(2.0, &mut input);
+        assert!((input.tilt_angles().0 - 30.0).abs() < 0.01);
+        script.apply(3.0, &mut input);
+        assert_eq!(input.tilt_angles(), (0.0, 0.0));
+        assert!(InputScript::parse("0 tilt 10").is_err());
+        assert!(InputScript::parse("0 tilt 10 0 -1").is_err());
     }
 
     #[test]

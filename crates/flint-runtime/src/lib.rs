@@ -30,6 +30,7 @@ pub mod rumble;
 pub mod state;
 mod system;
 mod text_entry;
+pub mod tilt;
 pub mod touch_controls;
 mod view;
 

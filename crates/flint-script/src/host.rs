@@ -157,6 +157,9 @@ pub trait ScriptHost {
     fn set_touch_controls(&mut self, enabled: bool) {
         self.unsupported("set_touch_controls");
     }
+    fn tilt_recenter(&mut self) {
+        self.unsupported("tilt_recenter");
+    }
     fn set_cursor_captured(&mut self, captured: bool) {
         self.unsupported("set_cursor_captured");
     }
@@ -263,6 +266,7 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::SetQuality { settings } => host.set_quality(settings),
         C::SetTimeScale { scale } => host.set_time_scale(scale),
         C::SetTouchControls { enabled } => host.set_touch_controls(enabled),
+        C::TiltRecenter => host.tilt_recenter(),
         C::SetCursorCaptured { captured } => host.set_cursor_captured(captured),
         C::Module(command) => host.module_command(command),
         C::LoadScene { path } => host.load_scene(path),
@@ -319,6 +323,7 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::SetQuality { .. } => "set_quality",
         C::SetTimeScale { .. } => "set_time_scale",
         C::SetTouchControls { .. } => "set_touch_controls",
+        C::TiltRecenter => "tilt_recenter",
         C::SetCursorCaptured { .. } => "set_cursor_captured",
         C::Module(command) => command.function(),
         C::LoadScene { .. } => "load_scene",

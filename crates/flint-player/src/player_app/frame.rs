@@ -764,6 +764,9 @@ impl PlayerApp {
 
             // The touch controls' layout follows the window and page (#133).
             self.sync_touch_controls();
+            // The phone's latest tilt, and Begin's rest (#2404)
+            #[cfg(target_arch = "wasm32")]
+            super::web_tilt::drain(&mut self.input);
 
             // Before the clock ticks: a subsystem that reads the pads its own
             // way does it here (the rhythm session's capture drain, ADR 0018),
@@ -951,6 +954,10 @@ impl PlayerApp {
         // A menu put the touch controls away, or play brought them back.
         if let Some(enabled) = self.core.script_requests.touch_controls.take() {
             self.input.touch_controls_mut().set_enabled(enabled);
+        }
+        // A script made the device as held its rest (#2404)
+        if std::mem::take(&mut self.core.script_requests.tilt_recenter) {
+            self.input.tilt_recenter();
         }
 
         // A script's set_lod_scale moved the distance levers (#56), which
