@@ -5,8 +5,9 @@
 //! the flipbook's), so a frame steps exactly as before the split. The
 //! playbacks they step are the core's (#1671): neither kind holds a clock.
 //!
-//! The skeletal kind also holds what reads its pose: bone probes, then
-//! two-bone IK (ADR 0070), in [`ClipKind::pose`], and the skinned entities
+//! The skeletal kind also holds what reads its pose: two-bone IK on chains
+//! of entities (ADR 0070) and on a skin's joints (#2363), then bone probes,
+//! in [`ClipKind::pose`], and the skinned entities
 //! whose bones go to the GPU ([`ClipKind::skins`]).
 //!
 //! [`Rig`] is the rig's calls on an [`AnimationSystem`]: what the system
@@ -15,6 +16,7 @@
 //! skeleton or a node map adds the kind it needs if the system has none.
 
 use crate::ik_pass::IkPass;
+use crate::ik_skin::SkinIk;
 use crate::node_clip::NodeClip;
 use crate::node_sync::NodeSync;
 use crate::skeletal_clip::SkeletalClip;
@@ -44,6 +46,8 @@ pub struct SkeletalKind {
     /// skeleton could be built for it or not.
     skinned: Vec<(EntityId, String)>,
     ik: IkPass,
+    /// Two-bone IK on the skins' joints (#2363)
+    skin_ik: SkinIk,
 }
 
 impl SkeletalKind {
@@ -64,6 +68,14 @@ impl SkeletalKind {
     /// Skinned entities and their asset, in id order.
     pub fn skinned(&self) -> &[(EntityId, String)] {
         &self.skinned
+    }
+
+    /// Both IK passes over the world as it stands: chains of entities
+    /// (ADR 0070), then chains of a skin's joints (#2363).
+    pub fn solve_ik(&mut self, world: &mut FlintWorld) {
+        flint_core::scope!("animation::ik");
+        self.ik.run(world);
+        self.skin_ik.run(&mut self.sync, world);
     }
 
     /// Say these entities are skinned, drawing these assets.
@@ -140,15 +152,15 @@ impl ClipKind for SkeletalKind {
         }
     }
 
-    /// Bone probes, then two-bone IK (ADR 0070): the last writer of
-    /// transforms the renderer sees.
+    /// Two-bone IK (ADR 0070) on chains of entities, then on the skins'
+    /// joints (#2363), whose targets may hang from a chain; then bone
+    /// probes, which read the solved skins. The last writer of transforms
+    /// and bone matrices the renderer sees: the host uploads the skins
+    /// after this.
     fn pose(&mut self, world: &mut FlintWorld) {
-        {
-            flint_core::scope!("publish_bone_probes");
-            publish_bone_probes(&self.sync, world);
-        }
-        flint_core::scope!("animation::ik");
-        self.ik.run(world);
+        self.solve_ik(world);
+        flint_core::scope!("publish_bone_probes");
+        publish_bone_probes(&self.sync, world);
     }
 
     fn skins(&self, each: &mut EachSkin) {
@@ -164,6 +176,7 @@ impl ClipKind for SkeletalKind {
     fn clear(&mut self) {
         self.sync.clear();
         self.ik.clear();
+        self.skin_ik.clear();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -410,11 +423,11 @@ pub trait Rig {
         self.skeletal_mut().sync.clear_layer_mutes(entity_id);
     }
 
-    /// Two-bone IK (ADR 0070) over the world as it stands, with the
-    /// skeletal kind's pass (its rest captures kept between calls).
+    /// Two-bone IK over the world as it stands, with the skeletal kind's
+    /// passes (their rest captures kept between calls): chains of entities
+    /// (ADR 0070), then of a skin's joints (#2363).
     fn run_ik(&mut self, world: &mut FlintWorld) {
-        flint_core::scope!("animation::ik");
-        self.skeletal_mut().ik.run(world);
+        self.skeletal_mut().solve_ik(world);
     }
 }
 

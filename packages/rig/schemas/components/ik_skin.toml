@@ -1,0 +1,23 @@
+# Two-bone inverse kinematics on a glTF skin's joints (#2363).
+#
+# Lives on the SKINNED entity (a skinned `model` and a `skeleton`), whose
+# joints are not entities, so `ik_two_bone` can't reach them. Each entry of
+# `chains` names three joints of the skin, `joints = [upper, lower, tip]`
+# (thigh, shin, foot: `["mixamorig:LeftUpLeg", "mixamorig:LeftLeg",
+# "mixamorig:LeftFoot"]`), a `target` entity the tip reaches, a `pole`
+# entity the middle joint bends toward, and a `weight`. Every frame, after
+# the clips, crossfade, layers and joint offsets have composed the pose and
+# before the bones go to the GPU, the upper and lower joints turn so the
+# tip lands on the target. The solve starts from the composed pose each
+# frame, so nothing drifts, and the bone lengths are that pose's. Chains
+# solve in order, each from the one before (a spine, then an arm).
+#
+# A script dials a chain through the array:
+#   let c = get_field(me, "ik_skin", "chains"); c[0].weight = 0.5;
+#   set_field(me, "ik_skin", "chains", c);
+
+[component.ik_skin]
+description = "Two-bone IK on the skin's joints: each chain turns its upper and lower joints so its tip joint reaches a target entity, bending toward a pole entity. Solved after the clips and layers, before the bones are drawn."
+
+[component.ik_skin.fields]
+chains = { type = "array", default = [], description = "The chains, solved in order, each from the one before.", element = { type = "table", fields = { joints = { type = "array", element = "string", description = "Three joint names of the skin, [upper, lower, tip], each below the one before (thigh, shin, foot)" }, target = { type = "entity", description = "The tip reaches this entity's world position" }, pole = { type = "entity", description = "The middle joint bends toward this entity" }, weight = { type = "f32", default = 1.0, min = 0.0, max = 1.0, description = "Blend from the composed pose (0) to the solve (1)" }, enabled = { type = "bool", default = true, description = "Run this chain's solve" } } } }

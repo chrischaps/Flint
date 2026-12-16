@@ -164,10 +164,19 @@ impl Skeleton {
     /// glTF guarantees that joint arrays are in topological order (parents before children),
     /// so a single forward pass suffices.
     pub fn compute_bone_matrices(&mut self) {
+        let poses = std::mem::take(&mut self.local_poses);
+        self.compute_bone_matrices_from(&poses);
+        self.local_poses = poses;
+    }
+
+    /// [`Self::compute_bone_matrices`] from `poses` in place of
+    /// `local_poses`, which it leaves alone: what two-bone IK on the skin
+    /// (#2363) draws, a solved copy of the composed pose.
+    pub fn compute_bone_matrices_from(&mut self, poses: &[JointPose]) {
         let count = self.joint_count();
 
-        for i in 0..count {
-            let mut local = pose_to_mat4(&self.local_poses[i]);
+        for (i, pose) in poses.iter().enumerate().take(count) {
+            let mut local = pose_to_mat4(pose);
             if let Some(offset) = self.parent_offsets.get(i).copied().flatten() {
                 local = mat4_mul(&offset, &local);
             }

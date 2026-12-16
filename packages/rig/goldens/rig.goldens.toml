@@ -53,3 +53,13 @@ args = ["--no-grid", "--style", "edges_view"]
 
 # Its cases that draw ASCII (#1982) are the list
 # packages/ascii/goldens/ascii-with-rig.goldens.toml
+
+# --- two-bone IK on a skin (#2363) -----------------------------------------
+
+# The YBot idling with its left ankle held on a step by an `ik_skin` chain:
+# the solve after the clip, before the bones go to the GPU, through
+# `--anim-time`'s HeadlessAnimation as the player's Stage::Pose
+[[case]]
+name = "ik-skin-step"
+scene = "packages/rig/goldens/scenes/ik_skin.scene.toml"
+args = ["--no-grid", "--anim-time", "1"]

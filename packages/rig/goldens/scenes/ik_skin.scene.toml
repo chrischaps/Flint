@@ -1,0 +1,99 @@
+# A skinned leg reaching a moved target (#2363): the YBot idles, and an
+# `ik_skin` chain on its left leg holds the left ankle on `step_target`, on
+# top of a 30 cm step in front of it, the knee bending toward `knee_pole`.
+# The idle is the composed pose; the solve is after it, before the bones go
+# to the GPU. Without the chain the foot stands on the ground beside the
+# right one, at (0.09, 0.105, -0.03).
+#
+#   cargo run --bin flint -- render packages/rig/goldens/scenes/ik_skin.scene.toml --schemas schemas --no-grid --anim-time 1 -o ik.png
+#
+# The model is the fixtures' YBot, named by path (the size check refuses the
+# same bytes twice).
+
+[scene]
+name = "IK on a skin"
+version = "1.0"
+description = "Two-bone IK on the YBot's left leg: the ankle held on a step"
+
+[camera]
+position = [2.6, 1.35, 2.5]
+target = [0.0, 0.85, 0.1]
+fov = 42.0
+
+[post_process]
+exposure = 1.1
+ssao_enabled = true
+ssao_radius = 0.4
+ssao_intensity = 0.7
+bloom_enabled = true
+bloom_intensity = 0.03
+bloom_threshold = 1.4
+fog_enabled = true
+fog_density = 0.02
+fog_color = [0.78, 0.74, 0.70]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.55, 0.75, 0.45]
+color = [1.0, 0.9, 0.78]
+intensity = 2.8
+
+[entities.sky_fill]
+[entities.sky_fill.light]
+type = "directional"
+direction = [-0.6, 0.4, -0.5]
+color = [0.62, 0.72, 0.95]
+intensity = 0.6
+
+[entities.ground]
+[entities.ground.transform]
+position = [0, -0.05, 0]
+[entities.ground.bounds]
+min = [-8, 0, -8]
+max = [8, 0.05, 8]
+[entities.ground.material]
+base_color_r = 0.78
+base_color_g = 0.75
+base_color_b = 0.69
+roughness = 0.95
+
+[entities.step]
+[entities.step.transform]
+position = [0.13, 0, 0.3]
+[entities.step.bounds]
+min = [-0.24, 0, -0.2]
+max = [0.24, 0.3, 0.22]
+[entities.step.material]
+base_color_r = 0.70
+base_color_g = 0.40
+base_color_b = 0.28
+roughness = 0.8
+
+[entities.ybot.transform]
+position = [0.0, 0.0, 0.0]
+
+[entities.ybot.model]
+asset = "../../../../tests/fixtures/scenes/models/YBotWithIdle.glb"
+
+[entities.ybot.skeleton]
+skin = "Armature"
+
+[entities.ybot.animator]
+clip = "mixamo.com.001"
+autoplay = true
+loop = true
+playing = true
+
+[[entities.ybot.ik_skin.chains]]
+joints = ["mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot"]
+target = "step_target"
+pole = "knee_pole"
+
+# Where the left ankle goes: the step's top plus the ankle's height
+[entities.step_target.transform]
+position = [0.13, 0.42, 0.27]
+
+# In front of the left knee, so it bends forward
+[entities.knee_pole.transform]
+position = [0.16, 0.6, 1.5]
