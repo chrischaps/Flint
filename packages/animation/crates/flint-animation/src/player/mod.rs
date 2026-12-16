@@ -10,7 +10,7 @@
 //! | the scene's build | `.anim.toml`, the registered kinds' clips (the rig's from the scene's models, the flipbook's `.sprite.toml`), `.sequence.toml`, then the first sync |
 //! | `Stage::Tweens` | `tween`'s field tweens, while the game state runs scripts |
 //! | `Stage::Animate` | property clips, sequences, then the registered kinds by slot (skeletal, node, flipbook); one-shot ends and sequence cues to the scripts |
-//! | `Stage::Pose` | the kinds' skins to the GPU, then each kind's pose (the rig's bone probes and two-bone IK) |
+//! | `Stage::Pose` | each kind's pose (the rig's two-bone IK on entities and on skins, then its bone probes), then the kinds' skins to the GPU |
 //! | `late_models` | a spawned model, to each kind that takes one (the rig's skeleton and clips) |
 //!
 //! A capture (`flint render --anim-time`) runs no `Animate` or `Pose`: its

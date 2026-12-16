@@ -236,6 +236,7 @@ fn left_out(ctx: &SceneCtx) -> Option<String> {
         comp::IK_TWO_BONE,
         comp::BONE_PROBE,
         crate::bones::BONE,
+        crate::ik_skin::IK_SKIN,
     ]
     .into_iter()
     .filter(|c| !ctx.world.entities_with_component(c).is_empty())
