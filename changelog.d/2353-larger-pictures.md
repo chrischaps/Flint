@@ -1,4 +1,0 @@
-### `save_screenshot(name, #{ scale: 2 })` draws the picture larger than the window (#2353)
-**Package.** engine
-**What changed.** The `scale` key of `save_screenshot`'s opts map, which warned and was ignored, now draws the frame once more at that many times the window's size (1 to 4; a value past either end is held to it with a warning): a 1280x720 window with `#{ scale: 2 }` writes a 2560x1440 PNG of the same frame, its HUD laid out the same and drawn at twice the pixels a point, as are point-sized styles such as ASCII's cells. `screenshot_saved`'s `width` and `height` are the picture's. The window's own frame is drawn as it would be without the picture; the frame the picture is taken on takes longer, which the perf readout and hitch log name as a tool's (a screenshot), never the game's. `ui: false` and `scale` go together.
-**What to do.** Nothing. A script that passed `scale` gets the larger picture it asked for.
