@@ -1586,7 +1586,9 @@ fn build(plan: &Plan) -> Result<Vec<PathBuf>> {
     // back as it was, so a game's subtree stays clean (ADR 0137 decision 6)
     let lock = plan.engine.join("Cargo.lock");
     let before = std::fs::read(&lock).ok();
-    let built = build_runs(plan);
+    // Asked before the lock goes back and the launcher leaves, so cargo
+    // sees what the build saw (#2384)
+    let built = build_runs(plan).map_err(|e| launch::explain_failure(e, &plan.engine));
     if let Some(before) = before {
         if std::fs::read(&lock).ok().as_ref() != Some(&before) {
             std::fs::write(&lock, before)
