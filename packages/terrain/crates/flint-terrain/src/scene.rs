@@ -154,9 +154,24 @@ pub fn read_ground(
     scene_dir: &std::path::Path,
     focus: Option<[f32; 3]>,
 ) -> Option<SceneGround> {
+    read_ground_holding(world, project, scene_dir, focus, false).0
+}
+
+/// [`read_ground`], with `hold` leaving each streamed terrain's trees
+/// unspawned when there is a `focus` (#2382, [`HeldTrees`]): what the
+/// player's ground reader hands its streamer, which spawns those near the
+/// camera.
+pub(crate) fn read_ground_holding(
+    world: &mut FlintWorld,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    focus: Option<[f32; 3]>,
+    hold: bool,
+) -> (Option<SceneGround>, Vec<HeldTrees>) {
     flint_core::scope!("read_terrain_ground");
     let mut tiles = Vec::new();
     let mut stand_ins = Vec::new();
+    let mut held = Vec::new();
     for (entity, name, made, far) in scene_terrains(world, project, scene_dir, focus) {
         // A far ring is nobody's ground (#1890)
         if far.is_some() {
@@ -169,8 +184,21 @@ pub fn read_ground(
             ));
         }
         // What grows on it, as the bind spawns it (#1825): its trunks stand
-        // in a playtest as in a window
-        scatter(world, entity, &name, &made, project, scene_dir);
+        // in a playtest as in a window. A streamed one's are held for the
+        // streamer, which spawns those near the camera (#2382)
+        let hold = hold && focus.is_some() && streams(world, entity);
+        let scattered = scatter_or_hold(world, entity, &name, &made, project, scene_dir, hold);
+        if let Some((report, Some(models))) = scattered {
+            held.extend(HeldTrees::of(
+                world,
+                entity,
+                &name,
+                &made,
+                report,
+                models,
+                &[],
+            ));
+        }
         // ...and its rock's pieces stand (#1988), drawn nowhere
         rocks(world, entity, &name, &made, None);
         let pos = position_of(world, entity, &made);
@@ -209,7 +237,7 @@ pub fn read_ground(
             start.elapsed().as_secs_f64() * 1000.0
         );
     }
-    ground_with(tiles, stand_ins)
+    (ground_with(tiles, stand_ins), held)
 }
 
 /// The ground of `tiles` with `stand_ins` (#2287): `None` for neither. A
@@ -287,19 +315,105 @@ pub fn scatter(
     project: &flint_core::project::Project,
     scene_dir: &std::path::Path,
 ) -> Option<crate::scatter::ScatterReport> {
-    let drawn = crate::scatter::drawn_splat(made, project, scene_dir, name);
-    let (Some(report), Some(recipe)) = (
-        crate::scatter::scatter_made(
-            world,
+    scatter_or_hold(world, entity, name, made, project, scene_dir, false).map(|(report, _)| report)
+}
+
+/// A streamed terrain's trees the bind placed and left unspawned (#2382),
+/// for the streamer to spawn by patch near the camera: every placement,
+/// with the `model.asset` each would write. A terrain in at the bind used
+/// to spawn every tree it placed, and the streamer then took tens of
+/// thousands of them away again, 64 a frame.
+pub(crate) struct HeldTrees {
+    pub entity: EntityId,
+    pub name: String,
+    pub spec: crate::spec::TerrainSpec,
+    pub placements: Vec<crate::scatter::Placement>,
+    pub models: crate::scatter::ModelAssets,
+    /// The terrain entity's position, which its trees stand from.
+    pub origin: [f32; 3],
+}
+
+impl HeldTrees {
+    /// `report`'s placements for `entity`, none of them spawned. Those
+    /// named in `unbaked` (entity names, `<name>__<placement>`: their model
+    /// has no impostor) keep their meshes at every distance, as a spawned
+    /// tree whose `lod` [`impostors`] takes off does: each is given a copy
+    /// of its rule with no `impostor`, so it spawns with no `lod` and its
+    /// patch reaches everywhere.
+    fn of(
+        world: &FlintWorld,
+        entity: EntityId,
+        name: &str,
+        made: &MadeTerrain,
+        report: crate::scatter::ScatterReport,
+        models: crate::scatter::ModelAssets,
+        unbaked: &[String],
+    ) -> Option<Self> {
+        let mut spec = made.recipe.as_ref()?.source.spec.clone();
+        let mut placements = report.scattered.placements;
+        if !unbaked.is_empty() {
+            let unbaked: std::collections::HashSet<&str> =
+                unbaked.iter().map(String::as_str).collect();
+            // Each rule's copy with meshes everywhere, made once
+            let mut copies: Vec<Option<usize>> = vec![None; spec.scatter.len()];
+            for p in &mut placements {
+                let entity_name = format!("{name}__{}", p.name);
+                if p.rule >= copies.len() || !unbaked.contains(entity_name.as_str()) {
+                    continue;
+                }
+                p.rule = *copies[p.rule].get_or_insert_with(|| {
+                    let mut rule = spec.scatter[p.rule].clone();
+                    rule.impostor = None;
+                    spec.scatter.push(rule);
+                    spec.scatter.len() - 1
+                });
+            }
+        }
+        Some(Self {
             entity,
-            name,
-            made,
-            scene_dir,
-            drawn.as_ref().map(Option::as_ref),
-        ),
-        &made.recipe,
-    ) else {
-        return None;
+            name: name.to_string(),
+            spec,
+            placements,
+            models,
+            origin: world
+                .view(entity, comp::TRANSFORM)
+                .vec3("position", [0.0; 3]),
+        })
+    }
+}
+
+/// [`scatter`], or with `hold` its trees placed and not spawned (#2382):
+/// then the report's `spawned` is empty and the models each placement's
+/// entity would write come with it.
+fn scatter_or_hold(
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    project: &flint_core::project::Project,
+    scene_dir: &std::path::Path,
+    hold: bool,
+) -> Option<(
+    crate::scatter::ScatterReport,
+    Option<crate::scatter::ModelAssets>,
+)> {
+    let drawn = crate::scatter::drawn_splat(made, project, scene_dir, name);
+    let drawn = drawn.as_ref().map(Option::as_ref);
+    let recipe = made.recipe.as_ref()?;
+    let (report, models) = if hold {
+        let start = web_time::Instant::now();
+        let scattered = crate::scatter::placed(made, drawn)?;
+        let models =
+            crate::scatter::ModelAssets::of(&recipe.source.spec, &recipe.source.path, scene_dir);
+        let report = crate::scatter::ScatterReport {
+            scattered,
+            spawned: Default::default(),
+            ms: start.elapsed().as_secs_f64() * 1000.0,
+        };
+        (report, Some(models))
+    } else {
+        let report = crate::scatter::scatter_made(world, entity, name, made, scene_dir, drawn)?;
+        (report, None)
     };
     for capped in report.scattered.capped.iter().filter(|c| c.by_limit) {
         let cards = recipe
@@ -330,7 +444,7 @@ pub fn scatter(
         );
     }
     tracing::info!("Terrain '{name}' {}", report.words(&recipe.source.spec));
-    Some(report)
+    Some((report, models))
 }
 
 /// A terrain's `[[rock]]` set into it (#1988, [`crate::rock`]), spawned as
@@ -549,17 +663,43 @@ pub fn impostors(
     scope: &flint_core::project::AssetScope,
     far: Option<&FarCanopy>,
 ) {
+    impostors_unbaked(
+        renderer, device, queue, world, entity, name, made, placed, scope, far,
+    );
+}
+
+/// [`impostors`], and the entity names of the trees whose model couldn't
+/// be baked, which keep their meshes (#2382: a tree the bind held back
+/// isn't spawned yet for [`put_impostors`] to take its `lod` off).
+#[allow(clippy::too_many_arguments)]
+fn impostors_unbaked(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    entity: EntityId,
+    name: &str,
+    made: &MadeTerrain,
+    placed: Option<&crate::scatter::Scattered>,
+    scope: &flint_core::project::AssetScope,
+    far: Option<&FarCanopy>,
+) -> Vec<String> {
     if renderer
         .feature::<crate::render::impostor::ImpostorFeature>()
         .is_none()
     {
-        return;
+        return Vec::new();
     }
     let at = world
         .view(entity, comp::TRANSFORM)
         .vec3("position", [0.0; 3]);
     let cards = impostors_made(name, made, placed, at, scope, far);
+    let unbaked = cards
+        .as_ref()
+        .map(|c| c.unbaked.clone())
+        .unwrap_or_default();
     put_impostors(renderer, device, queue, world, entity, cards);
+    unbaked
 }
 
 /// The far trees [`impostors`] hands the renderer, made with no GPU and no
@@ -906,14 +1046,33 @@ pub fn bind_terrains(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     world: &mut FlintWorld,
-    _bound: &mut BoundScene,
+    bound: &mut BoundScene,
     focus: Option<[f32; 3]>,
 ) -> (Vec<LoadedTerrain>, Vec<GroundTile>) {
+    let (loaded, stand_ins, _) =
+        bind_terrains_holding(renderer, device, queue, world, bound, focus, false);
+    (loaded, stand_ins)
+}
+
+/// [`bind_terrains`], with `hold` leaving each streamed terrain's trees
+/// unspawned when there is a `focus` (#2382, [`HeldTrees`]): what the
+/// player's binder hands its streamer, which spawns those near the camera.
+/// Their cards are drawn from the bind as before.
+pub(crate) fn bind_terrains_holding(
+    renderer: &mut SceneRenderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    world: &mut FlintWorld,
+    _bound: &mut BoundScene,
+    focus: Option<[f32; 3]>,
+    hold: bool,
+) -> (Vec<LoadedTerrain>, Vec<GroundTile>, Vec<HeldTrees>) {
     flint_core::scope!("load_terrain");
     let scope = renderer.asset_scope();
     let mut loaded = Vec::new();
     let mut rings = Vec::new();
     let mut stand_ins = Vec::new();
+    let mut held = Vec::new();
     for (entity, name, made, far) in scene_terrains(world, &scope.project, &scope.scene_dir, focus)
     {
         if let Some(far) = far {
@@ -922,18 +1081,23 @@ pub fn bind_terrains(
         }
         // What grows on it (#1825): spawned before the host loads the
         // scene's models, so they draw, and before physics builds, so they
-        // stand; and past a distance, drawn as cards (#1892)
-        let report = scatter(
+        // stand; and past a distance, drawn as cards (#1892). A streamed
+        // one's are held for the streamer, which spawns those near the
+        // camera (#2382)
+        let hold = hold && focus.is_some() && streams(world, entity);
+        let (report, models) = scatter_or_hold(
             world,
             entity,
             &name,
             &made,
             &scope.project,
             &scope.scene_dir,
-        );
+            hold,
+        )
+        .map_or((None, None), |(report, models)| (Some(report), models));
         // Its rock (#1988): pieces that stand, a mesh a rule drawn
         rocks(world, entity, &name, &made, Some((renderer, device, queue)));
-        impostors(
+        let unbaked = impostors_unbaked(
             renderer,
             device,
             queue,
@@ -945,6 +1109,11 @@ pub fn bind_terrains(
             &scope,
             None,
         );
+        if let (Some(report), Some(models)) = (report, models) {
+            held.extend(HeldTrees::of(
+                world, entity, &name, &made, report, models, &unbaked,
+            ));
+        }
         // A tile that streams keeps its stand-in for when it goes (#1893),
         // drawn and as ground (#2287)
         if streams(world, entity) {
@@ -978,7 +1147,7 @@ pub fn bind_terrains(
     // The far rings, around the ground just built and the tiles to come
     // (#1890), its rim kept for a ring rebuilt in play (#1945)
     if rings.is_empty() {
-        return (loaded, stand_ins);
+        return (loaded, stand_ins, held);
     }
     let ground = SceneGround::new(loaded.iter().map(LoadedTerrain::ground).chain(outside));
     let rim = ground.as_ref().and_then(Rim::of);
@@ -998,7 +1167,7 @@ pub fn bind_terrains(
     if let Some(feature) = renderer.feature_mut::<TerrainFeature>() {
         feature.keep_rim(rim);
     }
-    (loaded, stand_ins)
+    (loaded, stand_ins, held)
 }
 
 /// Whether `entity`'s terrain streams (#1889: its `load_radius`) and is

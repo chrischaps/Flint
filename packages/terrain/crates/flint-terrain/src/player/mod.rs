@@ -24,7 +24,7 @@ mod stream;
 mod watch;
 
 use crate::components as comp;
-use crate::scene::{bind_terrains, LoadedTerrain};
+use crate::scene::{bind_terrains_holding, LoadedTerrain};
 use flint_geometry::tracks::{TrackSettings, DEFAULT_DEPTH, DEFAULT_PAGES, DEFAULT_TEXEL};
 use flint_package::bind::{BindCtx, GroundCtx, GroundTracks, SceneGround};
 use flint_package::surfaces::GroundGaps;
@@ -73,15 +73,23 @@ impl Package for TerrainPackage {
 /// The scene binder: the scene's every terrain built into the renderer the
 /// scene was just bound into (#1888: a range's tiles side by side), and
 /// their ground for the host.
+///
+/// A streamed terrain in at the bind spawns only its trees near the camera
+/// (#2382): the rest are its streamer's, spawned by patch as it comes.
 pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
-    let (loaded, stand_ins) = bind_terrains(
+    let (loaded, stand_ins, held) = bind_terrains_holding(
         ctx.gpu.renderer,
         ctx.gpu.device,
         ctx.gpu.queue,
         ctx.world,
         ctx.bound,
         ctx.focus,
+        true,
     );
+    if let Some(focus) = ctx.focus {
+        let scale = ctx.gpu.renderer.lod_settings().draw_distance_scale;
+        forest::hand_over(ctx.world, held, focus, scale);
+    }
     // A streamed tile that is out answers by its stand-in (#2287)
     crate::scene::ground_with(loaded.iter().map(LoadedTerrain::ground), stand_ins)
 }
@@ -90,12 +98,19 @@ pub fn bind(ctx: &mut BindCtx) -> Option<SceneGround> {
 /// host with no renderer (`flint playtest` without `--render`), so its
 /// player stands on the terrain and `terrain_height` answers as in a window.
 pub fn read_ground(ctx: &mut GroundCtx) -> Option<SceneGround> {
-    crate::scene::read_ground(
+    let (ground, held) = crate::scene::read_ground_holding(
         ctx.world,
         &ctx.scope.project,
         &ctx.scope.scene_dir,
         ctx.focus,
-    )
+        true,
+    );
+    // A streamed terrain's trees near the camera (#2382), as `bind` does;
+    // no renderer, so no draw distance scale, as the streamer reads it
+    if let Some(focus) = ctx.focus {
+        forest::hand_over(ctx.world, held, focus, 1.0);
+    }
+    ground
 }
 
 /// What a scene with a terrain hears when the project's `[packages]` leaves

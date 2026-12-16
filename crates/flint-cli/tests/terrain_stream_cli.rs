@@ -732,6 +732,193 @@ fn a_streamed_tiles_trees_are_entities_by_patch_near_the_camera() {
     );
 }
 
+/// Where a trunk may stand from a camera that hasn't moved, once the
+/// patches past reach are gone (#2382): the pines' reach (25 m), the lead
+/// (64), the keep (32), and a 64 m patch's diagonal (a patch is weighed by
+/// its nearest tree).
+const SETTLED: f64 = 25.0 + 64.0 + 32.0 + 64.0 * std::f64::consts::SQRT_2;
+
+/// Stream Flight in `dir` with three times its pines, handing over to
+/// impostors 25 m off, and `scripts/stream_settle.rhai` in place of its flight, in a
+/// free-running `flint play` (a small window that never takes the
+/// keyboard). `baked`: the pine is the fixtures' GLB, copied beside the
+/// recipe, whose impostor bakes; otherwise the bare name `pine`, which
+/// names no file from `dir` and keeps its trees meshes at every distance.
+/// `save`: the recipe written over with a taller one when the script
+/// asks, and the run stopped four marks after the watch built the tile
+/// again. The script's marks, `[frame, trunks, farthest]`, in order, with
+/// the index of the first after the rebuild's line (`None`: no rebuild),
+/// and stderr; `None` without a GPU.
+fn play_settle(
+    dir: &Path,
+    baked: bool,
+    save: bool,
+) -> Option<(Vec<[f64; 3]>, Option<usize>, String)> {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    let fixtures = repo().join("tests/fixtures/scenes/terrain");
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    let scene = std::fs::read_to_string(fixtures.join("stream_flight.scene.toml"))
+        .unwrap()
+        .replace("stream_flight.rhai", "stream_settle.rhai");
+    std::fs::write(dir.join("stream_settle.scene.toml"), scene).unwrap();
+    let script = std::fs::read_to_string(fixtures.join("scripts/stream_settle.rhai")).unwrap();
+    let script = if save {
+        script.replace("let saves = false;", "let saves = true;")
+    } else {
+        script
+    };
+    std::fs::write(dir.join("scripts/stream_settle.rhai"), script).unwrap();
+    let recipe = std::fs::read_to_string(fixtures.join("stream.terrain.toml")).unwrap();
+    let collider = "collider = { radius = 0.4, height = 6.0 }";
+    assert!(recipe.contains(collider));
+    // Three times the wood, so far more trees stand past reach than the
+    // streamer's 64 a frame
+    assert!(recipe.contains("density = 0.004"));
+    let recipe = recipe
+        .replace(
+            collider,
+            &format!("{collider}\nimpostor = {{ distance = 20.0, fade = 5.0 }}"),
+        )
+        .replace("density = 0.004", "density = 0.012");
+    let recipe = if baked {
+        std::fs::copy(
+            repo().join("tests/fixtures/scenes/models/pine.glb"),
+            dir.join("pine.glb"),
+        )
+        .unwrap();
+        assert!(recipe.contains("model = \"pine\""));
+        recipe.replace("model = \"pine\"", "model = \"pine.glb\"")
+    } else {
+        recipe
+    };
+    let taller = recipe.replace("height_scale = 120.0", "height_scale = 180.0");
+    assert_ne!(recipe, taller);
+    let recipe_path = dir.join("stream.terrain.toml");
+    std::fs::write(&recipe_path, &recipe).unwrap();
+
+    let listed = Command::new(FLINT)
+        .args(["render", "--list-gpus", "--json"])
+        .output()
+        .expect("run flint");
+    let gpus: Value = serde_json::from_slice(&listed.stdout).unwrap_or(Value::Null);
+    if !gpus["adapters"].as_array().is_some_and(|a| !a.is_empty()) {
+        flint_render::gpu_select::skip_without_gpu("no GPU adapter to play Stream Flight on");
+        return None;
+    }
+    let mut child = Command::new(FLINT)
+        .current_dir(repo())
+        .env(
+            "RUST_LOG",
+            "warn,script=info,player=info,flint_terrain=info",
+        )
+        .arg("play")
+        .arg(dir.join("stream_settle.scene.toml"))
+        .args(["--no-activate", "--width", "320", "--height", "180"])
+        .args(["--exit-after", "60"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run flint");
+    let mut log = String::new();
+    let mut marks = Vec::new();
+    let mut rebuilt = None;
+    for line in BufReader::new(child.stderr.take().unwrap()).lines() {
+        let line = line.unwrap();
+        log.push_str(&line);
+        log.push('\n');
+        if line.contains("save the recipe now") {
+            std::fs::write(&recipe_path, &taller).unwrap();
+        } else if line.contains("' rebuilt from") {
+            rebuilt.get_or_insert(marks.len());
+        } else if let Some(at) = line.find("[stream_settle] ") {
+            let (frame, values) = line[at + 16..].split_once(' ').unwrap();
+            let values: Vec<f64> = values
+                .trim_matches(|c| c == '[' || c == ']')
+                .split(',')
+                .map(|v| v.trim().parse().unwrap())
+                .collect();
+            marks.push([frame.parse().unwrap(), values[0], values[1]]);
+            if rebuilt.is_some_and(|r| marks.len() >= r + 4) {
+                let _ = child.kill();
+                break;
+            }
+        }
+    }
+    let status = child.wait().unwrap();
+    assert!(save || status.success(), "{log}");
+    assert!(marks.len() >= 2, "the script never ran: {log}");
+    Some((marks, rebuilt, log))
+}
+
+/// #2382: a streamed tile in at the load, its forest past reach of the
+/// camera, has no trunk past where the streamer keeps a patch on the
+/// frame after the load, in a free-running player, whose streamer paces
+/// what it despawns (a stepped clock never did). The bind spawns only the
+/// patches the camera wants and hands the rest over; until then it spawned
+/// every tree and the streamer took those past reach away 64 a frame,
+/// which took SkiMountain's mountain minutes at 3 fps.
+#[test]
+fn a_streamed_tiles_forest_from_the_load_is_its_patches_near_the_camera_from_the_first_frame() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_settle_load");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let Some((marks, _, log)) = play_settle(&tmp.join("baked"), true, false) else {
+        return;
+    };
+    let [frame, trunks, farthest] = marks[0];
+    assert_eq!(frame, 0.0);
+    assert!(trunks > 0.0, "no trunk near the camera: {log}");
+    assert!(
+        farthest <= SETTLED,
+        "a trunk {farthest} m off on the first frame: {log}"
+    );
+    // ...and none comes or goes while the camera stands still
+    assert!(marks.iter().all(|m| m[1] == trunks), "{marks:?}");
+    assert!(
+        log.contains("trees spawned within reach of the camera"),
+        "{log}"
+    );
+
+    // A pine with no impostor is a mesh at every distance: all the tile's
+    // trunks stand from the first frame, as a spawned tree whose `lod` the
+    // bind takes off always did, and stay
+    let Some((whole, _, log)) = play_settle(&tmp.join("meshes"), false, false) else {
+        return;
+    };
+    assert!(log.contains("has no impostor"), "{log}");
+    assert!(whole[0][2] > SETTLED, "{whole:?}");
+    assert!(whole[0][1] > trunks, "{whole:?}");
+    assert!(whole.iter().all(|m| m[1] == whole[0][1]), "{whole:?}");
+}
+
+/// #2382: the same after the recipe is saved in play: the watch builds the
+/// tile in again with every tree, and the frame after it the streamer has
+/// let every patch past reach go at once.
+#[test]
+fn a_streamed_tiles_forest_rebuilt_from_a_saved_recipe_is_its_patches_near_the_camera_the_frame_after(
+) {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream_settle_save");
+    let _ = std::fs::remove_dir_all(&tmp);
+    let Some((marks, rebuilt, log)) = play_settle(&tmp, true, true) else {
+        return;
+    };
+    let rebuilt = rebuilt.unwrap_or_else(|| panic!("the tile was never built again: {log}"));
+    assert!(
+        marks[..rebuilt].iter().all(|m| m[2] <= SETTLED),
+        "{marks:?}"
+    );
+    // The frame of the rebuild has the tile's whole forest; the next, its
+    // patches near the camera alone, and nothing more goes after it
+    assert!(marks[rebuilt][2] > SETTLED, "{marks:?}\n{log}");
+    let settled = &marks[rebuilt + 1..];
+    assert!(settled.iter().all(|m| m[2] <= SETTLED), "{marks:?}\n{log}");
+    assert!(
+        settled.iter().all(|m| m[1] == settled[0][1]),
+        "the forest thinned over frames: {marks:?}"
+    );
+    assert!(settled[0][1] < marks[rebuilt][1], "{marks:?}");
+}
+
 const TRACKS: &str = "tests/fixtures/scenes/terrain/stream_tracks.scene.toml";
 
 /// Stream Tracks drawn at 0 s and 26 s of its scripts' time, with `extra`
