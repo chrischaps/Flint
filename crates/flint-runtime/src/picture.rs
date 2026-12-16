@@ -18,6 +18,12 @@ pub const SCREENSHOT_SAVED: &str = "screenshot_saved";
 /// The event scripts' `on_event` hear when a picture couldn't be written:
 /// `#{ name, error }`.
 pub const SCREENSHOT_FAILED: &str = "screenshot_failed";
+/// The event scripts' `on_event` hear once a `capture_to_sprite` can be
+/// drawn (#2354): `#{ name, width, height }`.
+pub const SPRITE_CAPTURED: &str = "sprite_captured";
+/// The event scripts' `on_event` hear when a `capture_to_sprite` couldn't
+/// be taken: `#{ name, error }`.
+pub const SPRITE_CAPTURE_FAILED: &str = "sprite_capture_failed";
 /// The longest name a picture may be given, without `.png`.
 pub const MAX_PICTURE_NAME: usize = 64;
 /// `save_screenshot`'s `scale` (#2353): from the window's size...

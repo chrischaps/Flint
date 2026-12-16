@@ -6,7 +6,7 @@ use flint_script::context::{DrawCommand, DrawItem};
 use flint_script::draw2d::{
     circle_path, dash_path, ring_indices, ring_points, ring_steps, rounded_rect_path,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// A script's unmultiplied sRGBA colour as egui premultiplies it: in display
 /// values (egui 0.31 on), so a translucent colour blends as written (a 50%
@@ -82,13 +82,17 @@ pub(super) fn over_ui_layer() -> egui::LayerId {
     egui::LayerId::new(egui::Order::Middle, egui::Id::new("flint_script_over_ui"))
 }
 
+/// The HUD's texture for a sprite name: a captured one (#2354), else one
+/// read from a file.
+pub(super) type SpriteLookup<'a> = &'a dyn Fn(&str) -> Option<egui::TextureId>;
+
 /// Render script-issued 2D draw commands via egui layer painter.
 /// Uses `ctx.layer_painter()` directly instead of `egui::Area` to avoid
 /// zero-size clipping when only painter calls are used (no widgets).
 pub(super) fn render_draw_commands(
     ctx: &egui::Context,
     commands: &[DrawItem],
-    ui_textures: &HashMap<String, egui::TextureHandle>,
+    sprite_id: SpriteLookup<'_>,
     ui_fonts: &HashSet<String>,
     ui_fonts_warned: &mut HashSet<String>,
     halos: &mut TextHalos,
@@ -444,14 +448,14 @@ pub(super) fn render_draw_commands(
                 tint,
                 ..
             } => {
-                if let Some(tex_handle) = ui_textures.get(name.as_str()) {
+                if let Some(texture) = sprite_id(name) {
                     let rect =
                         egui::Rect::from_min_size(egui::Pos2::new(*x, *y), egui::Vec2::new(*w, *h));
                     let uv_rect = egui::Rect::from_min_max(
                         egui::Pos2::new(uv[0], uv[1]),
                         egui::Pos2::new(uv[2], uv[3]),
                     );
-                    painter.image(tex_handle.id(), rect, uv_rect, to_color32(tint));
+                    painter.image(texture, rect, uv_rect, to_color32(tint));
                 }
             }
         }
@@ -498,7 +502,7 @@ mod tests {
             render_draw_commands(
                 ctx,
                 &items,
-                &HashMap::new(),
+                &|_| None,
                 &HashSet::new(),
                 &mut HashSet::new(),
                 &mut TextHalos::default(),
@@ -567,7 +571,7 @@ mod tests {
             render_draw_commands(
                 &ui.ctx().clone(),
                 &items,
-                &HashMap::new(),
+                &|_| None,
                 &HashSet::new(),
                 &mut HashSet::new(),
                 &mut TextHalos::default(),
