@@ -447,6 +447,10 @@ pub struct TextureLayer {
     /// so a written `false` is read back, not reported unread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triplanar: Option<bool>,
+    /// How much the layer glitters in the sun (#2425): 0 none, 1
+    /// a sunlit snow's worth of crystals flashing; unset, none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sparkle: Option<f32>,
 }
 
 /// A procedural height generation layer
@@ -1077,6 +1081,7 @@ impl TerrainSpec {
                 normal: l.normal.clone().unwrap_or_default(),
                 roughness: l.roughness,
                 triplanar: l.triplanar.unwrap_or(false),
+                sparkle: l.sparkle.unwrap_or(0.0),
             })
             .unwrap_or_default()
         })

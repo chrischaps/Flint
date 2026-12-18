@@ -318,6 +318,10 @@ fn spec_value(spec: &TerrainConfig, key: &str) -> Option<toml::Value> {
                 // the component's is then no second copy
                 "roughness" => surface.roughness.and_then(float),
                 "triplanar" => Some(toml::Value::Boolean(surface.triplanar)),
+                // A layer the recipe gives no sparkle has none
+                "sparkle" => (surface.sparkle != 0.0)
+                    .then_some(surface.sparkle)
+                    .and_then(float),
                 _ => None,
             }
         }
