@@ -609,13 +609,14 @@ Higher values produce finer detail but may show visible tiling at a distance.
 
 ## Layer Surfaces
 
-A layer can say more than its colour. Each of the four takes three keys, on the component or in its recipe's `[textures.layers.layerN]`, and each is blended by the splat weights as the colours are:
+A layer can say more than its colour. Each of the four takes four keys, on the component or in its recipe's `[textures.layers.layerN]`, and each is blended by the splat weights as the colours are:
 
 | Component key | Recipe key | What it does |
 |---|---|---|
 | `layerN_normal` | `normal` | A tangent-space normal map: ripples, crust, strata. Green up (OpenGL's, glTF's), read linear, tiled as the colour is |
 | `layerN_roughness` | `roughness` | The layer's own roughness. Unset, the terrain's `roughness` |
 | `layerN_triplanar` | `triplanar` | Sample the layer from all three world axes, blended by the surface's normal, so it doesn't stretch down a cliff. Off by default |
+| `layerN_sparkle` | `sparkle` | How much the layer [glitters in the sun](#snow-that-glitters): 0 none, 1 sunlit snow's worth, 4 the most. 0 by default |
 
 This is what makes snow readable. Ice and powder are both white-ish; what tells them apart under a sun is how they take its light: ice is glossy (`roughness` 0.1 to 0.2) and throws the sun's sheen back at you, powder is matt (0.9 and up) and only brightens. Wind ripples in a normal map show which way the snow lies, and a rock band drawn triplanar keeps its strata level on a 60-degree wall instead of smearing them down it.
 
@@ -661,11 +662,29 @@ fn on_init() {
 }
 ```
 
-The first surface a script gives a plain terrain switches it to the layered shader from that frame, and a terrain whose every surface is plain again draws through the plain one. A layer's normal map is read when the scene loads: a script's change to `layerN_normal` waits for the next load.
+The first surface a script gives a plain terrain switches it to the layered shader from that frame, and a terrain whose every surface is plain again draws through the plain one. A layer's normal map is read when the scene loads: a script's change to `layerN_normal` waits for the next load, and so does one to `layerN_sparkle`.
 
 To tune them by eye, open the recipe in the terrain editor (`flint edit x.terrain.toml`). Each row of its **Texture Layers** panel has the layer's colour and normal map paths (each with a browse button, which writes the picked file as a path from the recipe's folder), a **Roughness** slider and a **Triplanar** box. A layer with no roughness of its own shows the terrain's, dimmed and marked *terrain's*; dragging it gives the layer its own, and **Unset** hands it back. A roughness or a triplanar box draws on the next frame: it is written into the material in place, with no bake and no file read, so you can drag the ice from 0.4 to 0.15 and watch the sheen come up. A path is read again once you stop typing. Save writes only what you changed into the recipe as it lies on disk, so setting the ice to 0.15 adds `roughness = 0.15` under `[textures.layers.layer1]` and leaves every comment, blank line and other key where it was.
 
 The editor draws its heights quantized as a scene's terrain from the recipe has them, so its still (`flint edit x.terrain.toml --render out.png`, which takes `flint render`'s camera flags) is pixel for pixel `flint render`'s of a scene holding the recipe and nothing else, from the same camera.
+
+### Snow that glitters
+
+Sunlit snow flashes: each crystal is a tiny mirror turned its own way, and the few that face halfway between the sun and your eye send the sun back at you. `sparkle` gives a layer that (Flint#2425):
+
+```toml
+[textures.layers.layer0]        # powder
+path = "snow/powder.png"
+sparkle = 1.0
+
+[textures.layers.layer1]        # wind crust: fewer faces left
+path = "snow/crust.png"
+sparkle = 0.4
+```
+
+`sparkle` says how many crystals flash, not how bright each one is: about one in a hundred at 1, where the sun and the view let them. They lie 2 cm apart on a lattice fixed to the world, so each stays where it is and flashes or goes dark as you move past. Farther off the lattice grows with the pixel, so a flash stays about a pixel wide, and the flashes thin out from 80 m and are gone by 240.
+
+They need a sun: the scene's first directional light is the one they mirror, in its colour. Shade has none, and neither does a slope turned from the light. Each flash is brighter than the snow round it, so `bloom` gives it a halo. [Tracks](#tracks-in-the-snow) lose them: snow pressed into a groove keeps a fifth, and snow a skid churned keeps none. A layered terrain with no `sparkle` draws as it did.
 
 ## Component Schema
 
@@ -694,6 +713,7 @@ A field left out is its recipe's when the terrain names one, and the default bel
 | `layer0_normal` ... `layer3_normal` | string | none | A layer's normal map ([Layer Surfaces](#layer-surfaces)) |
 | `layer0_roughness` ... `layer3_roughness` | f32 | `roughness` | A layer's own roughness |
 | `layer0_triplanar` ... `layer3_triplanar` | bool | false | Sample the layer from all three axes |
+| `layer0_sparkle` ... `layer3_sparkle` | f32 | 0.0 | How much a layer glitters in the sun ([Snow that glitters](#snow-that-glitters)) |
 
 ## Grass
 

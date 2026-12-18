@@ -762,6 +762,7 @@ impl TerrainRenderer {
             layers: TerrainLayerUniforms {
                 roughness: self.layer_roughness(roughness),
                 flags,
+                sparkle: surfaces.each_ref().map(|s| s.sparkle),
             },
         }
     }

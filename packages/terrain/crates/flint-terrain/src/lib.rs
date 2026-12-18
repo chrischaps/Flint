@@ -126,6 +126,8 @@ mod tests {
                 "metallic" => float(config.metallic),
                 "roughness" => float(config.roughness),
                 k if k.ends_with("_triplanar") => Some(toml::Value::Boolean(false)),
+                // Glitter (#2425): a layer with none has none
+                k if k.ends_with("_sparkle") => float(0.0),
                 "lod_distance" => float(config.lod_distance),
                 // Read by `stream::Radii`, not the config (#1889)
                 "load_radius" => float(0.0),
@@ -271,8 +273,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("land")).unwrap();
         let recipe = "[meta]\nname = \"snow\"\n[geometry]\nresolution = 9\n\
              [textures]\nroughness = 0.9\n\
-             [textures.layers.layer0]\npath = \"powder.png\"\nnormal = \"ripples_normal.png\"\n\
-             [textures.layers.layer1]\npath = \"ice.png\"\nroughness = 0.12\n\
+             [textures.layers.layer0]\npath = \"powder.png\"\nnormal = \"ripples_normal.png\"\nsparkle = 1.0\n\
+             [textures.layers.layer1]\npath = \"ice.png\"\nroughness = 0.12\nsparkle = 0.5\n\
              [textures.layers.layer2]\npath = \"rock.png\"\ntriplanar = true\n\
              [textures.layers.layer3]\npath = \"crust.png\"\ntriplanar = false\n\
              [[height_layers]]\nop = \"noise\"\noctaves = 2\n";
@@ -283,7 +285,7 @@ mod tests {
         let project = flint_core::project::Project::for_scene(&dir.join("snow.scene.toml"));
         let (world, id) = world_with(
             comp::TERRAIN,
-            "spec = \"land/snow.terrain.toml\"\nlayer1_roughness = 0.05\n\
+            "spec = \"land/snow.terrain.toml\"\nlayer1_roughness = 0.05\nlayer1_sparkle = 0.25\n\
              layer2_triplanar = false\nlayer3_normal = \"crust_normal.png\"",
         );
         let made = source::make_terrain(&world.view(id, comp::TERRAIN), &project, &dir).unwrap();
@@ -299,6 +301,11 @@ mod tests {
         assert_eq!(
             crust.normal, "crust_normal.png",
             "the component's, from the scene"
+        );
+        assert_eq!(
+            [powder, ice, rock, crust].map(|s| s.sparkle),
+            [1.0, 0.25, 0.0, 0.0],
+            "the recipe's, the component's over it, and none"
         );
         assert_eq!(made.config.roughness, 0.9);
         assert!(rock.is_plain(), "turned off, it asks for nothing");
