@@ -1,7 +1,7 @@
-# The public surface of `terrain` at its release 0.7.0 (ADR 0145 section 3, #2118).
+# The public surface of `terrain` at its release 0.8.0 (ADR 0145 section 3, #2118).
 # A release writes it (`python3 scripts/package-api-check.py --record terrain`, which
 # scripts/package-release.sh runs); the bump check compares each PR with it. Not by hand.
-version	0.7.0
+version	0.8.0
 archetype	terrain	{"components":["terrain","transform"]}
 command	terrain-edit
 component	terrain	{"open":false}
@@ -14,18 +14,22 @@ component_field	terrain.height_scale	{"required":false,"type":"f32"}
 component_field	terrain.heightmap	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer0_normal	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer0_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer0_sparkle	{"required":false,"type":"f32"}
 component_field	terrain.layer0_texture	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer0_triplanar	{"required":false,"type":"bool"}
 component_field	terrain.layer1_normal	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer1_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer1_sparkle	{"required":false,"type":"f32"}
 component_field	terrain.layer1_texture	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer1_triplanar	{"required":false,"type":"bool"}
 component_field	terrain.layer2_normal	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer2_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer2_sparkle	{"required":false,"type":"f32"}
 component_field	terrain.layer2_texture	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer2_triplanar	{"required":false,"type":"bool"}
 component_field	terrain.layer3_normal	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer3_roughness	{"required":false,"type":"f32"}
+component_field	terrain.layer3_sparkle	{"required":false,"type":"f32"}
 component_field	terrain.layer3_texture	{"kinds":["files"],"required":false,"type":"asset"}
 component_field	terrain.layer3_triplanar	{"required":false,"type":"bool"}
 component_field	terrain.load_radius	{"required":false,"type":"f32"}
