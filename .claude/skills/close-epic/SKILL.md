@@ -57,21 +57,12 @@ gh issue close <epic> --reason completed
 scripts/issue.sh release <epic>
 ```
 
-## Worked example: Request Work (chrischaps/Dashboard #101)
+## Where the seams usually are
 
-#101 was filed as an epic with seven sub-issues (#102–#108) and blocked-by links between them. Seven agent sessions each claimed one, built it, tested it and landed it. By the end the epic read 7/7, every sub-issue closed and green.
+Each sub-issue's tests use its own fixtures, which agree with themselves. Look where two tickets meet:
 
-Filing from Signal still didn't work. The first real proposal Chris tried to file failed at its first Done-when box ("a request with a screenshot becomes a filed bug with the screenshot visible on GitHub"), at seams no single ticket owned:
+- **One value, two spellings.** Two pieces write and compare the same id differently: letter case, or a file name with and without its extension.
+- **One bug, two code paths.** A fix reaches the path under test, and the command line or a second panel keeps the bug.
+- **The installed copy.** Other projects run an installed copy that nobody updated.
 
-- **The repo name's case** (PR #127). The skill (#105) writes the project as `gh` spells it, `chrischaps/Dashboard`. Signal's project ids are lowercase. The filing route (#106) compared them exactly, so it refused every real proposal for a repo with a capital letter. Its tests registered the project in a spelling no real scan produces.
-- **The image id's format** (PR #129). The skill (#105) names an image by its file name without the extension. The upload store (#104) only accepted `<sha256>.<ext>`. Each was right by its own ticket, and the screenshot "wasn't on this machine" while sitting in `~/.signal/uploads`.
-- **The fix's own seam** (also PR #129). #127 made the filing run carry the lowercase id, but the proposal panel (#108) still matched runs by the proposal's spelling, so it never saw its run and showed neither progress nor the error. #127's tests covered the route, not the panel.
-
-All three are what close-out exists to catch: each sub-issue's tests used its own fixtures, which agreed with themselves. Only clicking File in Signal's panel on a real proposal, with a real screenshot, through to a real issue on GitHub, crossed every seam.
-
-The close-out pass itself (PR #136) then ran each box against a project that isn't Signal, The Capitol: a real screenshot of the game, a large request that became an epic, and `/request-work` from a plain session there. It found two more gaps that no sub-issue's tests could have seen:
-
-- **The installed copy drifts.** Every project but Signal runs the globally installed copy of the skill, and installing never overwrote it. On Chris's machine it was missing #106's filer and the #129 fix.
-- **A plain session couldn't file a screenshot.** The command-line filer had the same bare-id bug #129 fixed in signald: one bug, two code paths, and the fix only reached the one under test.
-
-It also says what it didn't do: no real issues filed into the game's backlog, and the installed copy not yet updated. That is the shape of a good close-out comment. (#136 fixed both gaps in the close-out PR. Under step 3 each would be its own sub-issue, which keeps the close-out a check rather than a build. A small, sure fix in the same PR is a judgment call; say so when you make it.)
+In the closing comment, also say what the pass did not do.
