@@ -737,10 +737,27 @@ fn a_fresh_capture_from_todays_writer_reads() {
         doc["draws"]["appeared"].as_array().unwrap().is_empty(),
         "{doc:#}"
     );
-    assert!(
-        doc["passes"]["added"].as_array().unwrap().is_empty(),
-        "{doc:#}"
-    );
+    // A pass the renderer gained since the frozen capture is listed in
+    // today's frame (a package's, as the terrain's impostors, #2218), but
+    // in this scene it has nothing to draw: one that ran would be a change
+    let shown = json(&flint(&[
+        &"--json",
+        &"frame",
+        &"show",
+        &capture,
+        &"--passes",
+    ]));
+    let passes = shown["passes"].as_array().unwrap();
+    for added in doc["passes"]["added"].as_array().unwrap() {
+        let pass = passes
+            .iter()
+            .find(|p| p["key"] == *added)
+            .unwrap_or_else(|| panic!("{added} is not in today's capture: {shown:#}"));
+        assert_eq!(
+            pass["ran"], false,
+            "{added} ran in a scene of two crates: {pass:#}"
+        );
+    }
     assert!(
         doc["passes"]["removed"].as_array().unwrap().is_empty(),
         "{doc:#}"
