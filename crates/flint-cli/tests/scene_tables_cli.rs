@@ -113,21 +113,19 @@ fn project(name: &str) -> PathBuf {
 }
 
 /// Every `[table.<name>]` the engine's `schemas/scene/*.toml` declare.
+/// The engine's tables: the kernel's `schemas/` and every package's beside
+/// it, which naming the engine's `schemas` brings (#1332). Read through the
+/// one resolver, since the packages' folders are its to find (a package's
+/// `schemas/with/<other>` too): `schemas/scene` alone was the kernel's 5 of
+/// them (#2218).
 fn engine_tables() -> Vec<String> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir(repo().join("schemas/scene")).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "toml") {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        let doc: toml::Table = text
-            .parse()
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-        if let Some(tables) = doc.get("table").and_then(|t| t.as_table()) {
-            names.extend(tables.keys().cloned());
-        }
-    }
+    let (registry, _) = flint_schema::SchemaRegistry::resolve(None, &[repo().join("schemas")])
+        .expect("the engine's schemas");
+    let names: Vec<String> = registry
+        .table_names()
+        .into_iter()
+        .map(|t| t.to_string())
+        .collect();
     assert!(!names.is_empty(), "no engine scene tables found");
     names
 }

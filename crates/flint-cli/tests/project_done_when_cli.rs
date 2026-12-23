@@ -232,16 +232,17 @@ fn game(name: &str) -> PathBuf {
         dir.join("models/crate.glb"),
     )
     .unwrap();
-    // An effect is known by the name it gives itself
-    let campfire = std::fs::read_to_string(
-        repo().join("tests/fixtures/scenes/particles/campfire.particles.toml"),
+    // An effect is known by the name it gives itself. The frozen fixture's
+    // (#1812 moved the campfire to the particles package's goldens, #2218)
+    let hearth = std::fs::read_to_string(
+        repo().join("tests/fixtures/scenes/particles/hearth_fire.particles.toml"),
     )
     .unwrap();
-    assert!(campfire.contains("name = \"campfire\""));
+    assert!(hearth.contains("name = \"hearth_fire\""));
     write(
         &dir,
         "particles/fire.particles.toml",
-        campfire.replace("name = \"campfire\"", "name = \"fire\""),
+        hearth.replace("name = \"hearth_fire\"", "name = \"fire\""),
     );
     for png in [
         "textures/wall.png",

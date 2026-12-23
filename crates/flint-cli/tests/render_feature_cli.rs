@@ -284,7 +284,9 @@ fn checks() {
         nope_err.contains("nope.x") && nope_err.contains("swatch.shown"),
         "the refusal names the key and the feature keys: {nope_err}"
     );
-    // ...and the stock flint, with no feature, says there are none
+    // ...and the stock flint, without the swatch, refuses its key. Its own
+    // features' keys may be listed (the terrain's impostors since #2218's
+    // time), or none said to be there; the swatch's is never among them
     let bare = run(
         false,
         &render_args(&scene, &["--quality", "swatch.shown=off"]),
@@ -292,6 +294,15 @@ fn checks() {
     );
     let bare_err = String::from_utf8_lossy(&bare.stderr);
     println!("stock --quality swatch.shown=off: {}", bare_err.trim());
-    assert!(!bare.status.success() && bare_err.contains("no render feature here"));
+    assert!(!bare.status.success(), "the stock flint took swatch.shown");
+    let listed = bare_err
+        .split_once("(feature keys:")
+        .map_or("", |(_, keys)| keys);
+    assert!(
+        bare_err.contains("no render feature here")
+            || (bare_err.contains("unknown feature quality key `swatch.shown`")
+                && !listed.contains("swatch")),
+        "{bare_err}"
+    );
     println!("render_feature_cli: ok");
 }
