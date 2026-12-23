@@ -59,4 +59,4 @@ Post a closing comment on the issue saying what was built and how it was verifie
 
 ## 6. Present and leave a trail
 
-Make a short presentation Artifact that shows the change with real evidence, link it in the closing comment, and write a Vault note for the next agent.
+Make a short presentation page that shows the change with real evidence. Save it to `~/OneDrive/Documents/Presentations/<project>/<date> - <title>.html`, not as a claude.ai Artifact: the account holds at most 1,000 of those. Put its path in the PR body or the closing comment, where Signal finds it and serves it (Dashboard#318). Then write a Vault note for the next agent.

@@ -4,7 +4,7 @@ The root file keeps a short form of each bullet. Reading a component's fields (`
 
 ## Ids
 
-- **Stable EntityIds** via atomic counter (never recycled), persisted across save/load
+- **Stable EntityIds**, never recycled, persisted across save/load
 - A scene's entity ids are the same every load (#688): each `FlintWorld` counts its own from 1 and a scene spawns in name order, so ids are the names' ranks in any process; every walk of the world is ordered (`entities_with_component` by id, `all_entities` by name). A host that replaces its world (a transition, an editor reload) starts past the old one's ids with `FlintWorld::after` / `flint_scene::load_scene_after`, so a kept id never names a new entity; there is no `EntityId::new()`. Ids still move when an entity is added or renamed, so a seed meant to survive edits comes from the entity's **name**
 
 ## Changing and reading components
