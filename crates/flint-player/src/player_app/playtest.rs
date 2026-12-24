@@ -437,6 +437,13 @@ pub struct PlaytestReport {
     /// bus that isn't one. Left out when nothing was asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundReport>,
+    /// Each subsystem's exit lines by its name (#2385), what
+    /// `flint-player --exit-after` prints after its own: `"audio":
+    /// ["[sound] ..."]`, a package's own. Said for a run that must repeat
+    /// (`ReportCtx::repeatable`) unless `timings`. Left out when none says
+    /// anything.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsystems: BTreeMap<String, Vec<String>>,
     /// What was drawn, with `render`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderReport>,
@@ -500,6 +507,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms_per_frame: None,
         },
         sound: None,
+        subsystems: BTreeMap::new(),
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -1088,6 +1096,15 @@ fn report(
         })
         .collect();
 
+    // Two subsystems of one name (none of the stock ones) share its list
+    let mut subsystems = BTreeMap::<String, Vec<String>>::new();
+    for (name, lines) in app.subsystem_reports(!options.timings) {
+        subsystems
+            .entry(name.to_string())
+            .or_default()
+            .extend(lines);
+    }
+
     PlaytestReport {
         scene: options.scene.clone(),
         passed: failures.is_empty(),
@@ -1134,6 +1151,7 @@ fn report(
         render: None,
         save: None,
         sound,
+        subsystems,
         screenshots: app
             .capture
             .shots

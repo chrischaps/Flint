@@ -379,6 +379,51 @@ impl LivingSubsystem {
             .map(|p| p.ring_len())
             .max()
             .unwrap_or(0);
+        // A playtest's repeatable report (#2385): how many props on how
+        // many lineages is the scene's; the rest is the poses' time budget
+        // and the blending's milliseconds, which the wall clock decides
+        if ctx.repeatable {
+            out.line(props::shape_line(
+                props.props().len(),
+                props.lineage_count(),
+                ring,
+            ));
+        } else {
+            self.timed_report(ctx, props, ring, out);
+        }
+        if let Some(field) = &self.wooze {
+            out.line(props::wooze_report(field, props));
+            out.line(format!(
+                "[wooze] shallow: {} entities on {} clocks",
+                self.shallow_wooze.draw_count(),
+                self.shallow_wooze.clock_count()
+            ));
+        }
+        if let Some(renderer) = ctx.renderer {
+            out.line(format!(
+                "[living] {} skinned draws this frame",
+                renderer.collect_stats().skinned_draws
+            ));
+            let echoes: usize = props.props().iter().map(|p| p.echo_count()).sum();
+            if echoes > 0 {
+                out.line(format!(
+                    "[living] {echoes} echoes, {} echo draws this frame",
+                    renderer.collect_stats().echo_draws
+                ));
+            }
+        }
+    }
+
+    /// The lines the wall clock decides: the rings against the poses' time
+    /// budget, the knobs' re-held poses, an A/B's hidden side, the
+    /// blending's milliseconds.
+    fn timed_report(
+        &self,
+        ctx: &ReportCtx,
+        props: &crate::LivingProps,
+        ring: usize,
+        out: &mut ExitReport,
+    ) {
         for line in props::report(
             &props.stats(),
             props.props().len(),
@@ -406,27 +451,6 @@ impl LivingSubsystem {
                 stats.blend_total_ms / stats.blend_frames.max(1) as f64,
                 stats.blend_frames,
             ));
-        }
-        if let Some(field) = &self.wooze {
-            out.line(props::wooze_report(field, props));
-            out.line(format!(
-                "[wooze] shallow: {} entities on {} clocks",
-                self.shallow_wooze.draw_count(),
-                self.shallow_wooze.clock_count()
-            ));
-        }
-        if let Some(renderer) = ctx.renderer {
-            out.line(format!(
-                "[living] {} skinned draws this frame",
-                renderer.collect_stats().skinned_draws
-            ));
-            let echoes: usize = props.props().iter().map(|p| p.echo_count()).sum();
-            if echoes > 0 {
-                out.line(format!(
-                    "[living] {echoes} echoes, {} echo draws this frame",
-                    renderer.collect_stats().echo_draws
-                ));
-            }
         }
     }
 

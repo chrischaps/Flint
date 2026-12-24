@@ -614,10 +614,17 @@ impl Subsystems {
         }
     }
 
-    pub(crate) fn exit_report(&self, ctx: &ReportCtx, report: &mut ExitReport) {
-        for s in &self.list {
-            s.exit_report(ctx, report);
-        }
+    /// Each subsystem's exit lines under its name, in the order they run;
+    /// one that says nothing is left out (#2385).
+    pub(crate) fn exit_reports(&self, ctx: &ReportCtx) -> Vec<(&'static str, Vec<String>)> {
+        self.list
+            .iter()
+            .filter_map(|s| {
+                let mut report = ExitReport::default();
+                s.exit_report(ctx, &mut report);
+                (!report.lines.is_empty()).then(|| (s.name(), report.lines))
+            })
+            .collect()
     }
 }
 
@@ -866,13 +873,22 @@ impl super::PlayerApp {
 
     /// The subsystems' lines for the `--exit-after` report.
     pub(super) fn subsystem_report(&self) -> Vec<String> {
-        let mut report = ExitReport::default();
+        self.subsystem_reports(false)
+            .into_iter()
+            .flat_map(|(_, lines)| lines)
+            .collect()
+    }
+
+    /// Each subsystem's exit lines under its name (#2385): the player's
+    /// report, and a playtest's, `repeatable` unless it was asked for
+    /// wall-clock times.
+    pub(super) fn subsystem_reports(&self, repeatable: bool) -> Vec<(&'static str, Vec<String>)> {
         let ctx = ReportCtx {
             renderer: self.scene_renderer.as_ref(),
             resources: &self.core.resources,
+            repeatable,
         };
-        self.core.subsystems.exit_report(&ctx, &mut report);
-        report.lines
+        self.core.subsystems.exit_reports(&ctx)
     }
 }
 
