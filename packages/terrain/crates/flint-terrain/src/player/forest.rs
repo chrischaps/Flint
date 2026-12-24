@@ -379,6 +379,27 @@ impl Forest {
         }
     }
 
+    /// Every patch a camera at (`x`, `z`) and draw distance `scale` wants
+    /// spawned whole under `terrain` (named `name`): its first frame's
+    /// share, before it has one (#2382). How many trees were spawned.
+    pub fn spawn_near(
+        &mut self,
+        (x, z): (f32, f32),
+        scale: f32,
+        world: &mut FlintWorld,
+        terrain: EntityId,
+        name: &str,
+    ) -> usize {
+        let mut leaving = Vec::new();
+        let mut wanted = Vec::new();
+        self.weigh(0, (x, z), scale, true, &[], &mut leaving, &mut wanted);
+        wanted.sort_by(Wanted::order);
+        wanted
+            .iter()
+            .map(|w| self.spawn(w.patch, usize::MAX, world, terrain, name, &mut leaving))
+            .sum()
+    }
+
     /// Up to `count` more of patch `j`'s trees spawned under `terrain`
     /// (named `name`). A name already taken by a tree still `leaving` (its
     /// patch went and came back before it was despawned) takes that tree
@@ -421,6 +442,64 @@ impl Forest {
         let p = &self.patches[j];
         p.end - p.first - p.next
     }
+}
+
+thread_local! {
+    /// The forests the bind made of the streamed terrains it held the trees
+    /// of (#2382), each with its terrain's entity and name, for the
+    /// streamer the scene's subsystem makes next, on the thread that bound
+    /// the scene (the host's: the player's, a capture's, a playtest's).
+    static HANDED: std::cell::RefCell<Vec<(EntityId, String, Forest)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The bind's share of each streamed terrain's trees it `held` (#2382):
+/// a [`Forest`] of every placement, the patches within reach of `focus` at
+/// the draw distance `scale` spawned whole (those the streamer's first
+/// frame would want, late or in the lead; none of those it would keep or
+/// let go), handed to the streamer to spawn the rest by patch as the
+/// camera comes. A terrain in at the bind used to spawn every tree it
+/// placed, for the streamer to take away again: SkiMountain's mountain
+/// spawned 81,000 and thinned them 64 a frame. Whatever an earlier bind
+/// on this thread handed and no streamer took goes.
+pub(crate) fn hand_over(
+    world: &mut FlintWorld,
+    held: Vec<crate::scene::HeldTrees>,
+    focus: [f32; 3],
+    scale: f32,
+) {
+    let mut forests = Vec::with_capacity(held.len());
+    for trees in held {
+        let mut forest = Forest::of(&trees.spec, trees.placements, &trees.models, trees.origin);
+        forest.spawn_near(
+            (focus[0], focus[2]),
+            scale,
+            world,
+            trees.entity,
+            &trees.name,
+        );
+        tracing::info!(
+            "Terrain '{}': {} of its {} trees spawned within reach of the camera, the rest to come by patch",
+            trees.name,
+            forest.spawned(),
+            forest.trees.len()
+        );
+        forests.push((trees.entity, trees.name, forest));
+    }
+    HANDED.with(|handed| *handed.borrow_mut() = forests);
+}
+
+/// The forest [`hand_over`] made of `terrain`'s trees (named `name`) on
+/// this thread, taken: `None` when the bind spawned them all (a host that
+/// didn't hold them, or with no focus), to be adopted.
+pub(super) fn take_handed(terrain: EntityId, name: &str) -> Option<Forest> {
+    HANDED.with(|handed| {
+        let mut handed = handed.borrow_mut();
+        let at = handed
+            .iter()
+            .position(|(id, n, _)| *id == terrain && n == name)?;
+        Some(handed.swap_remove(at).2)
+    })
 }
 
 /// The rule a placement's name (`<rule>_<column>_<row>`) is of: the one
@@ -643,6 +722,58 @@ mod tests {
         assert_eq!(ids(&forest), first);
         assert_eq!(leaving.len(), 55);
         assert!(first.iter().all(|id| !leaving.contains(id)));
+    }
+
+    /// #2382: a streamed terrain in at the bind spawns the patches a camera
+    /// there wants (in reach and in the lead), none it would only keep or
+    /// let go, and hands the rest to the streamer, whose first frame there
+    /// then wants nothing more and lets nothing go.
+    #[test]
+    fn the_binds_share_is_what_the_first_frame_wants_and_the_rest_is_handed_over() {
+        let mut world = FlintWorld::new();
+        let terrain = world.spawn("t").unwrap();
+        // A row of pines every 10 m along x, out to 1 km
+        let placements: Vec<Placement> = (0..100)
+            .map(|i| tree(0, &format!("pines_{i}_0"), i as f32 * 10.0, 5.0))
+            .collect();
+        let held = crate::scene::HeldTrees {
+            entity: terrain,
+            name: "t".into(),
+            spec: spec(),
+            placements,
+            models: ModelAssets::default(),
+            origin: [0.0; 3],
+        };
+        hand_over(&mut world, vec![held], [0.0, 30.0, 5.0], 1.0);
+        let mut forest = take_handed(terrain, "t").expect("handed over");
+        assert!(take_handed(terrain, "t").is_none(), "taken once");
+        // What a frame at x = 0 spawns (x up to 383), and no more entities
+        assert_eq!(forest.spawned(), 39);
+        assert_eq!(forest.trees.len(), 100);
+        assert_eq!(world.children(terrain).len(), 39);
+        let (mut leaving, mut wanted) = (Vec::new(), Vec::new());
+        forest.weigh(0, (0.0, 5.0), 1.0, false, &[], &mut leaving, &mut wanted);
+        assert!(wanted.is_empty(), "{wanted:?}");
+        assert!(leaving.is_empty());
+        // Down the row, the far end's patches are the streamer's to spawn
+        forest.weigh(0, (800.0, 5.0), 1.0, false, &[], &mut leaving, &mut wanted);
+        assert_eq!(leaving.len(), 39);
+        assert!(!wanted.is_empty());
+        // A draw distance scale past 1 reaches farther from the bind too
+        let mut world = FlintWorld::new();
+        let terrain = world.spawn("t").unwrap();
+        let held = crate::scene::HeldTrees {
+            entity: terrain,
+            name: "t".into(),
+            spec: spec(),
+            placements: (0..100)
+                .map(|i| tree(0, &format!("pines_{i}_0"), i as f32 * 10.0, 5.0))
+                .collect(),
+            models: ModelAssets::default(),
+            origin: [0.0; 3],
+        };
+        hand_over(&mut world, vec![held], [0.0, 30.0, 5.0], 2.0);
+        assert!(take_handed(terrain, "t").unwrap().spawned() > 39);
     }
 
     #[test]
