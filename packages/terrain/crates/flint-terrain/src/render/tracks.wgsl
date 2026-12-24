@@ -378,6 +378,9 @@ fn fs_layered_tracked(tracked: TrackedVertexOutput) -> @location(0) vec4<f32> {
 
     var color = direct_light(in.world_pos, geo, N, V, albedo, f0, metallic, roughness,
         n_dot_v, view_depth, in.clip_position.xy);
+    // Pressed or churned snow has lost its crystals' faces (#2425)
+    let kept = (1.0 - t.churn) * (1.0 - 0.8 * clamp(t.depth / 0.015, 0.0, 1.0));
+    color += snow_glints(in.world_pos, geo, N, V, view_depth, footprint, surface.sparkle * kept);
 
     let sky_weight = dot(N, vec3<f32>(0.0, 1.0, 0.0)) * 0.5 + 0.5;
     let ambient = mix(lights.ambient_ground.rgb, lights.ambient_sky.rgb, sky_weight) * albedo;

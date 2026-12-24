@@ -52,7 +52,18 @@ pub struct LayerSurface {
     /// Sampled from all three world axes, blended by the surface's
     /// normal, so it doesn't stretch on steep ground.
     pub triplanar: bool,
+    /// How much it glitters in the sun (#2425): 0 none, 1 a sunlit
+    /// snow's worth of crystals flashing. Read at load, not live.
+    pub sparkle: f32,
 }
+
+/// Each layer's sparkle key on the component, `layerN_sparkle`.
+pub const LAYER_SPARKLE_KEYS: [&str; 4] = [
+    "layer0_sparkle",
+    "layer1_sparkle",
+    "layer2_sparkle",
+    "layer3_sparkle",
+];
 
 /// Each layer's roughness key on the component, `layerN_roughness`.
 pub const LAYER_ROUGHNESS_KEYS: [&str; 4] = [
@@ -119,7 +130,7 @@ impl Default for TerrainConfig {
 
 /// The component's keys a recipe also sets (#1697): each with the spec's
 /// place for it, which `flint check` names when the two disagree.
-pub const SPEC_KEYS: [(&str, &str); 23] = [
+pub const SPEC_KEYS: [(&str, &str); 27] = [
     ("width", "[geometry] width"),
     ("depth", "[geometry] depth"),
     ("height_scale", "[geometry] height_scale"),
@@ -143,6 +154,10 @@ pub const SPEC_KEYS: [(&str, &str); 23] = [
     ("layer1_triplanar", "[textures.layers.layer1] triplanar"),
     ("layer2_triplanar", "[textures.layers.layer2] triplanar"),
     ("layer3_triplanar", "[textures.layers.layer3] triplanar"),
+    ("layer0_sparkle", "[textures.layers.layer0] sparkle"),
+    ("layer1_sparkle", "[textures.layers.layer1] sparkle"),
+    ("layer2_sparkle", "[textures.layers.layer2] sparkle"),
+    ("layer3_sparkle", "[textures.layers.layer3] sparkle"),
 ];
 
 impl TerrainConfig {
@@ -187,6 +202,7 @@ impl TerrainConfig {
                     normal: text(&format!("layer{i}_normal"), &base.normal),
                     roughness,
                     triplanar,
+                    sparkle: view.f32(LAYER_SPARKLE_KEYS[i], base.sparkle),
                 }
             }),
             lod_distance: view.f32("lod_distance", base.lod_distance),

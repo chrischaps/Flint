@@ -59,7 +59,8 @@ pub struct TerrainUniforms {
     pub frame: TerrainFrameFlags,
     /// Each layer's surface past its colour (#1823), at byte 32: read by
     /// the layered stages alone (`fs_layered`, `fs_debug_layered`). The
-    /// struct is 64 bytes, as the WGSL's.
+    /// struct is 80 bytes, as the WGSL's (each layer's sparkle, #2425,
+    /// its last 16).
     pub layers: TerrainLayerUniforms,
 }
 
@@ -71,6 +72,8 @@ pub struct TerrainLayerUniforms {
     pub roughness: [f32; 4],
     /// Each layer's [`LAYER_NORMAL`] and [`LAYER_TRIPLANAR`] bits.
     pub flags: [u32; 4],
+    /// Each layer's glitter (#2425): 0 none.
+    pub sparkle: [f32; 4],
 }
 
 /// A layer's flag: its normal map is loaded (binding `11 + layer`).
