@@ -164,6 +164,18 @@ impl ScriptSystem {
             .is_some_and(|script| engine::instance::may_call(&script.ast, name, false))
     }
 
+    /// Whether any loaded script may call the function `name` (as
+    /// [`Self::may_call`] asks of one): the player builds what a function
+    /// needs at the scene's entry instead of on its first call (#2354:
+    /// `capture_to_sprite`'s pass). A module a script imports isn't read.
+    /// Once a load, never a frame.
+    pub fn any_may_call(&self, name: &str) -> bool {
+        self.engine
+            .scripts
+            .values()
+            .any(|script| engine::instance::may_call(&script.ast, name, false))
+    }
+
     /// Which of the actions `names` the loaded scripts read: an action a
     /// script spells as a string literal (`is_action_pressed("move_left")`,
     /// `if action == "jump"` in `on_action`), read from its AST so a comment

@@ -344,6 +344,13 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             ui: true,
             scale: 2.0,
         },
+        C::CaptureToSprite {
+            name: s("thumb"),
+            ui: true,
+            width: Some(320),
+            height: None,
+        },
+        C::ForgetSprite { name: s("thumb") },
         C::PushState { name: s("paused") },
         C::PopState,
         C::ReplaceState { name: s("paused") },
@@ -406,6 +413,7 @@ fn one_of_each(entity: EntityId) -> Vec<ScriptCommand> {
             on: true,
         },
         C::SetTouchControls { enabled: false },
+        C::TiltRecenter,
         C::SetLodScales {
             lod_scale: Some(0.5),
             draw_distance_scale: None,

@@ -187,6 +187,20 @@ pub trait ScriptHost {
     fn save_screenshot(&mut self, name: String, ui: bool, scale: f32) {
         self.unsupported("save_screenshot");
     }
+    /// `capture_to_sprite` (#2354): the next frame as a sprite by `name`.
+    fn capture_to_sprite(
+        &mut self,
+        name: String,
+        ui: bool,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) {
+        self.unsupported("capture_to_sprite");
+    }
+    /// `forget_sprite` (#2354): let the sprite `name` go.
+    fn forget_sprite(&mut self, name: String) {
+        self.unsupported("forget_sprite");
+    }
     fn push_state(&mut self, name: String) {
         self.unsupported("push_state");
     }
@@ -273,6 +287,13 @@ pub fn apply<H: ScriptHost + ?Sized>(host: &mut H, cmd: ScriptCommand) {
         C::ReloadScene => host.reload_scene(),
         C::QuitGame => host.quit_game(),
         C::SaveScreenshot { name, ui, scale } => host.save_screenshot(name, ui, scale),
+        C::CaptureToSprite {
+            name,
+            ui,
+            width,
+            height,
+        } => host.capture_to_sprite(name, ui, width, height),
+        C::ForgetSprite { name } => host.forget_sprite(name),
         C::PushState { name } => host.push_state(name),
         C::PopState => host.pop_state(),
         C::ReplaceState { name } => host.replace_state(name),
@@ -330,6 +351,8 @@ pub fn command_name(cmd: &ScriptCommand) -> Option<&'static str> {
         C::ReloadScene => "reload_scene",
         C::QuitGame => "quit_game",
         C::SaveScreenshot { .. } => "save_screenshot",
+        C::CaptureToSprite { .. } => "capture_to_sprite",
+        C::ForgetSprite { .. } => "forget_sprite",
         C::PushState { .. } => "push_state",
         C::PopState => "pop_state",
         C::ReplaceState { .. } => "replace_state",

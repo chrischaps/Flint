@@ -127,6 +127,11 @@ pub const PRESENTATION_ONLY: &[Skipped] = &[
         "save_screenshot",
         "a capture's picture is its --output; the player keeps the player's",
     ),
+    noted(
+        "capture_to_sprite",
+        "a capture draws one frame; a sprite is the next frame's",
+    ),
+    noted("forget_sprite", "a capture keeps no captured sprites"),
     noted("set_velocity_2d", "physics doesn't step in a capture"),
     noted("set_velocity", "physics doesn't step in a capture"),
     noted("set_angular_velocity", "physics doesn't step in a capture"),
