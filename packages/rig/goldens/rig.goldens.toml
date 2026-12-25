@@ -63,3 +63,12 @@ args = ["--no-grid", "--style", "edges_view"]
 name = "ik-skin-step"
 scene = "packages/rig/goldens/scenes/ik_skin.scene.toml"
 args = ["--no-grid", "--anim-time", "1"]
+
+# --- a clip on another body (#2440) ----------------------------------------
+
+# The tall walker's walk on both: the small one has no clip, shorter legs and
+# its joints in another order, turned another way at rest. Each on the ground
+[[case]]
+name = "clip-fit"
+scene = "packages/rig/goldens/scenes/clip_fit.scene.toml"
+args = ["--no-grid", "--anim-time", "0.25"]

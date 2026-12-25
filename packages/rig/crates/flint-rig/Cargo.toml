@@ -76,5 +76,10 @@ required-features = ["player"]
 name = "joint_rotation_calls"
 required-features = ["player"]
 
+# One clip on two bodies, and `clip_size(id)` from a script (#2440)
+[[test]]
+name = "clip_on_another_body"
+required-features = ["player"]
+
 [lints]
 workspace = true

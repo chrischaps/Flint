@@ -1,7 +1,7 @@
 //! Runtime skeleton representation with joint hierarchy and bone matrix computation
 
 /// A single joint's local-space pose (translation, rotation, scale)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct JointPose {
     pub translation: [f32; 3],
     pub rotation: [f32; 4], // quaternion xyzw

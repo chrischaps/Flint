@@ -7,6 +7,7 @@
 //! in `flint render --scripts --anim-time` alike.
 
 use crate::joint_turns;
+use crate::kind::CLIP_SIZE;
 use flint_core::components as comp;
 use flint_script::api::builder::kind::{Entity, Num, Str};
 use flint_script::api::Module;
@@ -74,5 +75,12 @@ impl ScriptModule for RigModule {
             }
             Ok(())
         });
+
+        m.func(
+            "clip_size",
+            "How much taller a skinned model stands than the one its playing clip was made for (1 for its own): multiply a walk's ground speed by it and the feet don't slide.",
+        )
+        .arg("id", Entity)
+        .run(|call, (id,)| Ok(call.world()?.view(id, comp::SKELETON).f64(CLIP_SIZE, 1.0)));
     }
 }

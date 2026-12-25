@@ -1,0 +1,77 @@
+# One walk on two bodies (#2440). The tall walker's file carries `Walk`; the
+# small one's has no clip at all, its legs are half as long, its joints are
+# listed in another order and turned another way at rest. Both play `Walk`,
+# and both walk on the ground: the clip is fitted to whoever plays it. Played
+# as it is written, the small one hangs in the air in a knot.
+#
+#   cargo run --bin flint -- render packages/rig/goldens/scenes/clip_fit.scene.toml --schemas schemas --no-grid --anim-time 0.25 -o fit.png
+#
+# The walkers are make_walkers.py's.
+
+[scene]
+name = "One walk on two bodies"
+version = "1.0"
+description = "A tall and a small wooden walker play the tall one's walk"
+
+[camera]
+position = [3.1, 1.15, 1.9]
+target = [0.0, 0.72, 0.1]
+fov = 40.0
+
+[post_process]
+exposure = 1.1
+ssao_enabled = true
+ssao_radius = 0.4
+ssao_intensity = 0.7
+bloom_enabled = true
+bloom_intensity = 0.03
+bloom_threshold = 1.4
+fog_enabled = true
+fog_density = 0.02
+fog_color = [0.78, 0.74, 0.70]
+
+[entities.sun]
+[entities.sun.light]
+type = "directional"
+direction = [0.55, 0.75, 0.45]
+color = [1.0, 0.9, 0.78]
+intensity = 2.8
+
+[entities.sky_fill]
+[entities.sky_fill.light]
+type = "directional"
+direction = [-0.6, 0.4, -0.5]
+color = [0.62, 0.72, 0.95]
+intensity = 0.6
+
+[entities.ground]
+[entities.ground.transform]
+position = [0, -0.05, 0]
+[entities.ground.bounds]
+min = [-8, 0, -8]
+max = [8, 0.05, 8]
+[entities.ground.material]
+base_color_r = 0.78
+base_color_g = 0.75
+base_color_b = 0.69
+roughness = 0.95
+
+[entities.tall.transform]
+position = [-0.35, 0.0, -0.35]
+[entities.tall.model]
+asset = "walker_tall"
+[entities.tall.skeleton]
+[entities.tall.animator]
+clip = "Walk"
+playing = true
+loop = true
+
+[entities.small.transform]
+position = [0.45, 0.0, 0.45]
+[entities.small.model]
+asset = "walker_small"
+[entities.small.skeleton]
+[entities.small.animator]
+clip = "Walk"
+playing = true
+loop = true

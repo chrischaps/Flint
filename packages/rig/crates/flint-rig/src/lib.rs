@@ -4,6 +4,7 @@
 //! - **Skeletons** from glTF skins ([`skeleton`]) and their clips
 //!   ([`skeletal_clip`]): joint tracks, which node clips share, on the
 //!   animation core's one keyframe track (#1664)
+//! - **Clips fitted** to the body that plays them ([`fit`], #2440)
 //! - **Layers and crossfades** composed joint by joint ([`blend`],
 //!   [`skeletal_sync`])
 //! - **Node clips** on a model's named child nodes ([`node_clip`],
@@ -28,6 +29,7 @@ pub mod blend;
 pub mod bones;
 #[cfg(test)]
 mod clip_rules_tests;
+pub mod fit;
 pub mod ik_pass;
 pub mod ik_skin;
 pub mod joint_turns;

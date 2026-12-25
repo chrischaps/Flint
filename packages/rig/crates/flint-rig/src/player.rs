@@ -189,9 +189,6 @@ pub fn register_skeletal_data(
         for skeleton in &skeletons {
             animation.add_skeleton(loaded.entity_id, skeleton.clone());
         }
-        skeletons_by_asset
-            .entry(loaded.asset_name.clone())
-            .or_insert(skeletons);
         for imported_clip in &import_result.skeletal_clips {
             let clip = SkeletalClip::from_imported(imported_clip);
             say(format!(
@@ -200,8 +197,16 @@ pub fn register_skeletal_data(
                 clip.duration,
                 clip.joint_tracks.len()
             ));
-            animation.add_skeletal_clip(clip);
+            // The last skin is the entity's skeleton, and the one the
+            // importer numbers a shared joint by
+            match skeletons.last() {
+                Some(skeleton) => animation.add_skeletal_clip_made_for(clip, skeleton),
+                None => animation.add_skeletal_clip(clip),
+            }
         }
+        skeletons_by_asset
+            .entry(loaded.asset_name.clone())
+            .or_insert(skeletons);
     }
 
     for (entity_id, asset_name) in deferred {
