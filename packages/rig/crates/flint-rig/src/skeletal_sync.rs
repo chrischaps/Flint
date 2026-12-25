@@ -234,7 +234,9 @@ impl SkeletalSync {
     }
 
     /// The bone matrices of the pose as it stands with its joint offsets
-    /// on: what a skeleton no clip advances shows once a turn changes.
+    /// on: what a skeleton no clip advances shows once a turn changes. It
+    /// is the composed pose from then on, so two-bone IK on the skin
+    /// (#2363) starts from the turn instead of undoing it.
     pub fn pose_offsets_now(&mut self, entity_id: EntityId) {
         let Some(skeleton) = self.skeletons.get_mut(&entity_id) else {
             return;
@@ -244,7 +246,7 @@ impl SkeletalSync {
             apply_joint_offsets(skeleton, offsets);
         }
         skeleton.compute_bone_matrices();
-        skeleton.local_poses = held;
+        skeleton.posed = std::mem::replace(&mut skeleton.local_poses, held);
     }
 
     /// Make the joints the world turns (`skeleton.joint_rotations`, #2362)
@@ -707,6 +709,32 @@ impl SkeletalSync {
     /// The skeleton driving an entity (joint hierarchy + last computed globals)
     pub fn skeleton(&self, entity_id: &EntityId) -> Option<&Skeleton> {
         self.skeletons.get(entity_id)
+    }
+
+    /// [`Self::skeleton`], to change it: two-bone IK on the skin (#2363)
+    /// recomputes its matrices from a solved pose.
+    pub fn skeleton_mut(&mut self, entity_id: &EntityId) -> Option<&mut Skeleton> {
+        self.skeletons.get_mut(entity_id)
+    }
+
+    /// The pose the last computation composed (clips, crossfade, layers and
+    /// joint offsets: [`Skeleton::posed`]), or, for a skeleton no clip has
+    /// advanced, its local poses with the joint offsets on. What IK on the
+    /// skin starts from every frame, so it never starts from its own answer.
+    pub fn composed_pose(&self, entity_id: &EntityId) -> Option<Vec<JointPose>> {
+        let skeleton = self.skeletons.get(entity_id)?;
+        if skeleton.posed.len() == skeleton.joint_count() {
+            return Some(skeleton.posed.clone());
+        }
+        let mut pose = skeleton.local_poses.clone();
+        if let Some(offsets) = self.joint_offsets.get(entity_id) {
+            for (&joint, offset) in offsets {
+                if let Some(p) = pose.get_mut(joint) {
+                    p.rotation = quat_normalize(&quat_mul(&p.rotation, offset));
+                }
+            }
+        }
+        Some(pose)
     }
 
     /// Get bone matrices for a given entity (for GPU upload)

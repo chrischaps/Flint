@@ -550,6 +550,52 @@ leaves the pose unchanged for that frame. The solve restarts from each bone's
 rest rotation, captured the first time the pass sees it, so twist does not
 drift. `flint render` runs the pass once before its frame.
 
+### On a Skin's Joints
+
+> **Package:** `rig`, with `ik_skin`: solved after the clips and layers, before the bones are drawn.
+
+A skinned model's joints are not entities, so `ik_two_bone` can't reach them.
+`ik_skin` goes on the skinned entity itself and names joints of its skin: each
+entry of `chains` turns an upper and a lower joint so a tip joint lands on a
+target entity, the middle joint bending toward a pole entity. A leg planted on
+something the game moves (a ski, a pedal, a step) is three joint names and two
+entities:
+
+```toml
+[[entities.skier.ik_skin.chains]]
+joints = ["mixamorig:LeftUpLeg", "mixamorig:LeftLeg", "mixamorig:LeftFoot"]
+target = "left_boot"      # the ankle reaches this entity's world position
+pole   = "left_knee_pole" # the knee bends toward this one
+weight = 1.0              # 0 = the composed pose, 1 = the solve
+
+[[entities.skier.ik_skin.chains]]
+joints = ["mixamorig:RightUpLeg", "mixamorig:RightLeg", "mixamorig:RightFoot"]
+target = "right_boot"
+pole   = "right_knee_pole"
+```
+
+![The YBot idling: left, its left foot where the clip puts it; right, held on the step by an ik_skin chain](../images/ik-skin-step.png)
+
+Every frame the pass starts from the pose the clip, crossfade, layers and joint
+offsets composed, and never from its own last answer, so nothing drifts; the
+bone lengths are that pose's. It turns only the two joints, so the foot keeps
+its angle to the shin and everything off the chain moves as the clip says.
+Because the solve comes after the layers, a blend of additive poses (a crouch
+at half weight under a lean) puts the foot exactly on its target, where a
+pose solved when the model was made is exact only at full weight. Chains solve
+in order, each from the one before, and bone probes read the solved pose. A
+target past reach straightens the leg toward it; a name the skin lacks is
+warned once, naming the nearest joint. A script dials a chain through the array:
+
+```rhai
+let chains = get_field(skier, "ik_skin", "chains");
+chains[0].weight = 0.0;   // let the left leg follow the clip
+set_field(skier, "ik_skin", "chains", chains);
+```
+
+`flint render --anim-time` draws the solved pose; a still without it poses no
+skin.
+
 ## Animator Schema
 
 The `animator` component controls playback for every kind of clip, and each
@@ -597,7 +643,7 @@ the read reports:
 - **AnimationSystem** --- top-level `RuntimeSystem` implementation: it holds one playback state an `animator` entity, runs the animator's rules on it, and ticks property clips, sequences and every registered kind
 - **ClipKind** --- what samples a kind of clip and writes it. A kind says which clips it plays on an entity (`duration_of`) and steps the states the core hands it (`advance`); it holds no clock of its own
 - **PropertyKind** --- the core's own kind, property clips
-- **SkeletalKind** and **NodeKind** (`flint-rig`) --- the rig's clip kinds: a package registers a kind on the core's `ClipKinds` point, and each runs at its slot (skeletal, `rig-2d`'s cutout, node, then the flipbook's); the skeletal kind's pose publishes bone probes and solves IK
+- **SkeletalKind** and **NodeKind** (`flint-rig`) --- the rig's clip kinds: a package registers a kind on the core's `ClipKinds` point, and each runs at its slot (skeletal, `rig-2d`'s cutout, node, then the flipbook's); the skeletal kind's pose solves IK, on chains of entities and on skins, then publishes bone probes
 - **SkeletalSync** (`flint-rig`) --- the skeletal clips and each entity's skeleton: sampling, crossfades, layers and bone matrices
 
 Animation runs in `update()` (variable-rate), not at the fixed physics rate, because smooth interpolation benefits from matching the rendering frame rate rather than the physics tick rate.

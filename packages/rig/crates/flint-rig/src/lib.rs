@@ -8,7 +8,8 @@
 //!   [`skeletal_sync`])
 //! - **Node clips** on a model's named child nodes ([`node_clip`],
 //!   [`node_sync`])
-//! - **Two-bone IK** ([`ik_pass`], ADR 0070) and bone probes
+//! - **Two-bone IK** on chains of entities ([`ik_pass`], ADR 0070) and on a
+//!   skin's joints ([`ik_skin`], #2363), and bone probes
 //! - **The clip kinds** ([`kind`]): [`SkeletalKind`] and [`NodeKind`] on
 //!   `flint_animation`'s seam, and [`Rig`], the rig's calls on an
 //!   `AnimationSystem`
@@ -28,6 +29,7 @@ pub mod bones;
 #[cfg(test)]
 mod clip_rules_tests;
 pub mod ik_pass;
+pub mod ik_skin;
 pub mod joint_turns;
 pub mod kind;
 pub mod node_clip;
@@ -46,6 +48,7 @@ pub mod render;
 pub mod cli;
 
 pub use ik_pass::IkPass;
+pub use ik_skin::{SkinIk, IK_SKIN};
 pub use kind::{publish_bone_probes, NodeKind, Rig, SkeletalKind};
 pub use skeletal_sync::{LayerContribution, WRITER_BASE, WRITER_REST};
 

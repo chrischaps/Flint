@@ -175,15 +175,16 @@ impl Animation {
         }
     }
 
-    /// The kinds' skins to the GPU, then each kind's pose (the rig's bone
-    /// probes and two-bone IK, ADR 0070): the last writer of transforms the
-    /// renderer sees.
+    /// Each kind's pose (the rig's two-bone IK, ADR 0070, on chains of
+    /// entities and on a skin's joints, #2363, then its bone probes): the
+    /// last writer of transforms the renderer sees. Then the kinds' skins to
+    /// the GPU, so a skin's IK is in the bones drawn this frame.
     fn pose(&mut self, ctx: &mut StageCtx) {
+        self.system.pose(ctx.world);
         if let (Some(renderer), Some((device, queue))) = (ctx.renderer.as_deref_mut(), ctx.gpu) {
             flint_core::scope!("upload_bones");
             upload(&self.system, &self.writers, renderer, device, queue);
         }
-        self.system.pose(ctx.world);
     }
 }
 
