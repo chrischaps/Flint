@@ -5,6 +5,7 @@
 use crate::blend::{
     blend_joint, blend_poses, quat_conjugate, quat_mul, quat_normalize, quat_slerp,
 };
+use crate::fit::{ClipShelf, Misfit};
 use crate::skeletal_clip::{JointSample, SkeletalClip};
 use crate::skeleton::{JointPose, Skeleton};
 use flint_animation::animator;
@@ -89,7 +90,8 @@ impl LayerContribution {
 /// Registry of skeletal clips and of each entity's skeleton and pose
 #[derive(Default)]
 pub struct SkeletalSync {
-    clips: HashMap<String, SkeletalClip>,
+    /// The clips by name, each fitted to the bodies that play it (#2440)
+    clips: ClipShelf,
     skeletons: HashMap<EntityId, Skeleton>,
     /// Entities whose crossfade finished this frame. The ECS `blend_target`
     /// field must be cleared for them (see [`Self::write_back`]) — otherwise
@@ -286,13 +288,33 @@ impl SkeletalSync {
         self.joint_offsets.get(entity_id)
     }
 
-    /// Register a skeletal clip by name
+    /// Register a skeletal clip by name, to play as it is written on whatever
+    /// skeleton asks for it
     pub fn add_clip(&mut self, clip: SkeletalClip) {
-        self.clips.insert(clip.name.clone(), clip);
+        self.clips.add(clip, None);
+    }
+
+    /// Register a skeletal clip by name with the skeleton it was made for: on
+    /// that one it plays as it is written, on another fitted to it (#2440)
+    pub fn add_clip_made_for(&mut self, clip: SkeletalClip, skeleton: &Skeleton) {
+        self.clips.add(clip, Some(skeleton));
+    }
+
+    /// How much taller the entity stands than the body the clip was made for,
+    /// 1 on its own
+    pub fn clip_size(&self, entity_id: &EntityId, clip: &str) -> f32 {
+        self.clips.size(entity_id, clip)
+    }
+
+    /// The clips' joints that bodies they were put on hadn't got, since the
+    /// last call
+    pub fn take_misfits(&mut self) -> Vec<Misfit> {
+        self.clips.take_misfits()
     }
 
     /// Register a skeleton for an entity
     pub fn add_skeleton(&mut self, entity_id: EntityId, skeleton: Skeleton) {
+        self.clips.embody(entity_id, &skeleton);
         self.skeletons.insert(entity_id, skeleton);
     }
 
@@ -303,7 +325,7 @@ impl SkeletalSync {
 
     /// Return the names of all registered skeletal clips
     pub fn clip_names(&self) -> Vec<String> {
-        self.clips.keys().cloned().collect()
+        self.clips.names().cloned().collect()
     }
 
     /// Let go of an entity's layer ramps (its playback starts again, or is
@@ -367,7 +389,15 @@ impl SkeletalSync {
         dt: f64,
         news: &mut ClipNews,
     ) {
-        let Some(clip) = self.clips.get(&state.clip_name) else {
+        // A clip made for another body is fitted to this one the first time
+        // it is asked for; from there on it is a lookup
+        for name in [&state.clip_name, &state.blend_target]
+            .into_iter()
+            .chain(state.layers.iter().map(|l| &l.clip))
+        {
+            self.clips.fit(entity_id, name);
+        }
+        let Some(clip) = self.clips.worn(&entity_id, &state.clip_name) else {
             return;
         };
         let Some(skeleton) = self.skeletons.get_mut(&entity_id) else {
@@ -397,7 +427,7 @@ impl SkeletalSync {
 
         if is_blending {
             let target_clip_name = state.blend_target.clone();
-            if let Some(target_clip) = self.clips.get(&target_clip_name) {
+            if let Some(target_clip) = self.clips.worn(&entity_id, &target_clip_name) {
                 state.blend_elapsed += dt as f32;
                 // The time is linear; the weight eases (#1248). The
                 // fade lands when the time is up, not when an easing
@@ -464,7 +494,7 @@ impl SkeletalSync {
                 *w = WRITER_BASE;
             }
         }
-        if let Some(target) = self.clips.get(&state.blend_target) {
+        if let Some(target) = self.clips.worn(&entity_id, &state.blend_target) {
             for track in &target.joint_tracks {
                 if let Some(w) = contrib.last_writer.get_mut(track.joint_index) {
                     *w = WRITER_BASE;
@@ -499,7 +529,7 @@ impl SkeletalSync {
                 };
                 contrib.mask_keys[li] = layer.mask.clone();
             }
-            let Some(layer_clip) = self.clips.get(&layer.clip) else {
+            let Some(layer_clip) = self.clips.worn(&entity_id, &layer.clip) else {
                 continue;
             };
             for track in &layer_clip.joint_tracks {

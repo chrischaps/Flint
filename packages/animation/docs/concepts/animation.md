@@ -199,6 +199,44 @@ Skeletal meshes use a separate `SkinnedVertex` type with 6 attributes (vs. 4 for
 | `joint_indices` | uvec4 | Indices of 4 influencing bones |
 | `joint_weights` | vec4 | Weights for each bone (sum to 1.0) |
 
+### One Clip, Many Bodies
+
+A clip plays on any model whose joints have the same names, and is fitted to it. Give a tall character a `Walk`, and a child with no clip of its own walks too, by naming it:
+
+```toml
+[entities.child.model]
+asset = "child"            # a file with a skeleton and no animations
+
+[entities.child.skeleton]
+
+[entities.child.animator]
+clip = "Walk"              # from the tall character's file, which the scene also loads
+playing = true
+loop = true
+```
+
+![The tall walker's clip on both walkers: before, the small one hangs in the air in a knot; fitted, it walks beside the other](../images/clip-fit.png)
+
+*Left, the keys as they were written. Right, fitted.*
+
+A clip's keys are poses on the skeleton it was made for, so its rest and its height are in them. Fitting takes those out and puts the new body's in:
+
+- **Joints are matched by name**, whatever order each file lists them in.
+- **A joint turns as far from its rest as it did on the clip's model**, about the same directions in the model's own space, so it doesn't matter how each joint is rolled. The two should rest in the same pose: a clip made on a T-pose, played on a model that rests in an A-pose, holds the arms too low by the difference.
+- **What moves, moves in proportion.** The hips' bob and sway are scaled by how high the hips stand, which keeps the feet on the ground. The hips are found as the first joint above the ground that the body branches from.
+
+A model playing its own clips, or those of a model with the same skeleton, plays them exactly as they were written. Fitting is done once for each clip and body, the first time it is asked for, so crossfades and layers cost what they always did.
+
+Feet stay on the ground because legs are alike in shape. A hand that has to reach a particular thing, a rail or a lantern, will be a few centimetres off on a body with other arms: hold it there with [`ik_skin`](#on-a-skins-joints).
+
+A shorter body takes shorter strides, so it covers less ground a second. `clip_size(id)` is how much taller the entity stands than the model its clip was made for, 1 for its own; multiply the speed by it and the feet don't slide:
+
+```rhai
+let speed = 1.4 * clip_size(self_entity());   // the walk was made for 1.4 m/s
+```
+
+A joint the clip moves and the model hasn't got is left out, and said once as an `unknown-joint` warning. If the model has none of the clip's joints, the clip can't be fitted: it plays by the joints' places in the list, and the warning says so.
+
 ### Crossfade Blending
 
 Smooth transitions between skeletal clips (e.g., idle to walk) use crossfade blending controlled by the `animator` component:

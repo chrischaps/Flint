@@ -4,3 +4,4 @@ description = "References a glTF skin for skeletal animation"
 [component.skeleton.fields]
 skin = { type = "string", default = "", description = "Name of the glTF skin to use" }
 joint_rotations = { type = "table", description = "Joints turned by hand on top of the clips and layers, by glTF joint name: [x, y, z] Euler degrees in the joint's own frame ({ \"mixamorig:Spine\" = [0, 40, 0] }). Scripts write it with set_joint_rotation and clear_joint_rotation" }
+clip_size = { type = "f32", default = 1.0, description = "Written by the engine: how much taller this model stands than the one its playing clip was made for (#2440). Scripts read it with clip_size(id)" }

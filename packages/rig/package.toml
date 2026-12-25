@@ -47,7 +47,7 @@ components = ["skeleton", "ik_two_bone", "bone_probe", "bone", "ik_skin"]
 # onto `skeleton.joint_rotations`, which the skeletal kind follows
 script_modules = ["rig"]
 # Every function the module declares (#1641)
-script_functions = ["clear_joint_rotation", "set_joint_rotation"]
+script_functions = ["clear_joint_rotation", "clip_size", "set_joint_rotation"]
 # `flint edit` on a `.glb` / `.gltf` opens its previewer, the hidden alias
 # below
 commands = ["preview"]

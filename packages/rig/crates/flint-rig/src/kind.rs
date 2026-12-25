@@ -15,6 +15,7 @@
 //! through the kinds ([`AnimationSystem::kind_of`]). Registering a clip, a
 //! skeleton or a node map adds the kind it needs if the system has none.
 
+use crate::fit::Misfit;
 use crate::ik_pass::IkPass;
 use crate::ik_skin::SkinIk;
 use crate::joint_turns;
@@ -51,6 +52,9 @@ pub struct SkeletalKind {
     ik: IkPass,
     /// Two-bone IK on the skins' joints (#2363)
     skin_ik: SkinIk,
+    /// The `skeleton.clip_size` last written on each entity whose clip was
+    /// made for another body (#2440)
+    sizes: HashMap<EntityId, f32>,
 }
 
 impl SkeletalKind {
@@ -110,6 +114,64 @@ impl SkeletalKind {
         }
         changed
     }
+
+    /// How much taller the entity stands than the body its clip was made
+    /// for, onto `skeleton.clip_size` when it changes: what a script
+    /// multiplies a walk's ground speed by so the feet don't slide (#2440).
+    /// An entity that has only played its own clips is never written to.
+    fn publish_clip_size(
+        &mut self,
+        world: &mut FlintWorld,
+        entity: EntityId,
+        state: &ClipPlaybackState,
+    ) {
+        let size = self.sync.clip_size(&entity, &state.clip_name);
+        if self.sizes.get(&entity).copied().unwrap_or(1.0) == size {
+            return;
+        }
+        self.sizes.insert(entity, size);
+        let value = toml::Value::Float(f64::from(size));
+        if let Err(e) = world.set_field(entity, comp::SKELETON, CLIP_SIZE, value) {
+            tracing::warn!("skeleton.{CLIP_SIZE} of {entity:?} not written: {e}");
+        }
+    }
+}
+
+/// The `skeleton` field [`SkeletalKind`] writes and `clip_size(id)` reads.
+pub const CLIP_SIZE: &str = "clip_size";
+
+/// Joints a clip moves that the body it was put on hasn't got, said once a
+/// clip and body.
+fn say_misfit(world: &FlintWorld, misfit: &Misfit) {
+    let name = world.get_name(misfit.entity).unwrap_or("?");
+    let clip = &misfit.clip;
+    let field = format!("clip \"{clip}\"");
+    world.read_reports().once(name, comp::SKELETON, &field, || {
+        let count = misfit.missing.len();
+        let named: Vec<String> = misfit
+            .missing
+            .iter()
+            .take(3)
+            .map(|j| format!("\"{j}\""))
+            .collect();
+        let named = named.join(", ") + if count > 3 { ", ..." } else { "" };
+        let (what, hint) = if misfit.strangers {
+            (
+                format!("clip \"{clip}\" was made for a skeleton with none of this one's joints ({named}); its tracks play by their place in the list"),
+                "a clip is fitted to another skeleton by its joints' names: give both the same ones",
+            )
+        } else {
+            (
+                format!("clip \"{clip}\" moves {count} joint(s) this skeleton hasn't got ({named}); they are left out"),
+                "nothing to do if this model is meant to do without them",
+            )
+        };
+        Diagnostic::warning(codes::UNKNOWN_JOINT, what)
+            .entity(name)
+            .component(comp::SKELETON)
+            .field(&field)
+            .hint(hint)
+    });
 }
 
 /// A joint name the entity's skeleton hasn't, said once an entity and
@@ -232,6 +294,10 @@ impl ClipKind for SkeletalKind {
         }
         for (entity, state) in playing.iter_mut() {
             self.sync.write_back(world, entity, state);
+            self.publish_clip_size(world, entity, state);
+        }
+        for misfit in self.sync.take_misfits() {
+            say_misfit(world, &misfit);
         }
     }
 
@@ -260,6 +326,7 @@ impl ClipKind for SkeletalKind {
         self.sync.clear();
         self.ik.clear();
         self.skin_ik.clear();
+        self.sizes.clear();
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -389,6 +456,12 @@ pub trait Rig {
     /// Register a skeletal animation clip
     fn add_skeletal_clip(&mut self, clip: SkeletalClip) {
         self.skeletal_mut().sync.add_clip(clip);
+    }
+
+    /// Register a skeletal clip with the skeleton it was made for, so another
+    /// body plays it fitted (#2440)
+    fn add_skeletal_clip_made_for(&mut self, clip: SkeletalClip, skeleton: &Skeleton) {
+        self.skeletal_mut().sync.add_clip_made_for(clip, skeleton);
     }
 
     /// Register a skeleton for an entity
