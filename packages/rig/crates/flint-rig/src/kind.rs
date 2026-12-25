@@ -132,7 +132,7 @@ impl SkeletalKind {
         self.sizes.insert(entity, size);
         let value = toml::Value::Float(f64::from(size));
         if let Err(e) = world.set_field(entity, comp::SKELETON, CLIP_SIZE, value) {
-            tracing::warn!("skeleton.{CLIP_SIZE} of {entity:?} not written: {e}");
+            log::warn!("skeleton.{CLIP_SIZE} of {entity:?} not written: {e}");
         }
     }
 }
