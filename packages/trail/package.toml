@@ -6,9 +6,11 @@
 # Built first as a game's own package (a space dogfighter's threads) and
 # brought here as it stood. Its crate is in this folder: crates/flint-trail.
 # Without a feature it is the store (the points, laid by a straight-line
-# tolerance, in chunks of one vertex arena) as plain data. `render` is the
-# renderer's trail feature: one vertex buffer, a triangle strip a chunk,
-# drawn after the opaque pass and fogged as the scene is. Its `player` part
+# tolerance, in chunks of one arena, 20 bytes a point) as plain data.
+# `render` is the renderer's trail feature: the arena as one storage buffer
+# the vertex stage reads, a triangle strip a chunk (culled and thinned for
+# each camera, #2366), drawn after the opaque pass and fogged as the scene
+# is. Its `player` part
 # (`flint_trail::player::PACKAGE`) registers that feature for every host's
 # renderer, the subsystem that feeds every trail from where its entity is
 # drawn, and the `trail` script module.

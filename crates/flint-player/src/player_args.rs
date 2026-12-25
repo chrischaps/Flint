@@ -90,6 +90,13 @@ pub struct PlayerArgs {
     #[arg(long)]
     pub touch_device: bool,
 
+    /// Stand in for a phone's tilt (#2404): the device reads `roll` degrees
+    /// turned clockwise and `pitch` degrees with its top tipped away, from
+    /// its rest, so an action bound to `tilt` reads it on a desktop. A
+    /// script's `tilt_recenter()` makes it the rest
+    #[arg(long, value_name = "ROLL,PITCH", allow_hyphen_values = true)]
+    pub tilt: Option<String>,
+
     /// Turn on a registered style over the scene's post-processing, as
     /// `flint render --style` does (#328): `name[:key=value,...]`, e.g.
     /// `ascii`, `ascii:cell=12,ramp=blocks`, `pencil:spacing=5`,
@@ -550,6 +557,11 @@ impl PlayerArgs {
                 .map_err(|e| anyhow::anyhow!("--debug-mode: {e}"))?;
         }
         options.safe_area = self.safe_area.as_deref().map(parse_safe_area).transpose()?;
+        if let Some(tilt) = &self.tilt {
+            options
+                .read_tilt(tilt)
+                .map_err(|e| anyhow::anyhow!("--tilt {e}"))?;
+        }
         Ok(options)
     }
 

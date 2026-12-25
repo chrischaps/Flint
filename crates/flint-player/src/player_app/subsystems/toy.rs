@@ -230,6 +230,18 @@ impl Subsystem for Toy {
     fn presentation_only(&self) -> Option<&'static str> {
         self.window.then_some("a toy only a window shows")
     }
+
+    /// What it heard, on the game's clock; and, for a report that needn't
+    /// repeat, a line standing in for a wall-clock figure (#2385).
+    fn exit_report(&self, ctx: &super::ReportCtx, report: &mut super::ExitReport) {
+        report.line(format!(
+            "[toy] heard {} frames and {} steps",
+            self.frames, self.steps
+        ));
+        if !ctx.repeatable {
+            report.line("[toy] a wall-clock line");
+        }
+    }
 }
 
 /// The toy's F10 is a debug key only in a scene with a toy (#717): there it
@@ -770,6 +782,42 @@ fn a_playtest_of_the_spring_scene_passes() {
     );
     assert!(report.script_errors.is_empty(), "{json}");
     assert_eq!(report.log["steps"], 120, "{json}");
+}
+
+/// #2385: a playtest keeps each subsystem's exit lines under its name, as
+/// `--exit-after` says them, the toy's among them; only the game-clock
+/// ones, unless asked for wall-clock times (`--timings`), so two runs
+/// still write the same report.
+#[test]
+fn a_playtest_reports_the_subsystems_exit_lines_by_name() {
+    let mut files = MemorySource::new();
+    files.insert("toys/flint.toml", "");
+    files.insert("toys/scenes/spring.scene.toml", SPRING_SCENE);
+    let run = |timings: bool| {
+        let mut options = crate::PlaytestOptions::new("toys/scenes/spring.scene.toml");
+        options.exit_after = Some(1.0);
+        options.timings = timings;
+        crate::playtest(&options)
+    };
+    let (first, second, timed) =
+        vfs::scoped(Arc::new(files), || (run(false), run(false), run(true)));
+    let json = serde_json::to_string_pretty(&first).unwrap();
+    assert!(first.passed, "{json}");
+    // The first tick is the clock's start: 60 frames of 1/60 s after it
+    assert_eq!(
+        first.subsystems["toy"],
+        ["[toy] heard 61 frames and 60 steps"],
+        "{json}"
+    );
+    assert!(json.contains("\"subsystems\": {"), "{json}");
+    assert_eq!(json, serde_json::to_string_pretty(&second).unwrap());
+    assert_eq!(
+        timed.subsystems["toy"],
+        [
+            "[toy] heard 61 frames and 60 steps",
+            "[toy] a wall-clock line"
+        ]
+    );
 }
 
 /// A capture runs no physics (ADR 0137 section 3a), so its toy hears no

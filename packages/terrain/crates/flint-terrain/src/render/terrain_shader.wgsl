@@ -23,6 +23,9 @@ struct TerrainUniforms {
     // LAYER_NORMAL / LAYER_TRIPLANAR bits.
     layer_roughness: vec4<f32>,
     layer_flags: vec4<u32>,
+    // Each layer's glitter (#2425): 0 none, 1 a sunlit snow's
+    // worth. Read by the layered stages alone, through `snow_glints`.
+    layer_sparkle: vec4<f32>,
 };
 
 // Bind group 1: Terrain material
@@ -294,6 +297,7 @@ struct LayeredSurface {
     albedo: vec3<f32>,
     normal: vec3<f32>,
     roughness: f32,
+    sparkle: f32,
 };
 
 fn layered_surface(in: VertexOutput, N: vec3<f32>) -> LayeredSurface {
@@ -317,11 +321,103 @@ fn layered_surface(in: VertexOutput, N: vec3<f32>) -> LayeredSurface {
     out.albedo = (c0 * splat.r + c1 * splat.g + c2 * splat.b + c3 * splat.a) / total;
     out.normal = normalize(N + lean / total);
     out.roughness = max(dot(splat, terrain.layer_roughness) / total, 0.04);
+    out.sparkle = dot(splat, terrain.layer_sparkle) / total;
     return out;
+}
+
+// --- Glitter (#2425) -----------------------------------------------
+//
+// Sunlit snow glitters: each crystal is a tiny mirror turned its own way,
+// and the few that face halfway between the sun and the eye flash. The
+// crystals lie on a lattice over the world, one a cell, each a facet tilted
+// at random off the surface's normal; one within a few degrees of the half
+// vector flashes with the sun's light (a layer's `sparkle` widens that
+// cone, so more of them flash: 0 none), in the
+// sun's shadow as the snow is. The lattice grows with the pixel's size on
+// the ground (two sizes blended), so a flash stays about a pixel across
+// however far off it is, and the flashes fade out by GLINT_FAR. Each flash
+// is brighter than the snow round it by GLINT_GAIN, so bloom takes it. A
+// terrain whose layers set no sparkle reads no lattice and draws as before.
+
+// The lattice's cell up close, in metres: a crystal a couple of centimetres
+// apart, a few pixels across at a skier's feet
+const GLINT_CELL: f32 = 0.02;
+// Metres past which no flash is drawn (they thin from a third of it)
+const GLINT_FAR: f32 = 240.0;
+// A flash's light over the sun's own on the snow
+const GLINT_GAIN: f32 = 7.0;
+// The mirror cone at a sparkle of 1, as 1 less its cosine: about 9 degrees,
+// so about one crystal in a hundred flashes when the sun and the eye are
+// where facets can face between them. A layer's sparkle scales it, so
+// sparkle says how many crystals flash, not how bright each is
+const GLINT_CONE: f32 = 0.012;
+
+// Three hashes in [0, 1) of a cell, the lattice level salting it
+fn glint_hash(c: vec3<i32>, salt: u32) -> vec3<f32> {
+    var v = bitcast<vec3<u32>>(c) * 1664525u + vec3<u32>(1013904223u + salt, 2654435769u, 97u * salt + 7u);
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    v = v ^ (v >> vec3<u32>(16u));
+    v.x += v.y * v.z;
+    v.y += v.z * v.x;
+    v.z += v.x * v.y;
+    return vec3<f32>(v >> vec3<u32>(8u)) * (1.0 / 16777216.0);
+}
+
+// The flash of the crystal in the cell holding `p` on a lattice of `cell`
+// metres: its facet `N` tilted by up to about 45 degrees, flashing as it
+// comes within the mirror cone of `H` whose cosine is `1 - cone`, whole in
+// its inner half. The cone's solid angle is in proportion to `cone`, so
+// the share of crystals that flash is too
+fn glint_at(p: vec3<f32>, cell: f32, level: u32, N: vec3<f32>, H: vec3<f32>, cone: f32) -> f32 {
+    let r = glint_hash(vec3<i32>(floor(p / cell)), level);
+    let facet = normalize(N + (r * 2.0 - 1.0) * 0.8);
+    return smoothstep(1.0 - cone, 1.0 - 0.5 * cone, dot(facet, H));
+}
+
+// The glitter's light at a fragment of `sparkle` (the layers' blend), its
+// shading normal `N` and geometric `geo`, seen from `V` and `view_depth`
+// away, the pixel `footprint` metres on the ground (taken where control
+// flow was uniform). The sun is the first directional light.
+fn snow_glints(world_pos: vec3<f32>, geo: vec3<f32>, N: vec3<f32>, V: vec3<f32>,
+    view_depth: f32, footprint: f32, sparkle: f32) -> vec3<f32> {
+    if (sparkle <= 0.0 || lights.directional_count == 0u || view_depth > GLINT_FAR) {
+        return vec3<f32>(0.0);
+    }
+    let sun = lights.directional_lights[0];
+    let L = normalize(sun.direction);
+    let n_dot_l = dot(N, L);
+    if (n_dot_l <= 0.0 || dot(geo, L) <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let H = normalize(L + V);
+    let lod = max(log2(max(footprint * 1.5, 1.0e-6) / GLINT_CELL), 0.0);
+    let l0 = floor(lod);
+    let cell = GLINT_CELL * exp2(l0);
+    let cone = GLINT_CONE * min(sparkle, 4.0);
+    let near = glint_at(world_pos, cell, u32(l0), N, H, cone);
+    let far = glint_at(world_pos, cell * 2.0, u32(l0) + 1u, N, H, cone);
+    let g = mix(near, far, lod - l0);
+    if (g <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let fade = 1.0 - smoothstep(GLINT_FAR / 3.0, GLINT_FAR, view_depth);
+    let lit = shadow_factor(world_pos, view_depth, geo);
+    return sun.color * sun.intensity * (GLINT_GAIN * g * fade * lit * sqrt(n_dot_l));
+}
+
+// The pixel's size on the ground: the geometric mean of its two sides,
+// so a grazing view isn't blurred by its long side
+fn glint_footprint(world_pos: vec3<f32>) -> f32 {
+    let dx = dpdx(world_pos.xz);
+    let dy = dpdy(world_pos.xz);
+    return sqrt(length(dx) * length(dy));
 }
 
 @fragment
 fn fs_layered(in: VertexOutput) -> @location(0) vec4<f32> {
+    let footprint = glint_footprint(in.world_pos);
     let geo = normalize(in.normal);
     let surface = layered_surface(in, geo);
     let N = surface.normal;
@@ -335,6 +431,7 @@ fn fs_layered(in: VertexOutput) -> @location(0) vec4<f32> {
     // The geometric normal for the shadows' offset, the mapped one to shade
     var color = direct_light(in.world_pos, geo, N, V, albedo, f0, metallic, surface.roughness,
         n_dot_v, view_depth, in.clip_position.xy);
+    color += snow_glints(in.world_pos, geo, N, V, view_depth, footprint, surface.sparkle);
 
     let sky_weight = dot(N, vec3<f32>(0.0, 1.0, 0.0)) * 0.5 + 0.5;
     let ambient = mix(lights.ambient_ground.rgb, lights.ambient_sky.rgb, sky_weight) * albedo;

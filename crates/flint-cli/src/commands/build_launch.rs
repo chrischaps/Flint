@@ -886,6 +886,160 @@ pub(super) fn write(launch: &Launch) -> Result<()> {
     Ok(())
 }
 
+/// A launcher's cargo run that failed, with Flint's words on top when the
+/// cause is the engine's `Cargo.lock` (#2384): a game package's dependency
+/// wants a newer version of a crate the lock holds for an engine crate.
+/// Cargo's own words name the crates but not whose lock it is, and the
+/// game can't move it: the build puts the lock back after. Asked of `cargo
+/// metadata` in the engine only once the run has failed, while the
+/// launcher is still a member, so a build that passes costs nothing.
+pub(super) fn explain_failure(failed: anyhow::Error, engine: &Path) -> anyhow::Error {
+    let said = Command::new(super::cargo())
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(engine)
+        .env("CARGO_TERM_COLOR", "never")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    match said {
+        Ok(out) if !out.status.success() => {
+            match lock_conflict(&String::from_utf8_lossy(&out.stderr), engine) {
+                Some(words) => failed.context(words),
+                None => failed,
+            }
+        }
+        _ => failed,
+    }
+}
+
+/// Flint's words for cargo's "failed to select a version" when what holds
+/// the crate back is a version selected before: the lock's. None for any
+/// other error.
+fn lock_conflict(cargo_said: &str, engine: &Path) -> Option<String> {
+    let lines: Vec<&str> = cargo_said.lines().map(str::trim).collect();
+    let quoted = |line: &str, after: &str| -> Option<String> {
+        let rest = &line[line.find(after)? + after.len()..];
+        let named = &rest[..rest.find('`')?];
+        // A path package is `name v0.1.0 (<its folder>)`: the folder is noise
+        Some(named.split(" (").next().unwrap_or(named).to_string())
+    };
+    let first = lines
+        .iter()
+        .position(|l| l.contains("failed to select a version for `"))?;
+    let krate = quoted(lines[first], "failed to select a version for `")?;
+    let wanted_at = first
+        + lines[first..]
+            .iter()
+            .position(|l| l.starts_with("versions that meet the requirements `"))?;
+    let wanted = quoted(lines[wanted_at], "versions that meet the requirements `")?;
+    // The chain from the crate that asks up to the launcher
+    let chain = &lines[first + 1..wanted_at];
+    let asker = chain
+        .iter()
+        .find_map(|l| quoted(l, "required by package `"))?;
+    let brought_by = chain
+        .iter()
+        .filter_map(|l| quoted(l, "of package `"))
+        .filter(|p| !p.starts_with("flint-launch-"))
+        .last();
+    let held_at = wanted_at
+        + lines[wanted_at..]
+            .iter()
+            .position(|l| l.starts_with("previously selected package `"))?;
+    let held = quoted(lines[held_at], "previously selected package `")?;
+    let holder = lines[held_at + 1..]
+        .iter()
+        .take_while(|l| l.starts_with("..."))
+        .find_map(|l| quoted(l, "of package `"));
+    let held_version = held
+        .rsplit(' ')
+        .next()
+        .unwrap_or(&held)
+        .trim_start_matches('v');
+    let asker_name = asker.split(' ').next().unwrap_or(&asker);
+    let through = match brought_by {
+        Some(p) if p != asker => format!(", which {p} brings,"),
+        _ => String::new(),
+    };
+    let held_for = holder.map(|h| format!(" for {h}")).unwrap_or_default();
+    Some(format!(
+        "{asker}{through} wants {krate} {wanted}, and the engine's Cargo.lock holds {held}{held_for}. \
+         That lock is the engine's: flint build puts it back after every build, so the game can't \
+         move it. Move it in the engine, where the crate holding it allows a newer one: `cargo \
+         update -p {krate}` in {}, then commit the lock there; or take a version of {asker_name} \
+         that takes {krate} {held_version}",
+        project::shown(engine)
+    ))
+}
+
+#[cfg(test)]
+mod lock_conflict_tests {
+    use super::*;
+
+    /// Cargo's words from #2384: a game package's tokio wants mio ^1.2,
+    /// and the engine's lock holds mio 1.1.1 for notify.
+    const MIO: &str = "    Updating crates.io index
+error: failed to select a version for `mio`.
+    ... required by package `tokio v1.54.1`
+    ... which satisfies dependency `tokio = \"^1\"` (locked to 1.54.1) of package `net-package v0.1.0 (C:\\ski\\packages\\net\\crates\\net-package)`
+    ... which satisfies path dependency `net-package` of package `flint-launch-ski v0.1.0 (C:\\ski\\engine\\launch\\ski)`
+versions that meet the requirements `^1.2.0` are: 1.2.6, 1.2.5, 1.2.4
+
+all possible versions conflict with previously selected packages.
+
+  previously selected package `mio v1.1.1`
+    ... which satisfies dependency `mio = \"^1.0\"` (locked to 1.1.1) of package `notify v7.0.0`
+    ... which satisfies dependency `notify = \"^7\"` of package `flint-cli v0.1.0 (C:\\ski\\engine\\crates\\flint-cli)`
+
+failed to select a version for `mio` which could resolve this conflict
+";
+
+    #[test]
+    fn a_crate_the_engines_lock_holds_back_is_named_with_whose_lock_it_is() {
+        let words = lock_conflict(MIO, Path::new("engine")).expect("a lock conflict");
+        for part in [
+            "tokio v1.54.1, which net-package v0.1.0",
+            "wants mio ^1.2.0",
+            "the engine's Cargo.lock holds mio v1.1.1 for notify v7.0.0",
+            "`cargo update -p mio` in engine",
+            "a version of tokio that takes mio 1.1.1",
+        ] {
+            assert!(words.contains(part), "{part:?} not in {words}");
+        }
+        assert!(!words.contains("flint-launch"), "{words}");
+    }
+
+    #[test]
+    fn a_direct_dependency_is_not_said_twice() {
+        let direct = MIO
+            .replace("required by package `tokio v1.54.1`", "required by package `net-package v0.1.0`")
+            .replace(
+                "    ... which satisfies dependency `tokio = \"^1\"` (locked to 1.54.1) of package `net-package v0.1.0 (C:\\ski\\packages\\net\\crates\\net-package)`\n",
+                "",
+            );
+        let words = lock_conflict(&direct, Path::new("engine")).unwrap();
+        assert!(
+            words.starts_with("net-package v0.1.0 wants mio ^1.2.0"),
+            "{words}"
+        );
+    }
+
+    #[test]
+    fn any_other_failure_keeps_cargos_words_alone() {
+        assert_eq!(
+            lock_conflict("error[E0425]: cannot find value `x`", Path::new("e")),
+            None
+        );
+        // A missing feature also fails to select a version, with nothing selected before
+        let feature =
+            "error: failed to select a version for `tokio`.\n    ... required by package \
+                       `a v0.1.0`\nversions that meet the requirements `^1` are: 1.54.1\n\nthe \
+                       package `a` depends on `tokio`, with features: `nett` but `tokio` does not \
+                       have these features.\n";
+        assert_eq!(lock_conflict(feature, Path::new("e")), None);
+    }
+}
+
 #[cfg(test)]
 mod clash_tests {
     use super::*;

@@ -8,14 +8,17 @@ use crate::context::ScriptCommand;
 use flint_core::events::TRANSITION_COMPLETE;
 
 /// The keys `save_screenshot`'s opts map takes.
-const SCREENSHOT_OPTS: [&str; 1] = ["ui"];
+const SCREENSHOT_OPTS: [&str; 2] = ["ui", "scale"];
 
 /// `save_screenshot(name[, opts])`: a bad name is a script error at the
-/// call; an opts key it doesn't take warns once and is ignored, `scale`
-/// with its own word, as it isn't drawn yet.
+/// call; an opts key it doesn't take, or a value of the wrong shape, warns
+/// once and is ignored, and a `scale` outside 1 to 4 warns once and is held
+/// to it (#2353).
 fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> CallResult<()> {
+    use flint_runtime::picture::{MAX_PICTURE_SCALE, MIN_PICTURE_SCALE};
     let name = flint_runtime::picture::picture_name(name).map_err(|e| call.error(e))?;
     let mut ui = true;
+    let mut scale = MIN_PICTURE_SCALE;
     for (key, value) in opts.into_iter().flatten() {
         let problem = match key.as_str() {
             "ui" => match value.as_bool() {
@@ -23,14 +26,36 @@ fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> Cal
                     ui = v;
                     None
                 }
-                Err(_) => Some("opts key \"ui\" should be true or false".to_string()),
+                Err(_) => Some("opts key \"ui\" should be true or false; ignored".to_string()),
             },
-            "scale" => Some(
-                "opts key \"scale\" isn't drawn yet (#2353): the picture is the window's size"
-                    .to_string(),
-            ),
+            "scale" => {
+                let asked = value
+                    .as_float()
+                    .ok()
+                    .or_else(|| value.as_int().ok().map(|i| i as rhai::FLOAT))
+                    .filter(|s| s.is_finite());
+                match asked {
+                    Some(s) => {
+                        let (min, max) = (
+                            rhai::FLOAT::from(MIN_PICTURE_SCALE),
+                            rhai::FLOAT::from(MAX_PICTURE_SCALE),
+                        );
+                        let held = s.clamp(min, max);
+                        scale = held as f32;
+                        (held != s).then(|| {
+                            format!(
+                                "opts key \"scale\" is {MIN_PICTURE_SCALE} to {MAX_PICTURE_SCALE} \
+                                 (the window's size to {MAX_PICTURE_SCALE} times it); {s} is drawn at {held}"
+                            )
+                        })
+                    }
+                    None => Some(format!(
+                        "opts key \"scale\" should be a number, {MIN_PICTURE_SCALE} to {MAX_PICTURE_SCALE}; ignored"
+                    )),
+                }
+            }
             other => Some(format!(
-                "opts key \"{other}\" is not one it takes ({})",
+                "opts key \"{other}\" is not one it takes ({}); ignored",
                 SCREENSHOT_OPTS.join(", ")
             )),
         };
@@ -40,15 +65,93 @@ fn save_screenshot(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> Cal
                 .opts_warned
                 .insert(("save_screenshot", key.to_string()))
             {
-                tracing::warn!(
-                    "save_screenshot: {message}; ignored. Warned once for this function and key"
-                );
+                tracing::warn!("save_screenshot: {message}. Warned once for this function and key");
             }
         }
     }
     call.ctx()
         .commands
-        .push(ScriptCommand::SaveScreenshot { name, ui });
+        .push(ScriptCommand::SaveScreenshot { name, ui, scale });
+    Ok(())
+}
+
+/// The keys `capture_to_sprite`'s opts map takes.
+const SPRITE_OPTS: [&str; 3] = ["ui", "width", "height"];
+
+/// The widest or tallest sprite a capture asks for; the host holds it to
+/// the device's own limit too.
+const MAX_SPRITE_SIDE: f64 = 16384.0;
+
+/// A captured sprite's name: what `draw_sprite` is given, never a path.
+fn sprite_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a sprite's name can't be empty".into());
+    }
+    if name.chars().count() > 128 {
+        return Err(format!("'{name}' is longer than 128 characters"));
+    }
+    Ok(name.to_string())
+}
+
+/// `capture_to_sprite(name[, opts])` (#2354): a bad name is a script error
+/// at the call; a key it doesn't take, or a size that isn't a number from 1
+/// up, warns once and is ignored.
+fn capture_to_sprite(call: &mut Call, name: &str, opts: Option<&rhai::Map>) -> CallResult<()> {
+    let name = sprite_name(name).map_err(|e| call.error(e))?;
+    let (mut ui, mut width, mut height) = (true, None, None);
+    for (key, value) in opts.into_iter().flatten() {
+        let side = || {
+            let v = value
+                .as_float()
+                .ok()
+                .or_else(|| value.as_int().ok().map(|i| i as f64))?;
+            (v.is_finite() && (1.0..=MAX_SPRITE_SIDE).contains(&v)).then(|| v.round() as u32)
+        };
+        let problem = match key.as_str() {
+            "ui" => match value.as_bool() {
+                Ok(v) => {
+                    ui = v;
+                    None
+                }
+                Err(_) => Some("opts key \"ui\" should be true or false".to_string()),
+            },
+            "width" | "height" => match side() {
+                Some(v) => {
+                    *(if key.as_str() == "width" {
+                        &mut width
+                    } else {
+                        &mut height
+                    }) = Some(v);
+                    None
+                }
+                None => Some(format!(
+                    "opts key \"{key}\" should be a number of pixels from 1 to {MAX_SPRITE_SIDE}"
+                )),
+            },
+            other => Some(format!(
+                "opts key \"{other}\" is not one it takes ({})",
+                SPRITE_OPTS.join(", ")
+            )),
+        };
+        if let Some(message) = problem {
+            if call
+                .ctx()
+                .opts_warned
+                .insert(("capture_to_sprite", key.to_string()))
+            {
+                tracing::warn!(
+                    "capture_to_sprite: {message}; ignored. Warned once for this function and key"
+                );
+            }
+        }
+    }
+    call.ctx().commands.push(ScriptCommand::CaptureToSprite {
+        name,
+        ui,
+        width,
+        height,
+    });
     Ok(())
 }
 
@@ -89,11 +192,39 @@ pub(crate) fn register(api: &mut ScriptApi) {
 
     m.func(
         "save_screenshot",
-        "Save the next frame as a PNG of that name in the player's pictures folder (a download in a browser); opts: ui (false leaves the HUD and UI documents out).",
+        "Save the next frame as a PNG of that name in the player's pictures folder (a download in a browser); opts: ui (false leaves the HUD and UI documents out), scale (1 to 4: the frame drawn again that many times the window's size; a browser's is the canvas's).",
     )
     .arg("name", Str)
     .arg("opts", MapKind)
     .run(|call, (name, opts)| save_screenshot(call, &name, Some(&opts)));
+
+    // A picture kept on the GPU as a sprite (#2354), the frame after it's
+    // asked for: a save slot's thumbnail, a photo mode's last shot
+    m.func(
+        "capture_to_sprite",
+        "Copy the next frame, HUD in, into a sprite of that name, which draw_sprite draws from the frame after; on_event hears sprite_captured (name, width, height), or sprite_capture_failed. A second capture to the name replaces it; it outlasts the scene.",
+    )
+    .arg("name", Str)
+    .run(|call, (name,)| capture_to_sprite(call, &name, None));
+
+    m.func(
+        "capture_to_sprite",
+        "Copy the next frame into a sprite of that name; opts: width and height in pixels (one alone keeps the frame's shape; the frame's size by default, scaled on the GPU), ui (false leaves the HUD and UI documents out).",
+    )
+    .arg("name", Str)
+    .arg("opts", MapKind)
+    .run(|call, (name, opts)| capture_to_sprite(call, &name, Some(&opts)));
+
+    m.func(
+        "forget_sprite",
+        "Let a sprite's texture go: a captured one is gone, one read from a file is read again when next drawn.",
+    )
+    .arg("name", Str)
+    .run(|call, (name,)| {
+        call.ctx().commands.push(ScriptCommand::ForgetSprite {
+            name: name.trim().to_string(),
+        });
+    });
 
     for (name, old) in [
         ("get_current_scene", None),

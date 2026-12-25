@@ -347,11 +347,18 @@ pub struct EncodeCtx<'a> {
     pub resources: &'a mut Resources,
 }
 
-/// What a subsystem may read for the `--exit-after` report.
+/// What a subsystem may read for the exit report: `--exit-after`'s lines,
+/// and `flint playtest`'s text and report (#2385).
 pub struct ReportCtx<'a> {
     pub renderer: Option<&'a SceneRenderer>,
     /// The run's resources: what one package lends another.
     pub resources: &'a Resources,
+    /// The report must read the same, byte for byte, every run of the same
+    /// input: a playtest's without `--timings` (#2385). Leave out what the
+    /// wall clock decides then (milliseconds, and counts a time budget
+    /// settles); say what the game's own clock decides. False in the
+    /// player's `--exit-after` report.
+    pub repeatable: bool,
 }
 
 /// What a subsystem reads when it adds to the frame's inputs.

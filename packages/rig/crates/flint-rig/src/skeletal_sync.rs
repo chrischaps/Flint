@@ -15,7 +15,7 @@ use flint_core::tween::{Easing, Tween};
 use flint_core::EntityId;
 use flint_ecs::ComponentView;
 use flint_ecs::FlintWorld;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// `last_writer` value for a joint nothing animated this frame (rest pose).
 pub const WRITER_REST: u8 = u8::MAX;
@@ -104,6 +104,10 @@ pub struct SkeletalSync {
     /// Rotations put on joints by hand (the previewer's bone posing), `[entity]
     /// [joint]`, on top of whatever the clips and layers say.
     joint_offsets: HashMap<EntityId, BTreeMap<usize, [f32; 4]>>,
+    /// Which of those offsets the world's `skeleton.joint_rotations` put
+    /// there (#2362, [`Self::follow_joint_turns`]), so a turn the world
+    /// drops is given back while the previewer's own stay.
+    turned: HashMap<EntityId, BTreeSet<usize>>,
     /// In-flight layer weight ramps, `[entity][layer]`. Like `mutes`, kept
     /// outside the playback state: [`Self::follow`] copies every layer's
     /// weight from the ECS each frame, so the ramp is *driven* by the ECS
@@ -157,6 +161,7 @@ impl SkeletalSync {
         self.contributions.clear();
         self.mutes.clear();
         self.joint_offsets.clear();
+        self.turned.clear();
         self.fades.clear();
         self.completed_fades.clear();
     }
@@ -225,13 +230,55 @@ impl SkeletalSync {
             Some(q) => offsets.insert(joint, q),
             None => offsets.remove(&joint),
         };
+        self.pose_offsets_now(entity_id);
+    }
+
+    /// The bone matrices of the pose as it stands with its joint offsets
+    /// on: what a skeleton no clip advances shows once a turn changes. It
+    /// is the composed pose from then on, so two-bone IK on the skin
+    /// (#2363) starts from the turn instead of undoing it.
+    pub fn pose_offsets_now(&mut self, entity_id: EntityId) {
         let Some(skeleton) = self.skeletons.get_mut(&entity_id) else {
             return;
         };
         let held = skeleton.local_poses.clone();
-        apply_joint_offsets(skeleton, offsets);
+        if let Some(offsets) = self.joint_offsets.get(&entity_id) {
+            apply_joint_offsets(skeleton, offsets);
+        }
         skeleton.compute_bone_matrices();
-        skeleton.local_poses = held;
+        skeleton.posed = std::mem::replace(&mut skeleton.local_poses, held);
+    }
+
+    /// Make the joints the world turns (`skeleton.joint_rotations`, #2362)
+    /// the entity's turned joints: each of `turns` (a joint and its
+    /// rotation in its own frame) set, and a joint the world turned before
+    /// and no longer does given back. Offsets set by hand
+    /// ([`Self::set_joint_offset`]) on other joints stay. Returns whether
+    /// any offset changed; the matrices are the caller's to recompute
+    /// ([`Self::advance_and_compute`], or [`Self::pose_offsets_now`] for a
+    /// skeleton no clip advances).
+    pub fn follow_joint_turns(&mut self, entity_id: EntityId, turns: &[(usize, [f32; 4])]) -> bool {
+        if turns.is_empty() && !self.turned.contains_key(&entity_id) {
+            return false;
+        }
+        let had = self.turned.remove(&entity_id).unwrap_or_default();
+        let offsets = self.joint_offsets.entry(entity_id).or_default();
+        let mut changed = false;
+        let mut now = BTreeSet::new();
+        for &(joint, rotation) in turns {
+            now.insert(joint);
+            if offsets.get(&joint) != Some(&rotation) {
+                offsets.insert(joint, rotation);
+                changed = true;
+            }
+        }
+        for joint in had.difference(&now) {
+            changed |= offsets.remove(joint).is_some();
+        }
+        if !now.is_empty() {
+            self.turned.insert(entity_id, now);
+        }
+        changed
     }
 
     /// The joints turned by [`Self::set_joint_offset`].

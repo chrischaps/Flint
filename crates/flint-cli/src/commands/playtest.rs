@@ -127,6 +127,13 @@ pub struct FedArgs {
     #[arg(long, value_name = "FILE")]
     pub expression_timeline: Option<String>,
 
+    /// The device leaned from the start (#2404), as flint-player's --tilt:
+    /// `roll,pitch` degrees from its rest. An input script's `tilt` lines
+    /// lean it after
+    #[arg(long, value_name = "ROLL,PITCH", allow_hyphen_values = true,
+          value_parser = flint_player::parse_tilt)]
+    pub tilt: Option<(f32, f32)>,
+
     /// Start the run staged (repeatable), as `flint render --set` stages a
     /// picture: <entity>.<component>.<field>=v written into the scene's
     /// world before any script's on_init, post.<key>=v (`flint render
@@ -369,7 +376,9 @@ fn summary(report: &PlaytestReport) -> String {
             }
         ));
     }
-    for line in report.sound.iter().flat_map(|s| s.lines()) {
+    // The subsystems' exit lines after its own, as `--exit-after` says
+    // them (#2385): the audio package's `[sound]` lines among them
+    for line in report.subsystems.values().flatten() {
         out.push_str(&format!("  {line}\n"));
     }
     for line in report.failure_lines() {
@@ -390,6 +399,7 @@ pub fn run(args: PlaytestArgs) -> Result<()> {
     options.input_script = args.fed.input_script.clone();
     options.test_scripts = args.fed.test_script.clone();
     options.expression_timeline = args.fed.expression_timeline.clone();
+    options.tilt = args.fed.tilt;
     options.frame_step = args.frame_step;
     options.seed = args.seed;
     options.exit_after = args.exit_after;

@@ -43,6 +43,11 @@ crates = ["flint-rig"]
 # character is (bones.rs); rig-2d plays its clips
 # `ik_skin` (#2363): two-bone IK on a skin's joints (ik_skin.rs)
 components = ["skeleton", "ik_two_bone", "bone_probe", "bone", "ik_skin"]
+# `rig` (#2362): a skinned model's joints turned from a script, written
+# onto `skeleton.joint_rotations`, which the skeletal kind follows
+script_modules = ["rig"]
+# Every function the module declares (#1641)
+script_functions = ["clear_joint_rotation", "set_joint_rotation"]
 # `flint edit` on a `.glb` / `.gltf` opens its previewer, the hidden alias
 # below
 commands = ["preview"]

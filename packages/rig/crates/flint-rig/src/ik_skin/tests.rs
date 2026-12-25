@@ -393,3 +393,31 @@ fn the_foot_holds_its_target_while_a_clip_swings_the_leg() {
         "the clip swings the foot ({spread} m) before the solve"
     );
 }
+
+/// A skeleton posed once and advanced by no clip since (a spawned model's
+/// copy of one that plays): a joint a script turns (#2362) stays turned
+/// under the solve, and is given back.
+#[test]
+fn a_joint_turned_after_the_last_clip_stays_turned_under_the_solve() {
+    let mut b = bench();
+    let skeleton = b.sync.skeleton_mut(&b.skier).unwrap();
+    skeleton.posed = skeleton.local_poses.clone();
+    let toe = skeleton.joint_index("toe").unwrap();
+    b.solve();
+    let still = b.sync.skeleton(&b.skier).unwrap().bone_matrices.clone();
+
+    let turn = flint_core::euler_deg_to_quat(0.0, 40.0, 0.0);
+    assert!(b.sync.follow_joint_turns(b.skier, &[(toe, turn)]));
+    b.sync.pose_offsets_now(b.skier);
+    b.solve();
+    let turned = b.sync.skeleton(&b.skier).unwrap().bone_matrices.clone();
+    assert_ne!(turned[toe], still[toe], "the toe keeps the script's turn");
+    assert_eq!(turned[..toe], still[..toe], "the leg is solved as before");
+    assert!(dist(b.joint_world("foot"), b.goal_at()) < 1e-4);
+
+    assert!(b.sync.follow_joint_turns(b.skier, &[]));
+    b.sync.pose_offsets_now(b.skier);
+    b.solve();
+    let back = &b.sync.skeleton(&b.skier).unwrap().bone_matrices;
+    assert_eq!(back, &still, "the turn cleared, the toe is back");
+}

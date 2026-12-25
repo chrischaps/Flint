@@ -97,6 +97,9 @@ pub fn begin() {
     if !touch_first() {
         request_lock();
     }
+    // iOS asks for motion only inside a gesture, and Begin is the tilt's
+    // rest (#2404)
+    super::web_tilt::begin();
     // The AudioContext opens inside the gesture: the audio package's
     if let Some(point) = crate::packages::registry().point::<flint_package::sound::SoundPoint>() {
         (point.unlock)();

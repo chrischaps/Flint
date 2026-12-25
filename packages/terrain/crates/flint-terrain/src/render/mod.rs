@@ -1623,6 +1623,10 @@ mod tests {
             offset("layer_flags"),
             layers + std::mem::offset_of!(TerrainLayerUniforms, flags)
         );
+        assert_eq!(
+            offset("layer_sparkle"),
+            layers + std::mem::offset_of!(TerrainLayerUniforms, sparkle)
+        );
     }
 
     /// A terrain with no layer asking for more than its colour draws
@@ -1642,6 +1646,10 @@ mod tests {
             },
             LayerSurface {
                 triplanar: true,
+                ..Default::default()
+            },
+            LayerSurface {
+                sparkle: 1.0,
                 ..Default::default()
             },
         ];

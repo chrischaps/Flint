@@ -30,6 +30,7 @@ pub mod bones;
 mod clip_rules_tests;
 pub mod ik_pass;
 pub mod ik_skin;
+pub mod joint_turns;
 pub mod kind;
 pub mod node_clip;
 pub mod node_sync;

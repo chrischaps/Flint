@@ -67,6 +67,16 @@ name = "terrain-snow-roughness"
 scene = "packages/terrain/goldens/scenes/snow.scene.toml"
 args = ["--no-grid", "--debug-mode", "metalrough"]
 
+# The same with glitter on the powder (#2425): crystals flashing in the sun
+# over the rippled snow, none on the ice or in the cliff's shade. The suite's
+# own share (0.02) would pass this frame with no glitter at all (0.0193), so
+# it and the tracks' case below hold a tighter one
+[[case]]
+name = "terrain-snow-sparkle"
+scene = "packages/terrain/goldens/scenes/snow.scene.toml"
+args = ["--no-grid", "--set", "slope.terrain.layer0_sparkle=1"]
+tolerance = { share = 0.005 }
+
 # Tracks in the snow (#1987): the snow slope with a skier's two grooves
 # carved down the powder in S-turns and the skid that stopped them, stamped
 # by the scene's script (`--scripts`), seen from above the stop. The
@@ -91,6 +101,15 @@ name = "terrain-tracks-normals"
 scene = "packages/terrain/goldens/scenes/tracks.scene.toml"
 args = ["--no-grid", "--scripts", "--debug-mode", "normals", "--target", "11,3,-36", "--distance", "9", "--pitch", "50", "--yaw", "160"]
 tolerance = { level = 8, share = 0.005 }
+
+# Glitter beside the tracks (#2425), through `fs_layered_tracked`: the open
+# powder flashes, the pressed grooves keep little of it and the churned skid
+# none
+[[case]]
+name = "terrain-tracks-sparkle"
+scene = "packages/terrain/goldens/scenes/tracks.scene.toml"
+args = ["--no-grid", "--scripts", "--target", "10,3,-38", "--distance", "14", "--pitch", "35", "--yaw", "160", "--set", "slope.terrain.layer0_sparkle=1"]
+tolerance = { share = 0.005 }
 
 # Distance LOD with no seams (#1822): hills at a grazing angle (`--pitch 5`)
 # with chunks at all three levels, where a slit between two levels would

@@ -314,7 +314,7 @@ pub(crate) fn build(plan: &WebPlan) -> Result<()> {
     launch::write(launch)?;
     let lock = engine_of(launch).join("Cargo.lock");
     let before = std::fs::read(&lock).ok();
-    let built = trunk(plan);
+    let built = trunk(plan).map_err(|e| launch::explain_failure(e, engine_of(launch)));
     if let Some(before) = before {
         if std::fs::read(&lock).ok().as_ref() != Some(&before) {
             std::fs::write(&lock, before)

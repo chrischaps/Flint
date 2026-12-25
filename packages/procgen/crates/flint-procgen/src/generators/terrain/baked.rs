@@ -347,7 +347,8 @@ pub fn param_schema() -> Json {
             "label": { "type": "string", "description": "What the layer is (grass, rock); names its share of the splat map" },
             "normal": { "type": "string", "description": "The layer's tangent-space normal map (green up, as glTF's), from the spec's folder, blended by the splat weights (#1823)" },
             "roughness": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "The layer's own roughness, blended by the splat weights: low for ice, high for powder (#1823). Unset: `[textures] roughness`" },
-            "triplanar": { "type": "boolean", "default": false, "description": "Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823)" }
+            "triplanar": { "type": "boolean", "default": false, "description": "Sample the layer from all three world axes, so it doesn't stretch on cliffs (#1823)" },
+            "sparkle": { "type": "number", "minimum": 0.0, "maximum": 4.0, "default": 0.0, "description": "How much the layer glitters in the sun: crystals that flash where they face between the sun and the eye, 0 none, 1 sunlit snow's worth (#2425)" }
         },
         "additionalProperties": false
     });
@@ -708,6 +709,7 @@ height_min = 0.4
                 normal: Some("t_normal.png".into()),
                 roughness: Some(0.2),
                 triplanar: Some(true),
+                sparkle: Some(0.5),
             })
         };
         let l = &mut full.textures.layers;

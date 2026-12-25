@@ -19,8 +19,12 @@ use flint_animation::{AnimationSystem, ClipKind};
 use flint_core::components as comp;
 use flint_core::EntityId;
 use flint_ecs::FlintWorld;
-use flint_package::{Package, Registry, SceneCtx, StillPose};
+use flint_package::{Package, Registry, SceneCtx, StillPose, Subsystem};
+
+mod module;
+
 use flint_render::model_loader::{LoadedModel, ModelLoadResult};
+pub use module::{RigModule, RIG_MODULE};
 use std::collections::HashMap;
 
 /// The `rig` package (`packages/rig/package.toml`).
@@ -60,10 +64,31 @@ impl Package for RigPackage {
         }
         registry
             .insert_point(StillPose(solve_ik))
-            .when_left_out(left_out);
+            .named_subsystem(PACKAGE_NAME, for_scene)
+            .when_left_out(left_out)
+            .script_modules(&[&RIG_MODULE]);
         // GPU skinning, on the render-feature seam (ADR 0141, #1744)
         registry.render_feature(crate::render::RigFeature::make);
     }
+}
+
+/// The subsystem that enables the `rig` module in every scene (#2362): the
+/// rig's clips play in the animation subsystem, as kinds, so it has nothing
+/// of its own to step.
+struct Rigs;
+
+impl Subsystem for Rigs {
+    fn name(&self) -> &'static str {
+        PACKAGE_NAME
+    }
+
+    fn script_modules(&self) -> &[&'static str] {
+        &[module::MODULE]
+    }
+}
+
+fn for_scene(_ctx: &mut SceneCtx) -> Option<Box<dyn Subsystem>> {
+    Some(Box::new(Rigs))
 }
 
 /// The scene's skeletal kind: a skeleton for each skinned model, and every

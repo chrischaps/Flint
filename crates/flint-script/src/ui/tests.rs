@@ -534,4 +534,78 @@ fn a_side_aligned_button_label_keeps_its_padding() {
     assert_eq!(label(&mut sys), (270.0, 2), "right: the right padding in");
     sys.set_style("go", "text_align", StyleValue::String("center".into()));
     assert_eq!(label(&mut sys), (200.0, 1), "centred: the box's middle");
+    // With no padding, a side label sits half the font size (16) in, as a
+    // text input's line does; a centred one doesn't move
+    sys.set_style("go", "padding", StyleValue::Color([0.0; 4]));
+    assert_eq!(label(&mut sys), (200.0, 1), "centred, unpadded: the middle");
+    sys.set_style("go", "text_align", StyleValue::String("left".into()));
+    assert_eq!(
+        label(&mut sys),
+        (108.0, 0),
+        "left, unpadded: half a font in"
+    );
+    sys.set_style("go", "text_align", StyleValue::String("right".into()));
+    assert_eq!(
+        label(&mut sys),
+        (292.0, 2),
+        "right, unpadded: half a font in"
+    );
+}
+
+// A text input's line was checked for the same slip (#2357) and is fine:
+// it is set inside `control_padding`, the style's padding or, with none,
+// half the font size, and it reads from the left whatever `text_align` says.
+const INPUT_LAYOUT: &str = r#"
+[ui]
+style = "ui/input.style.toml"
+
+[elements.padded]
+type = "text_input"
+class = "padded"
+placeholder = "padded"
+
+[elements.bare]
+type = "text_input"
+class = "bare"
+placeholder = "bare"
+"#;
+
+const INPUT_STYLE: &str = r#"
+[styles.padded]
+x = 100
+y = 50
+width = 200
+height = 40
+padding = [20, 0, 30, 0]
+text_align = "right"
+
+[styles.bare]
+x = 100
+y = 150
+width = 200
+height = 40
+font_size = 16
+"#;
+
+#[test]
+fn a_text_input_line_keeps_its_padding() {
+    let tp = TempProject::new("ui-input");
+    tp.write("ui/input.ui.toml", INPUT_LAYOUT);
+    tp.write("ui/input.style.toml", INPUT_STYLE);
+    let mut sys = UiSystem::new();
+    sys.load("ui/input.ui.toml", tp.path(), None)
+        .expect("load should succeed");
+    let cmds = sys.generate_draw_commands(1280.0, 720.0);
+    let line = |name: &str| {
+        cmds.iter()
+            .find_map(|c| match &c.cmd {
+                crate::context::DrawCommand::Text { x, align, text, .. } if text == name => {
+                    Some((*x, *align))
+                }
+                _ => None,
+            })
+            .expect("the input draws its placeholder")
+    };
+    assert_eq!(line("padded"), (120.0, 0), "the style's left padding in");
+    assert_eq!(line("bare"), (108.0, 0), "half the font size in, with none");
 }

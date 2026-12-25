@@ -129,6 +129,9 @@ pub struct PlaytestOptions {
     pub schemas: Vec<String>,
     /// An input script's path.
     pub input_script: Option<String>,
+    /// The device leaned from the start, `(roll, pitch)` degrees (#2404),
+    /// as `--tilt` leans it; an input script's `tilt` lines lean it after.
+    pub tilt: Option<(f32, f32)>,
     /// The playtest's own Rhai checks (#1192), each attached to an entity
     /// it spawns in every scene (`playtest`, `playtest_2` ...): the whole
     /// script API and the `test_*` functions, with nothing in the scene.
@@ -194,6 +197,7 @@ impl PlaytestOptions {
             scene: scene.into(),
             schemas: Vec::new(),
             input_script: None,
+            tilt: None,
             test_scripts: Vec::new(),
             expression_timeline: None,
             frame_step: DEFAULT_STEP,
@@ -433,6 +437,13 @@ pub struct PlaytestReport {
     /// bus that isn't one. Left out when nothing was asked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<SoundReport>,
+    /// Each subsystem's exit lines by its name (#2385), what
+    /// `flint-player --exit-after` prints after its own: `"audio":
+    /// ["[sound] ..."]`, a package's own. Said for a run that must repeat
+    /// (`ReportCtx::repeatable`) unless `timings`. Left out when none says
+    /// anything.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub subsystems: BTreeMap<String, Vec<String>>,
     /// What was drawn, with `render`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render: Option<RenderReport>,
@@ -496,6 +507,7 @@ fn not_started(options: &PlaytestOptions, why: String) -> PlaytestReport {
             wall_ms_per_frame: None,
         },
         sound: None,
+        subsystems: BTreeMap::new(),
         render: None,
         screenshots: Vec::new(),
         save: None,
@@ -636,6 +648,9 @@ pub(crate) fn start(options: &PlaytestOptions) -> anyhow::Result<PlayerApp> {
         }
     }
     app.capture.input_script = input_script;
+    if let Some((roll, pitch)) = options.tilt {
+        app.input.set_tilt_angles(roll, pitch);
+    }
     app.launch.test_scripts = options.test_scripts.clone();
     // The run's, as the player's: a subsystem from the first scene on
     app.launch.expression_feed = expression_feed;
@@ -1081,6 +1096,15 @@ fn report(
         })
         .collect();
 
+    // Two subsystems of one name (none of the stock ones) share its list
+    let mut subsystems = BTreeMap::<String, Vec<String>>::new();
+    for (name, lines) in app.subsystem_reports(!options.timings) {
+        subsystems
+            .entry(name.to_string())
+            .or_default()
+            .extend(lines);
+    }
+
     PlaytestReport {
         scene: options.scene.clone(),
         passed: failures.is_empty(),
@@ -1127,6 +1151,7 @@ fn report(
         render: None,
         save: None,
         sound,
+        subsystems,
         screenshots: app
             .capture
             .shots

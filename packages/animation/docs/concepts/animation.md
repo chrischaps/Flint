@@ -334,6 +334,19 @@ flint edit models/oak.glb --pose-bone seg_0001:0,0,55 --show-skeleton
 
 A posed joint and everything past it draw orange in the skeleton overlay.
 
+#### Turning a joint from a script
+
+A script makes the same turn while the game plays: `set_joint_rotation(id, joint, x, y, z)` turns a joint, named as the glTF file names it, by Euler degrees in its own frame, on top of the clips and layers, and holds it there until `clear_joint_rotation(id, joint)` gives the joint back to them. An angle that follows the game, such as a skier leaning into a turn, is one call a frame, with no pose clip and layer for each extreme:
+
+```rhai
+fn on_update() {
+    let lean = clamp(get_field(self_entity(), "skier", "turn") * 30.0, -30.0, 30.0);
+    set_joint_rotation(self_entity(), "mixamorig:Spine", 0.0, lean, 0.0);
+}
+```
+
+The calls write the skeleton's `joint_rotations` table, which the skeletal clip kind reads before it samples each frame, so the turn shows in the player, in `flint playtest` and in `flint render --scripts --anim-time` alike, playing or still. A joint the skeleton doesn't have turns nothing and is said once, as the `unknown-joint` warning, with the joint names closest to it (`did you mean "mixamorig:Spine"?`). Turning an entity with no `skeleton` is a script error.
+
 #### Layer fades
 
 A layer's `weight` is a live dial, so a script that sets it pops the pose. To
@@ -497,6 +510,7 @@ The `skeleton` component references a glTF skin:
 ```toml
 [entities.character.skeleton]
 skin = "Armature"           # Name of the glTF skin
+joint_rotations = { "mixamorig:Spine" = [0, 40, 0] }   # optional: joints turned on top of the clips, in degrees
 ```
 
 Entities with both `animator` and `skeleton` components use the skeletal animation path. Entities with only `animator` use property tweens.

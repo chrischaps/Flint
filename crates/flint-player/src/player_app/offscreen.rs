@@ -206,6 +206,10 @@ impl PlayerApp {
             return;
         };
         self.lay_frame_looks();
+        // A picture larger than the target (#2353), before the frame, as
+        // the window's
+        #[cfg(not(target_arch = "wasm32"))]
+        self.draw_scaled_pictures();
         let Some(renderer) = &mut self.scene_renderer else {
             return;
         };
@@ -252,6 +256,20 @@ impl PlayerApp {
             self.frame_grabs
                 .before_hud(&gpu.device, &mut encoder, &gpu.color_texture, true, at);
         }
+        // A sprite (#2354) through the window's own calls too
+        if let (true, Some(egui_renderer)) =
+            (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+        {
+            let (captured, texture) = (&mut self.hud.captured, &gpu.color_texture);
+            captured.copy(
+                &gpu.device,
+                &mut encoder,
+                texture,
+                true,
+                false,
+                egui_renderer,
+            );
+        }
         // The HUD through the plain twin of the target, as the window's
         // `hud_view` (colours blend in display space)
         let hud_view = gpu.color_texture.create_view(&wgpu::TextureViewDescriptor {
@@ -274,6 +292,19 @@ impl PlayerApp {
                 &place,
             );
         }
+        if let (true, Some(egui_renderer)) =
+            (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+        {
+            let (captured, texture) = (&mut self.hud.captured, &gpu.color_texture);
+            captured.copy(
+                &gpu.device,
+                &mut encoder,
+                texture,
+                true,
+                true,
+                egui_renderer,
+            );
+        }
         gpu.queue.submit(std::iter::once(encoder.finish()));
         if let Some(renderer) = &mut self.scene_renderer {
             renderer.frame_submitted();
@@ -285,6 +316,7 @@ impl PlayerApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.hear_pictures();
+        self.hear_sprites();
 
         self.capture.last_frame_time = Some(self.core.run_time());
         let flagged = self.capture_path_due();

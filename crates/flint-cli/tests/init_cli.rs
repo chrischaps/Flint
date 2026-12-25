@@ -841,6 +841,35 @@ fn subtree_prints_the_git_commands_and_works_once_the_engine_is_there() {
     let bundle = std::fs::read_to_string(game.join("bundle.toml")).unwrap();
     assert!(!bundle.contains("[mount]"), "{bundle}");
     ok(&flint(&game, &["bundle", ".", "--dry-run"]));
+
+    // #2358: a game whose menu document has another name bundles, though
+    // an engine module names `ui/pause.ui.toml` in an example, as the menu
+    // helper's header once did. The same name in the game's own script is
+    // still refused.
+    std::fs::rename(game.join("ui/pause.ui.toml"), game.join("ui/front.ui.toml")).unwrap();
+    let hud = game.join("scripts/hud.rhai");
+    let text = std::fs::read_to_string(&hud).unwrap();
+    let (theirs, renamed) = (
+        "load_ui(\"ui/pause.ui.toml\")",
+        "load_ui(\"ui/front.ui.toml\")",
+    );
+    assert!(text.contains(theirs), "{text}");
+    std::fs::write(&hud, text.replace(theirs, renamed)).unwrap();
+    std::fs::write(
+        game.join("engine/scripts/lib/example.rhai"),
+        "//     load_ui(\"ui/pause.ui.toml\");\n",
+    )
+    .unwrap();
+    ok(&flint(&game, &["bundle", ".", "--dry-run"]));
+    std::fs::write(&hud, &text).unwrap();
+    let o = flint(&game, &["bundle", ".", "--dry-run"]);
+    let said = stdout(&o) + &stderr(&o);
+    assert!(!o.status.success(), "{said}");
+    assert!(
+        said.contains("scripts/hud.rhai: 1 error") && said.contains("names `ui/pause.ui.toml`"),
+        "{said}"
+    );
+    assert!(!said.contains("example.rhai"), "{said}");
 }
 
 #[test]

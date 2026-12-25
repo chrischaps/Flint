@@ -393,3 +393,16 @@ example scene (35 KB, 44 pillars and three gates written out), the book page
 Chris decided to raise it (2026-12-14). The step is smaller than the rule's
 tenth, so the next crossing comes sooner and asks again; the tree's 107 MB
 budget is still the tripwire for bulk.
+
+### The engine area raised to 50 MB (#2427, 2026-12-23)
+
+The engine area passed its 32 MB on main (fa21117d4), nine days after the last
+raise, and main's `rustfmt` job was red on it again.
+
+| | Measured (#2427) | Budget before | Budget after |
+|---|---|---|---|
+| the engine proper | 32.0 MB | 32 MB | **50 MB** |
+| the whole tree | 103.3 MB | 107 MB | 107 MB |
+
+Chris decided to raise it (2026-12-23), well past the rule's tenth. The tree's
+budget did not move and has 3.7 MB left, so it is the one that fires next.

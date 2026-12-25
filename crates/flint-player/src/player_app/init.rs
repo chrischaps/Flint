@@ -1242,7 +1242,10 @@ impl PlayerApp {
             .iter()
             .filter_map(|item| {
                 if let DrawCommand::Sprite { name, .. } = &item.cmd {
-                    if !self.hud.textures.contains_key(name.as_str()) {
+                    // A captured sprite is never a file (#2354)
+                    if !self.hud.textures.contains_key(name.as_str())
+                        && !self.hud.captured.knows(name)
+                    {
                         Some(name.clone())
                     } else {
                         None

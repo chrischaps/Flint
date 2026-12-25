@@ -186,7 +186,11 @@ pub fn run(args: RenderArgs) -> Result<()> {
         return super::render_watch::run(fold_script_time(args));
     }
     let done = run_in(args, &mut RenderHost::default());
-    say_build_time();
+    // A render that failed says its error alone (#2218): a build time on
+    // stdout beside it reads as an answer
+    if done.is_ok() {
+        say_build_time();
+    }
     // The DXIL the render compiled, on disk before the process ends (#1355)
     if !flint_render::dxil_cache::flush(std::time::Duration::from_secs(10)) {
         eprintln!("warning: the DXIL cache was still writing after 10 s; the next render compiles the rest");

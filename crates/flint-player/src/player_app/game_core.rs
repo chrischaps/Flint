@@ -1098,6 +1098,8 @@ pub(crate) fn for_the_host(command: &ScriptCommand) -> bool {
         | C::ReloadScene
         | C::QuitGame
         | C::SaveScreenshot { .. }
+        | C::CaptureToSprite { .. }
+        | C::ForgetSprite { .. }
         | C::LoadChunk { .. }
         | C::UnloadChunk { .. }
         | C::PreloadPrefab { .. } => true,
@@ -1371,6 +1373,10 @@ impl ScriptHost for CoreCommands<'_> {
 
     fn set_touch_controls(&mut self, enabled: bool) {
         self.core.script_requests.touch_controls = Some(enabled);
+    }
+
+    fn tilt_recenter(&mut self) {
+        self.core.script_requests.tilt_recenter = true;
     }
 
     fn set_cursor_captured(&mut self, captured: bool) {

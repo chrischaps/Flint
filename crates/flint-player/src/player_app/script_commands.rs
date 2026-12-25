@@ -180,8 +180,27 @@ impl ScriptHost for PlayerApp {
         PlayerApp::quit_game(self);
     }
 
-    fn save_screenshot(&mut self, name: String, ui: bool) {
-        self.ask_picture(super::pictures::Named::Script(name), ui);
+    fn save_screenshot(&mut self, name: String, ui: bool, scale: f32) {
+        self.ask_picture(super::pictures::Named::Script(name), ui, scale);
+    }
+
+    fn capture_to_sprite(
+        &mut self,
+        name: String,
+        ui: bool,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) {
+        self.ask_sprite(super::captured_sprites::SpriteAsk {
+            name,
+            ui,
+            width,
+            height,
+        });
+    }
+
+    fn forget_sprite(&mut self, name: String) {
+        self.forget_sprite(&name);
     }
 
     fn load_chunk(&mut self, path: String, offset_x: f64, offset_y: f64, chunk_id: String) {

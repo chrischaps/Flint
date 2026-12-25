@@ -157,6 +157,10 @@ impl PlayerApp {
         // expression socket, `--record`. Nothing at all while neither asks
         #[cfg(not(target_arch = "wasm32"))]
         self.take_capture_asks();
+        // A picture asked larger than the window (#2353) is drawn first, in
+        // its own submission, so the window's HUD pass is egui's last
+        #[cfg(not(target_arch = "wasm32"))]
+        self.draw_scaled_pictures();
         #[cfg(not(target_arch = "wasm32"))]
         let grab = (!self.frame_grabs.idle())
             .then(|| self.frame_grabs.has_asks().then(|| self.capture_line_dir()));
@@ -330,6 +334,22 @@ impl PlayerApp {
             );
         }
 
+        // A sprite asked for without the HUD (#2354): the frame as the
+        // scene left it, copied on the GPU before the HUD pass
+        if let (true, Some(egui_renderer)) =
+            (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+        {
+            flint_core::scope!("capture_to_sprite");
+            self.hud.captured.copy(
+                &context.device,
+                &mut encoder,
+                &output.texture,
+                context.surface_copyable,
+                false,
+                egui_renderer,
+            );
+        }
+
         // Render egui HUD overlay on top of the 3D scene
         // HUD draws into a non-sRGB view of the same texture (see
         // RenderContext::hud_view) so egui blends in display space.
@@ -356,6 +376,20 @@ impl PlayerApp {
             if let (true, Some(timer)) = (tracing, renderer.gpu_timer_mut()) {
                 timer.trace(true);
                 timer.set_frame_tag(flint_core::profile::frame() as u64);
+            }
+            // A sprite asked for with the HUD (#2354): the frame as shown
+            if let (true, Some(egui_renderer)) =
+                (self.hud.captured.waiting(), self.hud.egui_renderer.as_mut())
+            {
+                flint_core::scope!("capture_to_sprite");
+                self.hud.captured.copy(
+                    &context.device,
+                    &mut encoder,
+                    &output.texture,
+                    context.surface_copyable,
+                    true,
+                    egui_renderer,
+                );
             }
             // The frame as shown, scene and HUD, copied for a capture line
             // or the recording (#583), in the same encoder
@@ -468,6 +502,8 @@ impl PlayerApp {
         self.hear_pictures();
         #[cfg(target_arch = "wasm32")]
         self.hear_web_pictures();
+        // Sprites captured this frame, drawable from the next (#2354)
+        self.hear_sprites();
         self.perf_mark(super::perf::Phase::Hud);
 
         // Capture the composited frame (scene + HUD) before it is presented.
@@ -760,6 +796,9 @@ impl PlayerApp {
 
             // The touch controls' layout follows the window and page (#133).
             self.sync_touch_controls();
+            // The phone's latest tilt, and Begin's rest (#2404)
+            #[cfg(target_arch = "wasm32")]
+            super::web_tilt::drain(&mut self.input);
 
             // Before the clock ticks: a subsystem that reads the pads its own
             // way does it here (the rhythm session's capture drain, ADR 0018),
@@ -947,6 +986,10 @@ impl PlayerApp {
         // A menu put the touch controls away, or play brought them back.
         if let Some(enabled) = self.core.script_requests.touch_controls.take() {
             self.input.touch_controls_mut().set_enabled(enabled);
+        }
+        // A script made the device as held its rest (#2404)
+        if std::mem::take(&mut self.core.script_requests.tilt_recenter) {
+            self.input.tilt_recenter();
         }
 
         // A script's set_lod_scale moved the distance levers (#56), which
@@ -1168,12 +1211,33 @@ impl PlayerApp {
         target_view: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
     ) {
+        self.render_hud_pass(target_view, encoder, None);
+    }
+
+    /// The HUD pass into `target_view`: the window's (or a rendered
+    /// playtest's) frame, or with `picture` a picture drawn larger than it
+    /// (#2353), whose pass runs before the window's in the same frame: no
+    /// input events, egui's last time (so nothing animates on), the
+    /// target's size at `scale` times the window's pixels a point, no GPU
+    /// timer scope and nothing said to the window. What a frame keeps is
+    /// left for the window's pass: the draw lists, world text, F2's
+    /// smoothing and its overlay note.
+    pub(super) fn render_hud_pass(
+        &mut self,
+        target_view: &wgpu::TextureView,
+        encoder: &mut wgpu::CommandEncoder,
+        picture: Option<super::pictures::PictureHud<'_>>,
+    ) {
         flint_core::scope!("render_hud");
         // The first pass to draw an F2 view lays out what it shows and
         // uploads the glyphs that takes: the pass is timed as a note, so a
         // hitch it makes names the overlay rather than the game's HUD (#1129)
-        let opened = self.stats.view.is_open() && self.stats.view != self.stats.drawn_view;
-        self.stats.drawn_view = self.stats.view;
+        let opened = picture.is_none()
+            && self.stats.view.is_open()
+            && self.stats.view != self.stats.drawn_view;
+        if picture.is_none() {
+            self.stats.drawn_view = self.stats.view;
+        }
         let view = self.stats.view;
         let _overlay = opened.then(|| {
             flint_core::frame_notes::begin(flint_core::frame_notes::NoteKind::StatsOverlay, || {
@@ -1196,8 +1260,24 @@ impl PlayerApp {
 
         // The window's target, or a rendered playtest's (#1191), which has
         // no window: egui's input is then the target's size and no events
-        let Some(target) = HudTarget::of(self.render_context.as_ref(), self.offscreen) else {
+        let Some(mut target) = HudTarget::of(self.render_context.as_ref(), self.offscreen) else {
             return;
+        };
+        // egui's scale for this pass: a picture's is its own; the window's
+        // is the last pass's, unless that pass was a picture's
+        let window_points = self
+            .hud
+            .points_before_picture
+            .take()
+            .unwrap_or_else(|| self.hud.egui_ctx.pixels_per_point());
+        let pass_points = match &picture {
+            Some(p) => {
+                target.size = p.size;
+                target.depth_view = p.depth_view;
+                self.hud.points_before_picture = Some(window_points);
+                window_points * p.scale
+            }
+            None => window_points,
         };
         let pinned = self.pinned_pixels_per_point();
         let window = self.window.as_ref();
@@ -1209,15 +1289,19 @@ impl PlayerApp {
             None => None,
         };
 
-        let mut raw_input = match (&mut egui_winit, window) {
-            (Some(state), Some(window)) => state.take_egui_input(window),
+        let mut raw_input = match (&picture, &mut egui_winit, window) {
+            (Some(p), _, _) => {
+                super::pictures::picture_input(&self.hud.egui_ctx, window_points, p.scale)
+            }
+            (None, Some(state), Some(window)) => state.take_egui_input(window),
             _ => super::offscreen::raw_input(target.size, pinned.unwrap_or(1.0)),
         };
         // Under --frame-step egui runs on the game clock too (#435): its
         // animations (a header opening, a tooltip fading) would otherwise
         // follow the wall clock, and a slow capture frame would land them
-        // somewhere else on every run
-        if let Some(step) = self.core.clock.frame_step {
+        // somewhere else on every run. A picture's pass keeps the last
+        // pass's time
+        if let (None, Some(step)) = (&picture, self.core.clock.frame_step) {
             raw_input.time = Some(self.core.clock.total_time);
             raw_input.predicted_dt = step as f32;
         }
@@ -1230,7 +1314,12 @@ impl PlayerApp {
         let mut debug_panels =
             super::debug_panels::panels_mut_of(&mut self.core.resources).map(std::mem::take);
         let view_proj = self.camera.view_projection_matrix();
-        let ui_textures = &self.hud.textures;
+        let (ui_textures, captured) = (&self.hud.textures, &self.hud.captured);
+        let sprite_id = |name: &str| {
+            captured
+                .id(name)
+                .or_else(|| ui_textures.get(name).map(|t| t.id()))
+        };
         let ui_fonts = &self.hud.fonts;
         let ui_fonts_warned = &mut self.hud.fonts_warned;
         let text_halos = &mut self.hud.text_halos;
@@ -1238,7 +1327,10 @@ impl PlayerApp {
         let key_note = &mut self.hud.key_note;
 
         // World text needs the frame's depth to be drawn against.
-        let world_texts = std::mem::take(&mut self.hud.world_texts);
+        let world_texts = match picture {
+            Some(_) => self.hud.world_texts.clone(),
+            None => std::mem::take(&mut self.hud.world_texts),
+        };
         let text_view = (!world_texts.is_empty()
             && self
                 .scene_renderer
@@ -1248,10 +1340,10 @@ impl PlayerApp {
             view_proj: self.camera.view_projection_matrix(),
             eye: self.camera.position_array(),
             screen: [
-                target.size[0] as f32 / self.hud.egui_ctx.pixels_per_point(),
-                target.size[1] as f32 / self.hud.egui_ctx.pixels_per_point(),
+                target.size[0] as f32 / pass_points,
+                target.size[1] as f32 / pass_points,
             ],
-            px_per_point: self.hud.egui_ctx.pixels_per_point(),
+            px_per_point: pass_points,
         });
         let mut laid_text = Vec::new();
 
@@ -1269,8 +1361,11 @@ impl PlayerApp {
         let stats_data = if show_stats {
             self.scene_renderer.as_ref().map(|r| {
                 let mut stats = r.collect_stats();
-                // FPS smoothing: rolling window of delta_time samples
-                self.stats.frame_times.push_back(self.core.clock.delta_time);
+                // FPS smoothing: rolling window of delta_time samples, one
+                // a frame (a picture's pass adds none)
+                if picture.is_none() {
+                    self.stats.frame_times.push_back(self.core.clock.delta_time);
+                }
                 while self.stats.frame_times.len() > 60 {
                     self.stats.frame_times.pop_front();
                 }
@@ -1344,7 +1439,7 @@ impl PlayerApp {
                 render_draw_commands(
                     ctx,
                     &draw_commands,
-                    ui_textures,
+                    &sprite_id,
                     ui_fonts,
                     ui_fonts_warned,
                     text_halos,
@@ -1465,7 +1560,7 @@ impl PlayerApp {
         let textures = std::mem::take(&mut full_output.textures_delta);
         full_output.textures_delta = self.hud.pending_textures.take_before(textures);
 
-        if let (Some(state), Some(window)) = (egui_winit, window) {
+        if let (None, Some(state), Some(window)) = (&picture, egui_winit, window) {
             state.handle_platform_output(window, full_output.platform_output);
         }
 
@@ -1495,12 +1590,14 @@ impl PlayerApp {
         });
         // The HUD's GPU time, with the renderer's phases (ADR 0108), and its
         // debug group for GPU debuggers (#1083).
+        // A picture's encoder is its own submission: it opens no scope of
+        // the frame's timer
         let ui_scope = (ui_times > 0).then(|| {
-            flint_render::gpu_labels::begin(
-                self.scene_renderer.as_mut().and_then(|r| r.gpu_timer_mut()),
-                encoder,
-                "UI",
-            )
+            let timer = match picture {
+                Some(_) => None,
+                None => self.scene_renderer.as_mut().and_then(|r| r.gpu_timer_mut()),
+            };
+            flint_render::gpu_labels::begin(timer, encoder, "UI")
         });
 
         {
@@ -1560,11 +1657,11 @@ impl PlayerApp {
         }
 
         if let Some(ui_scope) = ui_scope {
-            flint_render::gpu_labels::end(
-                self.scene_renderer.as_mut().and_then(|r| r.gpu_timer_mut()),
-                encoder,
-                ui_scope,
-            );
+            let timer = match picture {
+                Some(_) => None,
+                None => self.scene_renderer.as_mut().and_then(|r| r.gpu_timer_mut()),
+            };
+            flint_render::gpu_labels::end(timer, encoder, ui_scope);
         }
 
         for id in &full_output.textures_delta.free {

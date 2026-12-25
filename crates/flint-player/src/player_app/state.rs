@@ -516,6 +516,9 @@ pub(super) struct Hud {
     pub(super) style_field: flint_core::style_field::StyleField,
     pub(super) world_text_pipeline: Option<world_text::WorldTextPipeline>,
     pub(super) textures: HashMap<String, egui::TextureHandle>,
+    /// Sprites scripts captured from the frame (#2354): the player's, kept
+    /// across scenes, drawn before a file of the same name.
+    pub(super) captured: super::captured_sprites::CapturedSprites,
     /// Family names registered from `<project>/fonts/` (file stems + manifest
     /// aliases). The HUD renderer falls back to the default font for names
     /// outside this set.
@@ -541,6 +544,10 @@ pub(super) struct Hud {
     /// egui's zoom holds a pinned scale (`PlayerApp::pin_egui_scale`,
     /// #2113), so it is given back when nothing pins one any more.
     pub(super) zoom_pinned: bool,
+    /// egui's pixels a point before a picture's HUD pass (#2353), which
+    /// runs before the window's in the frame and leaves egui at its own
+    /// scale: the window's pass lays its world text out at this.
+    pub(super) points_before_picture: Option<f32>,
     /// The run's debug HUD (#1559): what the debug-hud package registered
     /// (`flint_package::hud`), made once a run with the run's panels.
     /// `None` without the package: no panels, no F3, F4 or graph.
@@ -562,6 +569,7 @@ impl Default for Hud {
             style_field: Default::default(),
             world_text_pipeline: None,
             textures: HashMap::new(),
+            captured: Default::default(),
             fonts: HashSet::new(),
             fonts_warned: HashSet::new(),
             sprites_warned: HashSet::new(),
@@ -571,6 +579,7 @@ impl Default for Hud {
             key_note: Default::default(),
             key_table_open: false,
             zoom_pinned: false,
+            points_before_picture: None,
             debug: None,
         }
     }

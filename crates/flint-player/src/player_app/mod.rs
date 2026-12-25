@@ -9,6 +9,7 @@ mod asset_search_tests;
 #[cfg(not(target_arch = "wasm32"))]
 mod background_thread;
 mod camera_cut;
+mod captured_sprites;
 #[cfg(test)]
 mod catalog_root_tests;
 #[cfg(test)]
@@ -194,6 +195,8 @@ mod web_perf;
 pub(crate) mod web_pictures;
 #[cfg(target_arch = "wasm32")]
 pub mod web_startup;
+#[cfg(target_arch = "wasm32")]
+mod web_tilt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod world_dump;
 mod world_text;
